@@ -121,6 +121,20 @@ table.solicitudes-history-table td:last-child { white-space: normal; overflow-wr
    en tools.css). Acá solo el panel oculto por defecto (la grilla `no-copilot` tiene 3 columnas). */
 .app-shell [data-funnel-panel][hidden] { display: none; }
 .solicitudes-funnel__note { margin-top: 12px; }
+/* «Estado y asignación» / «Planificación» (edición, alta y contenedores de Reclasificar: la MISMA plantilla): grilla adaptable al CONTENIDO,
+   no proporcional. Status Arquitectura y Prioridad compactos; Proyecto es la columna flexible principal (nombre completo); Colaborador
+   acotado a nombre y apellido. Mismas etiquetas, alturas y selectores; el `flex-wrap` del grid fluido conserva el responsive. */
+.hc-profile-section__grid--fluid > .solicitudes-field-status { flex: 0 0 auto; max-width: 190px; }
+.hc-profile-section__grid--fluid > .solicitudes-field-status:has(select) { min-width: 140px; }   /* selector editable; en solo lectura, el ancho de su etiqueta */
+.hc-profile-section__grid--fluid > .solicitudes-field-priority { flex: 0 0 140px; }
+.hc-profile-section__grid--fluid > .feedback-field--project { flex: 1 1 340px; }
+.hc-profile-section__grid--fluid > .feedback-field--person { flex: 0 1 240px; }
+/* Detalle (modo consolidado): la descripción ORIGINAL como texto (tipografía del Hub, saltos respetados, sin campo); debajo, en dos
+   columnas iguales, «Agregar aclaración» | «Nueva observación de Arquitectura»; una sola columna cuando el ancho no alcanza. */
+.solicitudes-description-original { margin: 0; font-size: .86rem; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+.hc-profile-section__grid--fluid > .solicitudes-detail-pair { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px 20px; align-items: start; min-width: 0; }
+.solicitudes-detail-pair > .feedback-field { margin-top: 0; min-width: 0; }
 /* Reclasificar (operación coordinada): contenedores con sus campos (sin botoneras), estado por contenedor y UNA barra global al pie. */
 .solicitudes-reclass-fields { margin: 0; padding: 0; border: 0; min-width: 0; }
 .solicitudes-reclass-state { margin-left: auto; color: var(--soft); font-size: .72rem; font-weight: 600; }

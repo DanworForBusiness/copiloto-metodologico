@@ -142,7 +142,7 @@ def test_detail_form_renders_multiple_lookup_and_escapes_html(monkeypatch):
     result = TestClient(app).post("/operaciones/solicitudes/1/detalle", data={"graph_token": "fake"})
     assert result.status_code == 200
     assert f'type="hidden" name="{service.ASSIGNEES}" :value="selected" value="9"' in result.text
-    assert ">Test</textarea>" in result.text
+    assert 'class="solicitudes-description-original">Test</div>' in result.text and "<b>Test</b>" not in result.text   # texto, escapado
     assert ">Cancelar</a>" not in result.text
     assert 'id="solicitudes-save-result" role="status"' in result.text
     assert '<option value="Pendiente">Pendiente</option>' in result.text

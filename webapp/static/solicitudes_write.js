@@ -53,9 +53,22 @@
     for (const [field, previous] of lockedDrafts.get(elt) || []) field.readOnly = previous;
     if (elt) lockedDrafts.delete(elt);
   });
+  // Error HTTP o de conexión de una escritura de Solicitudes (formulario o botón `data-solicitudes-write-token`, sin swap): mismo aviso en
+  // su zona de estado (`hx-target`); el borrador y el listado quedan intactos.
+  ['htmx:responseError', 'htmx:sendError'].forEach(name => document.addEventListener(name, event => {
+    const source = event.detail?.elt?.closest?.('[data-solicitudes-write-token]');
+    const target = source && document.querySelector(source.getAttribute('hx-target') || '');
+    if (!target) return;
+    const deleting = (source.getAttribute('hx-post') || '').endsWith('/eliminar');
+    const box = document.createElement('div'); box.className = 'callout callout--feedback callout--warn'; box.setAttribute('role', 'alert');
+    const body = document.createElement('div'); body.className = 'callout__body'; const p = document.createElement('p');
+    p.textContent = deleting ? 'No se pudo eliminar la solicitud. El listado conserva sus datos: revisá la solicitud antes de volver a intentar.'
+      : 'No se pudo completar el guardado. Tu texto se conserva: revisá la solicitud antes de volver a intentar.';
+    body.appendChild(p); box.appendChild(body); target.replaceChildren(box);
+  }));
   document.addEventListener('htmx:afterSwap', event => {
     const target = event.detail?.target;
-    if (target?.id !== 'solicitudes-save-result') return;
+    if (!target?.id?.startsWith('solicitudes-save-result')) return;          // también los formularios de Reclasificar (`form_scope`)
     const saved = target.querySelector('[data-solicitudes-saved]');
     const source = event.detail?.requestConfig?.elt;
     if (source?.closest('form[data-solicitudes-write-token][hx-post$="/rechazar"]') &&

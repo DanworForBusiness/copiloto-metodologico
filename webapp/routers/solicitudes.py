@@ -711,6 +711,8 @@ async def solicitudes_save(request: Request, item_id: str, graph_token: str = Fo
             outcome = "uncertain"
         except (URLError, TimeoutError, ValueError):
             outcome = "uncertain"
+        except Exception:                                                     # noqa: BLE001 — falla imprevista del transporte (p. ej. escritura
+            outcome = "uncertain"                                             # bloqueada): se RELEE y se informa; nunca un 500 mudo
         else:
             outcome = "verify"
         await run_in_threadpool(solicitudes_snapshot.invalidate, user["sub"])
@@ -914,6 +916,8 @@ async def solicitudes_delete(request: Request, item_id: str, graph_token: str = 
                 return _feedback(request, item_id, "auth" if exc.code == 401 else "error", _edit_error(exc))
         except (URLError, TimeoutError, ValueError):
             pass
+        except Exception:                                                     # noqa: BLE001 — falla imprevista del transporte (p. ej. escritura
+            pass                                                              # bloqueada): se RELEE y se informa; nunca un 500 mudo
         await run_in_threadpool(solicitudes_snapshot.invalidate, user["sub"])
         try:
             await run_in_threadpool(repository.read_item, graph_token, item_id)
