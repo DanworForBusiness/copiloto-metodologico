@@ -82,6 +82,8 @@ def test_mail_goes_only_to_the_credited_collaborator_with_the_corporate_template
     message = notifications.build_message(event, data, ["uno@example.com"])["message"]
     assert message["subject"] == "Solicitud de actualización | Arquitectura e Innovación"
     html = message["body"]["content"]
+    assert "<strong>Actualizar</strong>" in html and "<strong>Nueva observación de Arquitectura</strong>" in html
+    assert "Si ya completaste el trabajo y no quedan pendientes, hacénoslo saber también." in html
     assert html.count(">Actualizar</a>") == 2 and "white-space:nowrap;padding:6px 12px" in html and "/operaciones/solicitudes/2/editar" in html and "Arqui Tecto" in html
 
 
