@@ -11,13 +11,6 @@ from webapp.services import solicitudes_repository as repository, solicitudes_se
 from webapp.services import solicitudes_update_requests as update_requests
 from webapp.services.reporting_repository import ReportingRepository
 
-@pytest.fixture(autouse=True)
-def enabled(monkeypatch):
-    """La capacidad se homologa ENCENDIDA; en producción queda apagada hasta la Etapa B (ver test de protección)."""
-    import config
-    monkeypatch.setattr(config, "SOLICITUDES_UPDATE_REQUESTS_ENABLED", True)
-
-
 USER = {"sub": "arquitecto@example.com", "email": "arquitecto@example.com", "name": "Arqui Tecto"}
 
 
@@ -199,23 +192,3 @@ def test_notification_opens_with_a_brief_contextual_transition(world, tmp_path, 
     assert 'DECLARED_SELECTOR = "a[href][data-hub-transition-text]"' in js
     assert "data-hub-transition-text" in Path("webapp/static/hub_notifications.js").read_text(encoding="utf-8")
 
-
-def test_capability_stays_protected_until_stage_b(monkeypatch):
-    """Apagada (valor por defecto hasta el acceso contextual del colaborador): no se ofrece en el landing ni en «Otras acciones» y sus
-    endpoints responden 404. No cambia la elegibilidad ni las otras acciones."""
-    import config
-    from fastapi.testclient import TestClient
-    from tests.webapp.test_solicitudes_other_actions import _picker
-    from webapp.main import app
-    from webapp.routers import solicitudes as routes
-    monkeypatch.setattr(config, "SOLICITUDES_UPDATE_REQUESTS_ENABLED", False)
-    html = _picker(declined_available=True)
-    assert 'data-rx="update"' not in html and "data-sol-update-history" not in html and 'data-rx="reclassify"' in html
-    panel = Path("webapp/templates/partials/solicitudes_panel.html").read_text(encoding="utf-8")
-    assert "{% if config.SOLICITUDES_UPDATE_REQUESTS_ENABLED %}" in panel.split('data-sol-action="actualizacion"', 1)[0][-400:]
-    monkeypatch.setattr(routes, "_user", lambda request: {"sub": "arquitecto@example.com"})
-    client = TestClient(app)
-    for action in ("actualizacion", "actualizacion-confirmar"):
-        response = client.post(f"/operaciones/solicitudes/bulk/{action}", headers={"Origin": "http://testserver", "HX-Request": "true"},
-                               data={"selected_ids": '["1"]', "graph_token": "t"})
-        assert response.status_code == 404

@@ -176,7 +176,7 @@
                               "attrs": {"data-solicitudes-reclassify-open": ""}, "disabled": not etag}) %}{% endif %}
       {#- «Solicitar actualización»: el MISMO disparador y diálogo del landing (`data-sol-action`, `/bulk/actualizacion`) con la selección
           fija en esta solicitud y el contexto «edición» (al confirmar: cerrar, permanecer y refrescar solo el historial). -#}
-      {%- if config.SOLICITUDES_UPDATE_REQUESTS_ENABLED and _actions.append({"value": "update", "label": "Solicitar actualización", "icon": "update",
+      {%- if _actions.append({"value": "update", "label": "Solicitar actualización", "icon": "update",
                               "attrs": {"data-sol-action": "actualizacion", "data-dw-graph-token": "",
                                         "hx-post": "/operaciones/solicitudes/bulk/actualizacion", "hx-target": "#solicitudes-bulk-content",
                                         "hx-sync": "#solicitudes-bulk-content:drop", "hx-params": "selected_ids,context",
@@ -203,7 +203,7 @@
 {% if not reclass_scope %}<div id="solicitudes-save-result{{ _sfx }}" role="status"></div>{% endif %}
 {% if not is_new %}
 {% include "partials/solicitudes_history.html" %}
-{% if not reclass_scope and config.SOLICITUDES_UPDATE_REQUESTS_ENABLED %}<div hidden hx-post="/operaciones/solicitudes/{{ item_id }}/historial" hx-trigger="solicitudes-update-requested from:body" hx-target="#solicitudes-history" hx-swap="outerHTML" data-dw-graph-token data-sol-update-history></div>{% endif %}
+{% if not reclass_scope %}<div hidden hx-post="/operaciones/solicitudes/{{ item_id }}/historial" hx-trigger="solicitudes-update-requested from:body" hx-target="#solicitudes-history" hx-swap="outerHTML" data-dw-graph-token data-sol-update-history></div>{% endif %}
 {% if funnel == 'Solicitado' and can_edit_architecture and not reclass_scope %}
 <dialog class="dw-confirm busqueda-dialog busqueda-contact-dialog" id="solicitudes-reject-dialog" aria-labelledby="solicitudes-reject-title">
   <form class="hc-profile-form" data-solicitudes-write-token hx-post="/operaciones/solicitudes/{{ item_id }}/rechazar"

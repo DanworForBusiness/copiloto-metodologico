@@ -7,7 +7,6 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from starlette.concurrency import run_in_threadpool
 
-import config
 from webapp import same_origin_guard
 from webapp.routers import solicitudes
 from webapp.services import solicitudes_bulk as bulk
@@ -43,8 +42,8 @@ async def solicitudes_bulk_action(request: Request, action: str):
         raise HTTPException(401)
     if not same_origin_guard.is_same_origin_write(request):
         raise HTTPException(403)
-    if action not in PARAMETERS or (action.startswith('actualizacion') and not config.SOLICITUDES_UPDATE_REQUESTS_ENABLED):
-        raise HTTPException(404)                                    # «Solicitar actualización» protegida hasta la Etapa B (acceso del colaborador)
+    if action not in PARAMETERS:
+        raise HTTPException(404)
     form = await request.form()
     if set(form) - (PARAMETERS[action] | {'graph_token', 'token_diagnostic'}) or any(len(form.getlist(k)) != 1 for k in form):
         return render(request, 'error', message='La operación contiene parámetros no permitidos.')
