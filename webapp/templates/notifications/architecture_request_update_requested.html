@@ -1,0 +1,21 @@
+{#- Correo «Solicitud de actualización» (evento `operations.architecture_request.update_requested`): UN correo por colaborador asignado con las
+    solicitudes en las que participa. Misma base (`_layout.html`) y bloques (`_blocks.html`) que el resto de los correos; cada solicitud con
+    su botón «Actualizar» (la misma URL que la notificación del Hub). -#}
+{% extends "notifications/_layout.html" %}
+{% import "notifications/_blocks.html" as blocks %}
+{% block content %}
+{{ blocks.intro(title, "Arquitectura e Innovación te pide una actualización de las solicitudes en las que participás como colaborador asignado.") }}
+{%- set _rows = [] %}{% for r in d.requests or [] %}{% if _rows.append({"id": r.id, "title": r.title, "url": r.url, "role": (r.project or "—") ~ " · " ~ (r.status or "—")}) %}{% endif %}{% endfor %}
+{{ blocks.records(_rows, role_label="Proyecto · Estado", action_label="Actualizar", brand=brand) }}
+{{ blocks.details([
+      ("Solicitada por", d.actor),
+      ("Fecha", d.requested_at),
+    ]) }}
+{#- «Qué necesitamos»: texto FIJO del template (sin datos del usuario) con los dos elementos de la interfaz en negrita; mismos estilos que las
+    notas de `blocks.details`. -#}
+      <tr><td style="padding:0 24px 12px;">
+        <p style="margin:4px 0 4px;font-size:13px;color:#55555c;">Qué necesitamos</p>
+        <p style="margin:0 0 8px;font-size:14px;line-height:1.5;color:#202124;">Contanos las novedades relevantes sobre la solicitud: avances, próximos pasos o impedimentos. Si ya completaste el trabajo y no quedan pendientes, hacénoslo saber también.</p>
+        <p style="margin:0;font-size:14px;line-height:1.5;color:#202124;">Hacé click en el botón <strong>Actualizar</strong> de este correo y registrá tus comentarios en el campo <strong>Nueva observación de Arquitectura</strong>.</p>
+      </td></tr>
+{% endblock %}

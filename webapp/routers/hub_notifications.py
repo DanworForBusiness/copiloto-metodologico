@@ -49,7 +49,10 @@ def _when(iso: str) -> str:
 def _view(n: dict) -> dict:
     return {"id": n["id"], "source": n["source"], "source_label": n["source_label"], "feature": n.get("feature", ""), "text": n["text"],
             "when": _when(n["at"]) if n.get("at") else "", "unread": n["unread"],
-            "href": "/notificaciones/abrir/" + urllib.parse.quote(n["id"], safe="")}
+            "href": "/notificaciones/abrir/" + urllib.parse.quote(n["id"], safe=""),
+            # Transición al abrirla: un texto BREVE y contextual (nunca el texto de la notificación); abrir una notificación no implica
+            # cambiar de vertical (puede ser un recurso de la misma vertical o, en la Etapa B, un recurso standalone).
+            "open_label": n.get("open_label") or "Abriendo notificación…"}
 
 
 @router.get("/notificaciones", include_in_schema=False)

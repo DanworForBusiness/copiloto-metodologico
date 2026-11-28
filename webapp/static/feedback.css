@@ -218,6 +218,8 @@
    el mouse o interactuar se despliega el selector flotante; la reacción elegida queda reflejada en el botón. Cada contexto define sus
    opciones y su significado (feedback metodológico: rating up/down de siempre); el mecanismo es el mismo. */
 .dw-ic { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* Ícono dentro de un botón de acción (p. ej. «Solicitar actualización» del landing): misma definición que el picker, con el tamaño y trazo del botón. */
+.dw-ic--action { width: 15px; height: 15px; stroke-width: 2; }
 [data-rx="up"] { --rx-c: #2F6FD6; }
 [data-rx="down"] { --rx-c: #C2553D; }
 [data-rx="idea"] { --rx-c: #B7860B; }
@@ -228,9 +230,11 @@
 [data-rx="reject"] { --rx-c: #C2553D; }
 [data-rx="derive"] { --rx-c: #2F6FD6; }
 [data-rx="reclassify"] { --rx-c: #7A55C9; }
+[data-rx="update"] { --rx-c: #2E9E5B; }   /* Solicitar actualización: verde semántico */
 .content-theme-dark [data-rx="reject"] { --rx-c: #E8876F; }
 .content-theme-dark [data-rx="derive"] { --rx-c: #7AA5F0; }
 .content-theme-dark [data-rx="reclassify"] { --rx-c: #B39AF0; }
+.content-theme-dark [data-rx="update"] { --rx-c: #70D394; }
 .dw-rx-opt:disabled, .dw-rx-opt:disabled:hover, .dw-rx-opt:disabled:focus-visible { opacity: .45; cursor: not-allowed; transform: none; box-shadow: none; }
 /* Tokens de las ACCIONES COMPACTAS del Hub (píldora del selector de reacciones y `.dw-action`, tools.css): ÚNICA fuente por tema de página,
    para que la píldora se lea igual en cualquier superficie (formularios, paneles, iframes) y no dependa de los tokens locales de un contenedor. */

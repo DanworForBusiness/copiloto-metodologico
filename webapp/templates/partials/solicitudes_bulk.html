@@ -1,6 +1,6 @@
 {% from "partials/solicitudes_lookup_picker.html" import lookup_picker %}
 <div class="dw-confirm__body busqueda-contact">
-<h2 class="dw-confirm__title" id="solicitudes-bulk-title">{{ {'share':'Compartir solicitudes','edit':'Ajustar en lote','review':'Revisar ajuste en lote','results':'Resultados del ajuste','consolidate':'Consolidar solicitudes · Previsualización'}.get(mode, 'Solicitudes') }}</h2>
+<h2 class="dw-confirm__title" id="solicitudes-bulk-title">{{ {'share':'Compartir solicitudes','edit':'Ajustar en lote','review':'Revisar ajuste en lote','results':'Resultados del ajuste','consolidate':'Consolidar solicitudes · Previsualización','update':'Solicitar actualización','update_done':'Actualización solicitada'}.get(mode, 'Solicitudes') }}</h2>
 {% if message and mode != 'error' %}<div class="callout callout--punch callout--feedback"><div class="callout__body field-hint"><p>{{ message }}</p></div></div>{% endif %}
 {% if authorize and mode != 'error' %}{% include "partials/solicitudes_write_authorize.html" %}{% endif %}
 {% if mode == 'error' %}
@@ -62,6 +62,25 @@
     {% if counts.get('conflict',0)+counts.get('rejected',0)+counts.get('uncertain',0) %}<button type="button" class="btn-secondary" hx-post="/operaciones/solicitudes/bulk/reintentar" hx-target="#solicitudes-bulk-content" hx-vals='{{ {"plan_id":plan.id} | tojson }}' data-dw-graph-token>Revisar únicamente fallidos</button>{% endif %}
   </div>
   {% endif %}
+{% elif mode in ('update', 'update_done') %}
+  {#- «Solicitar actualización»: elegibles agrupadas por colaborador asignado + exclusiones informadas (no bloquean). Ninguna escritura en
+      SharePoint: correo por colaborador, notificación del Hub por solicitud y movimiento en el historial. -#}
+  {% set u = update %}
+  {% if mode == 'update_done' %}
+  <div class="callout callout--success callout--feedback" role="status" data-sol-update-done><div class="callout__body field-hint"><p>Se pidió la actualización de {{ u.eligible | length }} {{ 'solicitud' if u.eligible | length == 1 else 'solicitudes' }} a {{ u.groups | length }} {{ 'colaborador' if u.groups | length == 1 else 'colaboradores' }}: un correo por colaborador y una notificación en el Hub por cada solicitud. El movimiento quedó en el historial.</p></div></div>
+  {% elif u.groups %}
+  {#- Composición según la cardinalidad EFECTIVA (elegibles × destinatarios), no según el punto de acceso (landing u «Otras acciones»). -#}
+  {% if u.eligible | length == 1 and u.groups | length == 1 %}
+  <p class="field-hint busqueda-contact__context" data-sol-update-intro="single">Se enviará una solicitud de actualización al colaborador asignado. Por favor, validá los datos a continuación antes de proceder.</p>
+  {% else %}
+  <p class="field-hint busqueda-contact__context" data-sol-update-intro="multiple">{{ u.eligible | length }} {{ 'solicitud' if u.eligible | length == 1 else 'solicitudes' }} · {{ u.groups | length }} {{ 'colaborador' if u.groups | length == 1 else 'colaboradores' }}. Cada colaborador recibirá un único correo con sus solicitudes y una notificación en el Hub por cada una.</p>
+  {% endif %}
+  {% else %}
+  <div class="callout callout--punch callout--feedback" role="status"><div class="callout__body field-hint"><p>Ninguna de las solicitudes seleccionadas es elegible para pedir una actualización.</p></div></div>
+  {% endif %}
+  {% if u.groups %}<ul class="hc-share-list" data-sol-update-recipients>{% for g in u.groups %}<li><strong>{{ g.name }}</strong> · {% for i in g['items'] %}#{{ i.id }} {{ i.title }}{{ '; ' if not loop.last }}{% endfor %}</li>{% endfor %}</ul>{% endif %}
+  {% if u.excluded %}<p class="field-hint">Excluidas ({{ u.excluded | length }}):</p>
+  <ul class="hc-share-list" data-sol-update-excluded>{% for e in u.excluded %}<li>#{{ e.id }} {{ e.title }} — {{ e.reason }}</li>{% endfor %}</ul>{% endif %}
 {% elif mode == 'consolidate' %}
   <div class="callout callout--punch callout--feedback"><div class="callout__body field-hint"><p>Solo previsualización. No se fusionan, crean, eliminan ni modifican solicitudes. La consolidación efectiva requiere aprobar cómo se conservarán las relaciones de origen.</p></div></div>
   <p class="field-hint">Propuesta de solicitud principal (selección orientativa; no se guarda):</p>
@@ -74,5 +93,11 @@
 </div>
 <div class="dw-confirm__actions busqueda-contact__actions">
   {% if mode == 'share' %}<button type="button" class="btn-primary" data-sol-copy="message">Copiar mensaje y enlaces</button><button type="button" class="btn-secondary" data-sol-copy="links">Copiar enlaces</button>{% endif %}
-  <button type="button" class="btn-secondary" data-sol-dialog-close>{{ 'Cerrar' if mode in ('results','error','share','consolidate') else 'Cancelar' }}</button>
+  {#- Al confirmar, el diálogo se cierra (`data-sol-update-form`, solicitudes_selection.js) y el aviso superior de procesamiento se transforma en
+      el resultado efectivo (`dw-busy-result`); sin diálogo de resultados. `hx-sync` con el contenido del diálogo descarta reaperturas en vuelo. -#}
+  {% if mode == 'update' and update.groups %}<form hx-post="/operaciones/solicitudes/bulk/actualizacion-confirmar" hx-target="#solicitudes-bulk-content" hx-swap="none" hx-sync="#solicitudes-bulk-content:drop"
+        hx-disabled-elt="find button" data-dw-graph-token data-sol-update-form data-dw-busy="{{ 'Solicitando actualización…' if update.eligible | length == 1 else 'Solicitando actualizaciones…' }}"
+        data-dw-busy-error="No pudimos confirmar el resultado de la solicitud de actualización. La selección se conserva; revisá el historial de la solicitud antes de reintentar para no duplicar el pedido.">
+    <input type="hidden" name="selected_ids" value="{{ selected_ids }}"><input type="hidden" name="context" value="{{ context or 'landing' }}"><button type="submit" class="btn-primary" data-sol-update-confirm>Solicitar actualización</button></form>{% endif %}
+  <button type="button" class="btn-secondary" data-sol-dialog-close>{{ 'Cerrar' if mode in ('results','error','share','consolidate','update_done') else 'Cancelar' }}</button>
 </div>

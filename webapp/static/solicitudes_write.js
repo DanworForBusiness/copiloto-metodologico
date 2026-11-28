@@ -51,6 +51,8 @@
       if (name === 'htmx:sendError') writeFailure(event);
     });
   }
+  // «Solicitar actualización» desde la EDICIÓN: mismo diálogo, servicio y aviso superior que el landing (`dw-busy-result`). Se permanece en la
+  // solicitud (el formulario y su borrador no se tocan) y el historial con su contador se refresca por su propio cargador (`data-sol-update-history`).
   document.addEventListener('solicitudes-deleted', event => {
     if (document.getElementById('solicitudes-list-result') && event.detail?.url === '/operaciones/solicitudes') {
       window.location.assign('/operaciones/solicitudes');

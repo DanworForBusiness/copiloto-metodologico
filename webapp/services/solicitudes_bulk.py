@@ -39,8 +39,10 @@ def parse_ids(value):
     return list(dict.fromkeys(ids))
 
 
-def selection(actor, token, ids, *, require_all=True):
-    rows = snapshot.read(actor, token, refresh=True)
+def selection(actor, token, ids, *, require_all=True, refresh=True):
+    """Filas de la selección. `refresh=False` reutiliza la MISMA instantánea del landing (TTL corto, por sesión y token): para vistas de solo
+    lectura y preparación de diálogos; toda operación que escribe o notifica vuelve a leer (`refresh=True`, por defecto)."""
+    rows = snapshot.read(actor, token, refresh=refresh)
     by_id = {str(row['id']): row for row in rows}
     if require_all and any(i not in by_id for i in ids):
         raise ValueError("Algunas solicitudes ya no están disponibles. Actualizá el listado y revisá la selección.")
@@ -259,7 +261,7 @@ def retry(actor, plan_id, token):
 def consolidation(actor, token, ids):
     if len(ids) < 2:
         raise ValueError("Seleccioná al menos dos solicitudes para la previsualización.")
-    items = selection(actor, token, ids)
+    items = selection(actor, token, ids, refresh=False)                        # previsualización de solo lectura
     columns, options = catalogs(token)
     comparisons = []
     for key, label in [(service.PROJECT, 'Proyecto'), (service.FUNNEL, 'Funnel'), *FIELDS.items()]:
