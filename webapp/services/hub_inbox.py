@@ -32,7 +32,7 @@ _lock = threading.Lock()
 
 
 def register_provider(source: str, label: str, items: Callable[[dict], list[dict]], legacy_seen: Callable[[dict], str] | None = None) -> None:
-    """`items(user)` → [{'id', 'at' (ISO UTC), 'text', 'url', 'feature'}] ya filtrado por las autorizaciones de la vertical."""
+    """`items(user)` → [{'id', 'at' (ISO UTC), 'text', 'url', 'feature', 'open_label' (opcional)}] ya filtrado por las autorizaciones de la vertical."""
     _PROVIDERS[source] = {"label": label, "items": items, "legacy_seen": legacy_seen}
 
 
@@ -93,7 +93,8 @@ def items(user: dict | None) -> list[dict]:
             log.warning("hub_inbox: el proveedor %s falló: %s", source, exc)
             continue
         out += [{"id": f"{source}:{r['id']}", "source": source, "source_label": prov["label"], "feature": r.get("feature", ""),
-                 "at": r.get("at") or "", "text": r.get("text", ""), "url": r.get("url", "")} for r in rows if r.get("id")]
+                 "at": r.get("at") or "", "text": r.get("text", ""), "url": r.get("url", ""),
+                 **({"open_label": str(r["open_label"])[:60]} if r.get("open_label") else {})} for r in rows if r.get("id")]
     for ev in _load(Path(f"{_base(email)}.events.json"), []):
         out.append({**ev, "source_label": (_PROVIDERS.get(ev.get("source")) or {}).get("label", ev.get("source", ""))})
     state = _state(user)
@@ -145,8 +146,9 @@ def mark_all_read(user: dict) -> None:
         _save_state(_email(user), state)
 
 
-def notify(email: str, *, source: str, feature: str, key: str, text: str, url: str, at: str | None = None) -> bool:
-    """Evento PERSISTIDO para un destinatario (lo que no puede derivarse del estado). Idempotente por (origen, clave)."""
+def notify(email: str, *, source: str, feature: str, key: str, text: str, url: str, at: str | None = None, open_label: str = "") -> bool:
+    """Evento PERSISTIDO para un destinatario (lo que no puede derivarse del estado). Idempotente por (origen, clave).
+    `open_label` (opcional): texto BREVE de la transición al abrirla (p. ej. «Abriendo solicitud…»); lo declara quien conoce el destino."""
     email = str(email or "").strip().lower()
     if not email or not key:
         return False
@@ -156,6 +158,7 @@ def notify(email: str, *, source: str, feature: str, key: str, text: str, url: s
         events = _load(path, [])
         if any(e.get("id") == nid for e in events):
             return False
-        events.append({"id": nid, "source": source, "feature": feature, "at": at or _now(), "text": str(text)[:300], "url": url})
+        events.append({"id": nid, "source": source, "feature": feature, "at": at or _now(), "text": str(text)[:300], "url": url,
+                       **({"open_label": str(open_label)[:60]} if open_label else {})})
         remote_store.write_through(path, json.dumps(events[-200:], ensure_ascii=False))
     return True

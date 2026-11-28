@@ -1582,13 +1582,14 @@ function initAutoDismissFeedback(scope) {
     }
     function scheduleIfDismissable() {
       clearTimeout(hideTimer);
-      if (!el.textContent.trim() || el.querySelector(".dashboard-empty")) return; // vacío, o error con acción -> sin timeout
+      // El opt-in se respeta EN CADA cambio: un aviso que lo retira (p. ej. el toast que vuelve a «procesando») deja de auto-cerrarse.
+      if (!el.hasAttribute("data-dw-auto-dismiss") || !el.textContent.trim() || el.querySelector(".dashboard-empty")) return; // vacío, o error con acción -> sin timeout
       const ms = parseInt(el.dataset.dwAutoDismiss, 10) || 6000;
       hideTimer = setTimeout(hide, ms);
     }
     new MutationObserver(scheduleIfDismissable).observe(el, { childList: true });
     document.addEventListener("click", event => {
-      if (el.textContent.trim() && !el.contains(event.target)) hide();
+      if (el.hasAttribute("data-dw-auto-dismiss") && el.textContent.trim() && !el.contains(event.target)) hide();
     });
   });
 }
@@ -1930,13 +1931,21 @@ document.body.addEventListener("click", function (ev) {
   window.dwNotifyError = function (text) { notify(text); };            // aviso transversal mínimo (`.dw-feedback-toast`) para otros flujos
   // Aviso «en curso» del MISMO toast superior (`.dw-feedback-toast` + `.callout--info.callout--feedback` + preloader estándar
   // `.section-analysis-loading`, igual que el envío de Cartelera): sin auto-cierre; `dwNotifyBusy()` sin texto lo retira.
-  window.dwNotifyBusy = function (text) {
+  function busyHost() {
     let host = document.querySelector(".dw-feedback-toast[data-dw-busy-toast]");
-    if (!text) { if (host) { host.replaceChildren(); host.removeAttribute("aria-busy"); } return; }
     if (!host) {
       host = document.createElement("div"); host.className = "dw-feedback-toast dw-feedback-toast--busy";
       host.setAttribute("data-dw-busy-toast", ""); host.setAttribute("aria-live", "polite"); document.body.appendChild(host);
     }
+    return host;
+  }
+  window.dwNotifyBusy = function (text) {
+    let host = document.querySelector(".dw-feedback-toast[data-dw-busy-toast]");
+    // Sin texto retira SOLO un aviso todavía «en curso»: el que ya se transformó en resultado (`dwNotifyResult`) sigue su propio ciclo.
+    if (!text) { if (host && host.hasAttribute("aria-busy")) { host.replaceChildren(); host.removeAttribute("aria-busy"); } return; }
+    host = busyHost();
+    host.classList.add("dw-feedback-toast--busy"); host.classList.remove("is-dismissing");
+    host.removeAttribute("data-dw-auto-dismiss"); host.removeAttribute("data-dw-auto-dismiss-fade");
     const box = document.createElement("div"); box.className = "callout callout--info callout--feedback"; box.setAttribute("role", "status");
     const body = document.createElement("div"); body.className = "callout__body field-hint";
     const p = document.createElement("p"); p.className = "section-analysis-loading";
@@ -1944,10 +1953,29 @@ document.body.addEventListener("click", function (ev) {
     const copy = document.createElement("span"); copy.className = "section-analysis-loading-copy"; copy.textContent = text;
     p.append(spin, copy); body.appendChild(p); box.appendChild(body); host.setAttribute("aria-busy", "true"); host.replaceChildren(box);
   };
+  // TRANSICIÓN del MISMO aviso superior: «en curso» → resultado (`success` | `punch` | `warn`), sin otro componente ni temporizadores propios.
+  // El éxito usa el autocierre transversal (`data-dw-auto-dismiss`); un resultado parcial o un error queda visible hasta que se cierre (×).
+  // Declarativo desde el servidor: `HX-Trigger: {"dw-busy-result": {"tone": "...", "text": "..."}}` en la respuesta del request `data-dw-busy`.
+  window.dwNotifyResult = function (tone, text, options) {
+    const host = busyHost(), autoDismiss = tone === "success" || Boolean(options && options.autoDismiss);
+    host.classList.remove("dw-feedback-toast--busy", "is-dismissing"); host.removeAttribute("aria-busy");
+    const box = document.createElement("div"); box.className = "callout callout--feedback callout--" + (tone || "warn");
+    box.setAttribute("role", tone === "success" ? "status" : "alert");
+    const body = document.createElement("div"); body.className = "callout__body"; const p = document.createElement("p"); p.textContent = text;
+    body.appendChild(p); box.appendChild(body);
+    if (autoDismiss) { host.setAttribute("data-dw-auto-dismiss", ""); host.setAttribute("data-dw-auto-dismiss-fade", ""); }
+    else { host.removeAttribute("data-dw-auto-dismiss"); host.removeAttribute("data-dw-auto-dismiss-fade"); }
+    if (autoDismiss && typeof initAutoDismissFeedback === "function") initAutoDismissFeedback(document);   // cablear ANTES del cambio: lo observa
+    host.replaceChildren(box);
+  };
+  document.addEventListener("dw-busy-result", function (ev) {
+    const d = (ev && ev.detail) || {};
+    if (d.text) window.dwNotifyResult(d.tone, d.text);
+  });
   // Ciclo de vida DECLARATIVO del aviso de procesamiento (opt-in, transversal): `data-dw-busy="<texto>"` en el elemento htmx lo muestra al
   // confirmarse el request y lo retira con el evento EFECTIVO de fin, sin timeouts: contenido renderizado (`htmx:afterSwap`, que htmx dispara
   // sobre el DESTINO aunque el disparador haya sido reemplazado), fin sin swap o falla (`htmx:afterRequest`), aborto/timeout/error de swap, o
-  // navegación (`pagehide`, historial). Falla HTTP/conexión → `data-dw-busy-error` por el aviso de error existente. Sin aviso de éxito.
+  // navegación (`pagehide`, historial). Falla HTTP/conexión → el MISMO aviso pasa a `data-dw-busy-error`. Resultado (éxito/parcial) → lo declara el servidor (`dw-busy-result`).
   // `data-dw-busy-surface="<selector>"` (opcional): durante el procesamiento esa superficie queda ATENUADA e INERTE (mismo tratamiento de
   // superficie deshabilitada del Hub, `.dw-busy-surface`; `inert` bloquea puntero, teclado y foco) y se restaura con el MISMO fin; el aviso
   // superior vive fuera de ella (body) y conserva opacidad y spinner. Cabecera y navegación no se tocan.
@@ -1956,8 +1984,9 @@ document.body.addEventListener("click", function (ev) {
     if (!busyOwner || (elt && elt !== busyOwner)) return;               // solo el request que lo abrió lo cierra
     const message = failed ? busyOwner.getAttribute("data-dw-busy-error") : "";
     if (busySurface) { busySurface.classList.remove("dw-busy-surface"); busySurface.removeAttribute("inert"); busySurface.removeAttribute("aria-busy"); }
-    busyOwner = null; busySurface = null; window.dwNotifyBusy();
-    if (message) notify(message);
+    busyOwner = null; busySurface = null;
+    if (message) window.dwNotifyResult("warn", message, {autoDismiss: true});   // el MISMO aviso pasa de «en curso» al error (mismo autocierre)
+    else window.dwNotifyBusy();
   }
   document.addEventListener("htmx:confirm", function (ev) {
     const elt = ev.detail && ev.detail.elt;

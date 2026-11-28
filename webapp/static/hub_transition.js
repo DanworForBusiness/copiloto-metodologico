@@ -23,6 +23,10 @@
   var OVERLAY_ID = "hub-transition-overlay";
   // Switcher del encabezado + tarjetas de vertical del landing del Hub (misma semántica: navegar a OTRA vertical).
   var SWITCH_SELECTOR = ".workspace-switch-menu a[href], a.workspace-switch-platform[href], [data-hub-transition-links] a[href]";
+  // Navegación con transición DECLARADA por el enlace (`data-hub-transition-text="Abriendo solicitud…"`): NO es un cambio de vertical (p. ej.
+  // abrir una notificación, que puede llevar a la misma vertical o a un recurso standalone). Mismo overlay y mismas reglas; el texto lo
+  // declara quien conoce el destino, nunca el texto del enlace. Tiene prioridad sobre la semántica de cambio de vertical.
+  var DECLARED_SELECTOR = "a[href][data-hub-transition-text]";
   // Watchdog de SEGURIDAD (no es el mecanismo de cierre normal): si la navegación no ocurrió en este lapso, limpiamos el overlay
   // para no dejarlo pegado tras una navegación cancelada/bloqueada. Un cambio de vertical real reemplaza la página mucho antes.
   var SAFETY_MS = 10000;
@@ -92,9 +96,10 @@
   document.addEventListener("click", function (ev) {
     if (ev.defaultPrevented) return;
     if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;  // nueva pestaña / click modificado
-    var a = ev.target.closest ? ev.target.closest(SWITCH_SELECTOR) : null;
+    var declared = ev.target.closest ? ev.target.closest(DECLARED_SELECTOR) : null;
+    var a = declared || (ev.target.closest ? ev.target.closest(SWITCH_SELECTOR) : null);
     if (!a) return;
-    if (a.classList.contains("is-active")) return;                 // misma vertical (link activo) → no overlay
+    if (!declared && a.classList.contains("is-active")) return;    // misma vertical (link activo) → no overlay
     var tgt = a.getAttribute("target");
     if (tgt && tgt !== "_self") return;                            // abre en otro contexto
     var href = a.getAttribute("href") || "";
@@ -104,6 +109,7 @@
       ev.preventDefault();
       return;
     }
+    if (declared) { show(declared.getAttribute("data-hub-transition-text") || "Abriendo…"); return; }
     var label = linkLabel(a);
     show(label ? ("Abriendo " + label + "…") : "Abriendo espacio…");
     // La navegación de página completa continúa; el overlay persiste hasta que la vertical destino reemplaza la página.
