@@ -132,7 +132,8 @@ def test_catalog_can_be_on_second_metadata_page(monkeypatch):
         return ({"value": [{"name": "Other"}], "@odata.nextLink": BASE + "/columns?$skiptoken=2"}
                 if len(calls) == 1 else {"value": [{"name": service.STATUS, "choice": {"choices": STATES}}]})
     monkeypatch.setattr(repository, "graph_get_json", get)
-    assert repository.lookup_options("fake", (service.STATUS,), base=BASE) == {service.STATUS: STATES}
+    result = repository.lookup_options("fake", (service.STATUS,), base=BASE)
+    assert result.pop(repository.FUNNEL_CHOICES) == [] and result == {service.STATUS: STATES}   # + catálogo de admisión de la misma lectura
     assert calls == [BASE + "/columns", BASE + "/columns?$skiptoken=2"]
 
 

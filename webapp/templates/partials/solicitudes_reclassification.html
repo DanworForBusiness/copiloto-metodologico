@@ -1,0 +1,40 @@
+{#- Reclasificar (operación coordinada): la MISMA pantalla de la solicitud reorganizada en contenedores colapsables del Hub
+    (`.dashboard-section`), todos colapsados. Cada contenedor trae su formulario existente en modo `reclass_scope` (campos editables, sin
+    botoneras propias). UNA sola confirmación global fuera de los contenedores: «Cancelar» / «Reclasificar» (CTA gold). Nada se escribe hasta
+    confirmar; los errores se marcan en su contenedor (se expande) conservando lo ingresado. Una operación ya iniciada (con escrituras) se
+    RETOMA: lo confirmado queda bloqueado y el resto se completa sin duplicar. Sin agrupaciones permanentes entre las resultantes. -#}
+<div class="dashboard-sections solicitudes-reclassification" data-solicitudes-reclassification
+     x-data="{edited:false, done:false}" @input="edited=true" @change="edited=true"
+     @beforeunload.window="if (edited && !done) { $event.preventDefault(); $event.returnValue = true }"
+     @solicitudes-reclass-done.window="done=true; window.location.assign($event.detail.url)">
+  {% if operation %}
+  <div class="callout callout--feedback callout--punch" role="status" data-reclass-resume>
+    <div class="callout__body"><p>Esta reclasificación ya empezó a escribir en SharePoint y quedó incompleta. Lo confirmado se conserva y no se
+      repite: revisá los contenedores pendientes y volvé a confirmar con «Reclasificar».</p></div>
+  </div>
+  {% else %}
+  <p class="field-hint">Ajustá el alcance de la solicitud original y de cada nueva solicitud. Nada se guarda hasta que confirmes con «Reclasificar»: ahí se valida todo, se crean las nuevas solicitudes y se actualiza la original en una sola operación.</p>
+  {% endif %}
+  <input type="hidden" id="solicitudes-reclass-token" name="reclass_token" value="{{ reclass_token }}">
+  {% for c in containers %}
+  {%- set _done = c.state == 'created' or (c.key == 'orig' and c.state == 'updated') %}
+  <details class="dashboard-section{% if _done %} is-reclass-done{% endif %}" id="solicitudes-reclass-{{ c.key }}" data-reclass-container="{{ c.key }}"
+           data-section-id="reclass-{{ item_id }}-{{ c.key }}">
+    <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">{{ c.title }}</span>
+      <span class="solicitudes-reclass-state" data-reclass-state="{{ c.key }}">{% if c.state == 'created' %}Creada · #{{ c.new_id }}{% elif _done %}Actualizada{% endif %}</span></summary>
+    <div class="dashboard-section__body">
+      <div class="callout callout--feedback callout--warn" role="alert" data-reclass-error="{{ c.key }}" hidden><div class="callout__body"><p></p></div></div>
+      <fieldset class="solicitudes-reclass-fields"{% if _done %} disabled{% endif %}>{{ c.html | safe }}</fieldset>
+    </div>
+  </details>
+  {% endfor %}
+  <div id="solicitudes-reclass-result" role="status" aria-live="polite"></div>
+  <div class="hc-profile-form__actions solicitudes-reclass-actions" id="solicitudes-reclass-actions">
+    <a class="btn-secondary" href="/operaciones/solicitudes/{{ item_id }}/editar" data-reclass-cancel
+       @click="done=true">{{ 'Salir y retomar más tarde' if operation else 'Cancelar' }}</a>
+    <button type="button" class="btn-primary" data-reclass-confirm
+            hx-post="/operaciones/solicitudes/{{ item_id }}/reclasificar/confirmar" hx-target="#solicitudes-reclass-result" hx-swap="innerHTML"
+            hx-vals="js:{...window.dwReclassValues()}" hx-sync="this:drop" hx-disabled-elt="this" data-dw-graph-token
+            data-dw-busy="Reclasificando solicitudes…" data-dw-busy-surface="[data-solicitudes-reclassification]" data-dw-busy-error="No se pudo completar la reclasificación. Lo confirmado se conserva: volvé a confirmar para continuar.">Reclasificar</button>
+  </div>
+</div>

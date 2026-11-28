@@ -104,7 +104,7 @@
     <tbody>
       {% for row in rows %}{% set f = row.fields %}
       <tr><td class="center hc-select-col" data-column-fixed="start"><input type="checkbox" data-sol-select="{{ row.id }}" aria-label="Seleccionar solicitud {{ row.id }}"></td><td class="left" data-column-key="title"><span class="solicitudes-description">{{ (f.get('Title') or '') | trim or 'Solicitud #' ~ row.id }}</span></td><td class="left" data-column-key="project">{{ project_label(row) or '—' }}</td>
-      <td class="left" data-column-key="created">{{ display_date(f.get(created)) }}</td>
+      <td class="left" data-column-key="created">{{ display_date(created_date(row)) }}</td>
       <td class="left" data-column-key="planned">{{ display_date(f.get(planned)) }}</td>
       <td class="left" data-column-key="priority">{{ request_badge('priority', f.get('Prioridad')) }}</td><td class="left" data-column-key="funnel">{{ request_badge('funnel', f.get(funnel)) }}</td><td class="left" data-column-key="architecture">{{ request_badge('architecture', f.get(status)) }}</td>
       <td class="left" data-column-key="collaborator">{{ values(f.get(assignees)) | join(', ') }}</td>

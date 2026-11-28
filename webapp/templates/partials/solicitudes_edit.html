@@ -1,65 +1,96 @@
-{% from "partials/solicitudes_lookup_picker.html" import lookup_picker %}
+{% from "partials/assessment_report_macros.html" import info_parts %}{% from "partials/dw_icons.html" import dw_icon %}{% from "partials/dw_reaction_picker.html" import reaction_picker %}{% from "partials/solicitudes_lookup_picker.html" import lookup_picker %}
 {% if refresh_hero %}{% include "partials/solicitudes_detail_hero.html" %}{% endif %}
 {% if error %}
 {% if auth_recovery %}{% from "partials/graph_auth_recovery.html" import graph_auth_recovery %}{{ graph_auth_recovery(auth_recovery.post_url, auth_recovery.target) }}
 {% else %}<div class="dashboard-empty" role="alert"><span class="dashboard-empty__label">No disponible</span><p>{{ error }}</p></div>{% endif %}
 <a class="btn-secondary" href="/operaciones/solicitudes">Volver a Solicitudes</a>
 {% else %}
-<form class="hc-profile-form" data-solicitudes-write-token hx-sync="this:drop"
+{#- `form_scope`: sufijo de ids para varias instancias del MISMO formulario en una página (Reclasificar); `reclassify_base`: el alta nace de
+    reclasificar esa solicitud (no navega al crear: los demás contenedores conservan su edición). Sin ellos, idéntico a siempre. -#}
+{%- set _sfx = form_scope | default('') %}
+{% if reclass_pending and not reclass_scope %}
+{#- Operación de reclasificación INCOMPLETA (ya escribió en SharePoint): se retoma desde su registro durable; nunca se descarta. -#}
+<div class="callout callout--feedback callout--punch" role="status" data-reclass-pending>
+  <div class="callout__body"><p>Hay una reclasificación de esta solicitud que quedó incompleta{% if reclass_pending.actor %} (iniciada por {{ reclass_pending.actor.name or reclass_pending.actor.email }}){% endif %}. Lo confirmado se conserva; retomala para completarla sin duplicar solicitudes.</p>
+    <button type="button" class="btn-secondary" hx-post="/operaciones/solicitudes/{{ item_id }}/reclasificar" hx-target="#solicitudes-panel" hx-swap="innerHTML"
+            hx-vals='{"count": "{{ reclass_pending.count }}"}' hx-sync="this:drop" data-dw-graph-token data-solicitudes-reclassify-form
+            data-dw-busy="Preparando la reclasificación…" data-dw-busy-surface="#solicitudes-panel" data-dw-busy-error="No se pudo retomar la reclasificación. Reintentá.">Retomar la reclasificación</button></div>
+</div>
+{% endif %}
+{#- `reclass_scope` (Reclasificar, operación coordinada): el MISMO formulario como contenedor de campos de la operación — sin acción htmx,
+    sin envío propio (Enter no envía), sin botoneras ni diálogos; Status Arquitectura en solo lectura (la original lo conserva). -#}
+{% if reclass_scope %}<form class="hc-profile-form" data-reclass-form="{{ reclass_scope }}" @submit.prevent novalidate>
+{% else %}<form class="hc-profile-form" data-solicitudes-write-token hx-sync="this:drop"
       {% if not is_new %}data-solicitudes-admission="{{ funnel or '' }}"{% endif %}
       x-data="{dirty:false,saved:false,review:false}"
       @input="dirty=true" @change="dirty=true"
       @submit.capture="if (Array.from($el.querySelectorAll('[data-narrative]')).some(field => field.value !== field.defaultValue) && !window.confirm('Los textos modificados se guardarán sin el formato original. ¿Continuar?')) { $event.preventDefault(); $event.stopImmediatePropagation() }"
       @beforeunload.window="if (dirty) { $event.preventDefault(); $event.returnValue = true }"
       @solicitudes-deleted.window="dirty=false;saved=true;window.location.assign($event.detail.url)"
-      {% if is_new %}@solicitudes-created.window="dirty=false;saved=true;window.location.assign($event.detail.url)"{% endif %}
-      @htmx:after-swap.window="if ($event.detail.target.id === 'solicitudes-save-result') { if ($event.detail.target.querySelector('[data-solicitudes-saved]')) { dirty=false; saved=true } if ($event.detail.target.querySelector('[data-solicitudes-review]')) review=true }"
+      {% if is_new and not reclassify_base %}@solicitudes-created.window="dirty=false;saved=true;window.location.assign($event.detail.url)"{% endif %}
+      @htmx:after-swap.window="if ($event.detail.target.id === 'solicitudes-save-result{{ _sfx }}') { if ($event.detail.target.querySelector('[data-solicitudes-saved]')) { dirty=false; saved=true } if ($event.detail.target.querySelector('[data-solicitudes-review]')) review=true }"
       hx-post="/operaciones/solicitudes/{{ 'nueva' if is_new else item_id ~ '/guardar' }}"
-      hx-target="#solicitudes-save-result" hx-indicator="#solicitudes-saving" hx-disabled-elt="find button[type=submit]">
-  {% if is_new %}
+      hx-target="#solicitudes-save-result{{ _sfx }}" hx-indicator="#solicitudes-saving{{ _sfx }}" hx-disabled-elt="find button[type=submit]">{% endif %}
+  {% if reclass_scope %}{% elif is_new %}
   <input type="hidden" name="submission_id" value="{{ submission_id }}">
-  <section class="hc-profile-section"><div class="feedback-field feedback-field--wide">
-    <label for="sol-title">Título de la solicitud</label>
-    <input id="sol-title" type="text" name="Title" value="" required{% if title_max_length %} maxlength="{{ title_max_length }}"{% endif %}>
-  </div></section>
+  {% if reclassify_base %}<input type="hidden" name="reclassify_base" value="{{ reclassify_base }}">{% endif %}
   {% else %}<input type="hidden" name="etag" value="{{ etag }}"><input type="hidden" name="observation_ticket" value="{{ observation_ticket }}">{% endif %}
+  {#- Título: el MISMO campo en el alta y, al Reclasificar (`title_editable`), en la Solicitud Original. #}
+  {% if is_new or title_editable %}
+  <section class="hc-profile-section"><div class="feedback-field feedback-field--wide">
+    {#- Ayuda contextual (orienta, no restringe): el (i) TRANSVERSAL del Hub dentro del label (`info_parts`: `.activity-kpi__info` +
+        `.chart-tooltip`, en `.chart-tooltip-anchor`; mismo uso que «Fecha de entrevista»). Accesible por teclado (botón con `aria-label`). Abre HACIA ABAJO
+        (`is-tooltip-below`): es el primer campo del contenedor y hacia arriba lo recortaría el borde (Reclasificar). -#}
+    <label for="sol-title{{ _sfx }}">Título de la solicitud
+      <span class="chart-tooltip-anchor is-tooltip-below">{{ info_parts("Título de la solicitud", [
+        "Indicá de forma breve y concreta qué necesitás. No incluyas el cliente, el proyecto ni información que corresponda a otros campos del formulario.",
+        "Ej.: Integración SAP Ariba ➜ SAP Datasphere"]) }}</span></label>
+    <input id="sol-title{{ _sfx }}" type="text" name="Title" value="{{ values.get('Title', '') }}" placeholder="Ej.: Integración SAP Ariba ➜ SAP Datasphere" required{% if title_max_length %} maxlength="{{ title_max_length }}"{% endif %}>
+  </div></section>
+  {% endif %}
   <section class="hc-profile-section"><h2>{{ 'Planificación' if is_new else 'Estado y asignación' }}</h2><div class="hc-profile-section__grid hc-profile-section__grid--fluid">
   {% if not is_new %}
-  <div class="feedback-field feedback-field--medium">
-    <label{% if can_edit_architecture %} for="sol-status"{% endif %}>Status Arquitectura</label>
-    {% if not can_edit_architecture %}
+  <div class="feedback-field feedback-field--medium solicitudes-field-status">
+    <label{% if can_edit_architecture %} for="sol-status{{ _sfx }}"{% endif %}>Status Arquitectura</label>
+    {% if not can_edit_architecture or reclass_scope %}
     <p class="hc-field-value" data-architecture-followup="status">{{ current[fields.STATUS] or '—' }}</p>
     {% elif status_choices %}
-    <select id="sol-status" name="{{ fields.STATUS }}">
+    <select id="sol-status{{ _sfx }}" name="{{ fields.STATUS }}">
       {% if current[fields.STATUS] not in status_choices %}<option value="" disabled selected>Sin estado vigente en el catálogo</option>{% endif %}
       {% for choice in status_choices %}<option value="{{ choice }}"{% if current[fields.STATUS] == choice %} selected{% endif %}>{{ choice }}</option>{% endfor %}
     </select>
     {% else %}<span>{{ current[fields.STATUS] or '—' }}</span>{% endif %}
   </div>
   {% endif %}
-  <div class="feedback-field feedback-field--compact"><label for="sol-priority">Prioridad</label>
-    <select id="sol-priority" name="Prioridad"><option value="">Sin prioridad</option>
+  <div class="feedback-field feedback-field--compact solicitudes-field-priority"><label for="sol-priority{{ _sfx }}">Prioridad
+      <span class="chart-tooltip-anchor">{{ info_parts("Prioridad", [
+        "Indicá tu prioridad de planificación, que será tenida en cuenta durante el triage operativo, pudiendo ser reclasificada luego."]) }}</span></label>
+    <select id="sol-priority{{ _sfx }}" name="Prioridad"><option value="">Sin prioridad</option>
       {% for choice in ('Baja', 'Media', 'Alta') %}
       <option{% if values.Prioridad == choice %} selected{% endif %}>{{ choice }}</option>
       {% endfor %}
     </select>
   </div>
-  {{ lookup_picker("sol-project", fields.PROJECT, "Proyecto", values[fields.PROJECT], options[fields.PROJECT], "Buscar proyecto", "Sin proyecto", "Proyectos encontrados", "No se encontraron proyectos.", "Quitar proyecto", "medium", project_display) }}
+  {{ lookup_picker("sol-project" ~ _sfx, fields.PROJECT, "Proyecto", values[fields.PROJECT], options[fields.PROJECT], "Buscar proyecto", "Sin proyecto", "Proyectos encontrados", "No se encontraron proyectos.", "Quitar proyecto", "project", project_display) }}
   {% if is_new %}
   <div class="feedback-field feedback-field--compact">
-    <label for="sol-planned">Fecha de inicio planificada</label>
-    <input id="sol-planned" type="date" name="{{ fields.PLANNED }}" value="{{ values[fields.PLANNED] }}">
+    <label for="sol-planned{{ _sfx }}">Fecha de inicio planificada</label>
+    <input id="sol-planned{{ _sfx }}" type="date" name="{{ fields.PLANNED }}" value="{{ values[fields.PLANNED] }}">
   </div>
+  {#- Reclasificar: cada nueva puede nacer asignada — el MISMO picker de la edición de Arquitectura; el alta habitual no lo muestra. #}
+  {% if reclassify_base and can_edit_architecture %}
+  {{ lookup_picker("sol-person" ~ _sfx, fields.ASSIGNEES, "Colaborador asignado", "", options[fields.ASSIGNEES], "Buscar colaborador", "Sin asignación", "Colaboradores encontrados", "No se encontraron colaboradores.", "Quitar asignación", "person") }}
+  {% endif %}
   {% else %}
   {% set chosen = values[fields.ASSIGNEES] %}
   {% set people = options[fields.ASSIGNEES] %}
   {% if not can_edit_architecture %}
-  <div class="feedback-field feedback-field--wide">
+  <div class="feedback-field feedback-field--person">
     <label>Colaborador asignado</label>
     <p class="hc-field-value" data-architecture-followup="assignees">{% for id in chosen %}{{ ', ' if not loop.first else '' }}{{ people.get(id, 'Referencia no disponible') }}{% else %}Sin asignación{% endfor %}</p>
   </div>
   {% elif chosen | length > 1 %}
-  <div class="feedback-field feedback-field--wide">
+  <div class="feedback-field feedback-field--person">
     <label>Colaborador asignado</label>
     <ul class="hc-field-value">
       {% for id in chosen %}<li>{{ people.get(id, 'Referencia no disponible (' ~ id ~ ')') }}</li>{% endfor %}
@@ -67,7 +98,7 @@
     <p class="field-hint">Esta solicitud ya tiene varios colaboradores. La asignación se conserva al guardar otros campos.</p>
   </div>
   {% else %}
-  {{ lookup_picker("sol-person", fields.ASSIGNEES, "Colaborador asignado", chosen | first | default(""), people, "Buscar colaborador", "Sin asignación", "Colaboradores encontrados", "No se encontraron colaboradores.", "Quitar asignación", "wide") }}
+  {{ lookup_picker("sol-person" ~ _sfx, fields.ASSIGNEES, "Colaborador asignado", chosen | first | default(""), people, "Buscar colaborador", "Sin asignación", "Colaboradores encontrados", "No se encontraron colaboradores.", "Quitar asignación", "person") }}
   {% endif %}
   {% endif %}
   </div></section>
@@ -76,12 +107,12 @@
   <h2>Fechas</h2>
   <div class="hc-profile-section__grid">
     <div class="feedback-field feedback-field--compact">
-      <label for="sol-planned">Fecha de inicio planificada</label>
-      <input id="sol-planned" type="date" name="{{ fields.PLANNED }}" value="{{ values[fields.PLANNED] }}">
+      <label for="sol-planned{{ _sfx }}">Fecha de inicio planificada</label>
+      <input id="sol-planned{{ _sfx }}" type="date" name="{{ fields.PLANNED }}" value="{{ values[fields.PLANNED] }}">
     </div>
     <div class="feedback-field feedback-field--compact">
-      <label{% if can_edit_architecture %} for="sol-actual"{% endif %}>Fecha de inicio Real</label>
-      {% if can_edit_architecture %}<input id="sol-actual" type="date" name="{{ fields.ACTUAL }}" value="{{ values[fields.ACTUAL] }}">
+      <label{% if can_edit_architecture %} for="sol-actual{{ _sfx }}"{% endif %}>Fecha de inicio Real</label>
+      {% if can_edit_architecture %}<input id="sol-actual{{ _sfx }}" type="date" name="{{ fields.ACTUAL }}" value="{{ values[fields.ACTUAL] }}">
       {% else %}<p class="hc-field-value" data-architecture-followup="actual">{{ values[fields.ACTUAL] or '—' }}</p>{% endif %}
     </div>
   </div>
@@ -90,26 +121,61 @@
 <section class="hc-profile-section"><h2>Detalle</h2><div class="hc-profile-section__grid hc-profile-section__grid--fluid">
   {% if is_new or description_mode == 'direct' %}
   <div class="feedback-field feedback-field--wide">
-    <label for="sol-description">Descripción de la demanda</label>
-    <textarea id="sol-description"{% if original_fields.get(fields.DESCRIPTION) %} data-narrative{% endif %} name="{{ fields.DESCRIPTION }}" rows="8">{{ values[fields.DESCRIPTION] }}</textarea>
+    <label for="sol-description{{ _sfx }}">Descripción de la demanda
+      <span class="chart-tooltip-anchor">{{ info_parts("Descripción de la demanda", [
+        "Indicá cuál es el alcance concreto de tu necesidad, y los datos relevantes para acelerar la toma de decisión y asignación correspondiente."]) }}</span></label>
+    <textarea id="sol-description{{ _sfx }}"{% if original_fields.get(fields.DESCRIPTION) %} data-narrative{% endif %} name="{{ fields.DESCRIPTION }}" rows="8">{{ values[fields.DESCRIPTION] }}</textarea>
   </div>
-  {% else %}{% include "partials/solicitudes_description_consolidated.html" %}{% endif %}
-  {% if not is_new and can_edit_architecture %}
+  {% else %}{% set pair_clarification = not reclass_scope %}{% include "partials/solicitudes_description_consolidated.html" %}{% endif %}
+  {%- set _observation = not is_new and can_edit_architecture and not reclass_scope %}
+  {%- set _clarification = not is_new and description_mode != 'direct' and can_add_clarification and not reclass_scope %}
+  {% if _clarification %}
+  {#- Dos columnas, misma altura y tratamiento: izquierda la demanda (aclaración, autorización de quien puede aclarar), derecha Arquitectura
+      (observación, solo Arquitectura). Mismo registro incremental firmado (`solicitudes_journal`); ambas se procesan en el MISMO guardado. -#}
+  <div class="solicitudes-detail-pair">
+    <div class="feedback-field">
+      <input type="hidden" name="clarification_ticket" value="{{ clarification_ticket }}">
+      <label for="sol-clarification">Agregar aclaración a la demanda</label>
+      <textarea id="sol-clarification" name="new_clarification" data-new-observation rows="8" placeholder="Escribí una aclaración o información complementaria…"></textarea>
+    </div>
+    {% if _observation %}
+    <div class="feedback-field">
+      <label for="sol-observation{{ _sfx }}">Nueva observación de Arquitectura</label>
+      <textarea id="sol-observation{{ _sfx }}" name="new_observation" data-new-observation rows="8" placeholder="Escribí una nueva observación…"></textarea>
+    </div>
+    {% endif %}
+  </div>
+  {% elif _observation %}
   <div class="feedback-field feedback-field--wide">
-    <label for="sol-observation">Nueva observación de Arquitectura</label>
-    <textarea id="sol-observation" name="new_observation" data-new-observation rows="8" placeholder="Escribí una nueva observación…"></textarea>
+    <label for="sol-observation{{ _sfx }}">Nueva observación de Arquitectura</label>
+    <textarea id="sol-observation{{ _sfx }}" name="new_observation" data-new-observation rows="8" placeholder="Escribí una nueva observación…"></textarea>
   </div>
   {% endif %}
   </div>
 </section>
-{% if is_new %}<p class="field-hint" data-architecture-after-creation>La gestión de Arquitectura se realizará después de crear la solicitud.</p>
+{% if is_new %}<p class="field-hint" data-architecture-after-creation>{% if reclassify_base and can_edit_architecture %}El estado y la aceptación se gestionan desde la solicitud una vez creada.{% else %}La gestión de Arquitectura se realizará después de crear la solicitud.{% endif %}</p>
+{% elif reclass_scope %}<p class="field-hint">La reclasificación conserva el Status Funnel y el Status Arquitectura de la original.</p>
 {% elif not can_edit_architecture %}<p class="field-hint">Los datos de Arquitectura se muestran como seguimiento en solo lectura.</p>{% endif %}
+  {% if not reclass_scope %}
   <div class="hc-profile-form__actions">
     <button type="submit" class="btn-primary" :disabled="saved || review"{% if not is_new and not etag %} disabled{% endif %}>{{ 'Crear solicitud' if is_new else 'Guardar' }}</button>
     {% if not is_new %}
-    {% if funnel == 'Solicitado' and can_edit_architecture %}
-    <button type="button" class="btn-secondary" data-solicitudes-reject-open :disabled="saved || review"{% if not etag %} disabled{% endif %}>Rechazar / Derivar a Operaciones</button>
-    {% endif %}
+    {#- «Otras acciones»: el MISMO picker transversal de Feedback/Comunidad (`reaction_picker`, opciones de acción con `attrs`). El botón
+        principal conserva siempre su texto. Cada opción abre su diálogo existente; autorizaciones y confirmaciones las resuelve el servidor.
+        · Rechazar / Derivar a Operaciones: decisiones de admisión (solo «Solicitado»; Rechazar requiere «Rechazado» en la columna).
+        · Reclasificar: dividir la demanda en solicitudes adicionales (mismo criterio de Arquitectura). -#}
+    {%- set _actions = [] %}
+    {%- if funnel == 'Solicitado' and can_edit_architecture %}
+      {%- if _actions.append({"value": "reject", "label": "Rechazar" if declined_available else "Rechazar · requiere «Rechazado» en SharePoint", "icon": "reject",
+                              "attrs": {"data-solicitudes-reject-open": "", "data-decision": "reject"}, "disabled": not declined_available or not etag}) %}{% endif %}
+      {%- if _actions.append({"value": "derive", "label": "Derivar a Operaciones", "icon": "derive",
+                              "attrs": {"data-solicitudes-reject-open": "", "data-decision": "derive"}, "disabled": not etag}) %}{% endif %}
+    {%- endif %}
+    {%- if can_edit_architecture %}
+      {%- if _actions.append({"value": "reclassify", "label": "Reclasificar", "icon": "split",
+                              "attrs": {"data-solicitudes-reclassify-open": ""}, "disabled": not etag}) %}{% endif %}
+    {%- endif %}
+    {% if _actions %}{{ reaction_picker(_actions, label="Otras acciones", align="end", icon="more") }}{% endif %}
     <button type="button" class="table-action-btn table-action-btn--danger chart-tooltip-anchor"
             aria-label="Eliminar solicitud" :disabled="saved || review"{% if not etag %} disabled{% endif %}
             hx-post="/operaciones/solicitudes/{{ item_id }}/eliminar" hx-trigger="confirmed"
@@ -122,30 +188,55 @@
       <span class="chart-tooltip" aria-hidden="true"><p>Eliminar solicitud</p></span>
     </button>
     {% endif %}
-    <span id="solicitudes-saving" class="htmx-indicator section-analysis-loading" role="status">Guardando…</span>
+    <span id="solicitudes-saving{{ _sfx }}" class="htmx-indicator section-analysis-loading" role="status">Guardando…</span>
     {% if not is_new %}<span id="solicitudes-deleting" class="htmx-indicator section-analysis-loading" role="status">Eliminando…</span>{% endif %}
   </div>
+  {% endif %}
 </form>
-<div id="solicitudes-save-result" role="status"></div>
+{% if not reclass_scope %}<div id="solicitudes-save-result{{ _sfx }}" role="status"></div>{% endif %}
 {% if not is_new %}
 {% include "partials/solicitudes_history.html" %}
-{% if funnel == 'Solicitado' and can_edit_architecture %}
+{% if funnel == 'Solicitado' and can_edit_architecture and not reclass_scope %}
 <dialog class="dw-confirm busqueda-dialog busqueda-contact-dialog" id="solicitudes-reject-dialog" aria-labelledby="solicitudes-reject-title">
   <form class="hc-profile-form" data-solicitudes-write-token hx-post="/operaciones/solicitudes/{{ item_id }}/rechazar"
-        hx-target="#solicitudes-save-result" hx-sync="this:drop" hx-disabled-elt="find button[type=submit]">
-    <h2 id="solicitudes-reject-title">Rechazar / Derivar a Operaciones</h2>
-    <p class="field-hint">La demanda pasará a Rechazado, Aplica Operaciones. No se modificarán sus fechas, asignaciones ni estado de Arquitectura.</p>
+        hx-target="#solicitudes-save-result{{ _sfx }}" hx-sync="this:drop" hx-disabled-elt="find button[type=submit]">
+    <h2 id="solicitudes-reject-title"><span data-decision-copy="derive">Derivar a Operaciones</span><span data-decision-copy="reject" hidden>Rechazar solicitud</span></h2>
+    <p class="field-hint" data-decision-copy="derive">La demanda pasará a «Rechazado, Aplica Operaciones» y se notificará a Operaciones, que continúa su gestión. No se modificarán sus fechas, asignaciones ni estado de Arquitectura.</p>
+    <p class="field-hint" data-decision-copy="reject" hidden>La demanda pasará a «Rechazado»: no corresponde o no es válida. Se notificará al solicitante, con copia a Operaciones. No se modificarán sus fechas, asignaciones ni estado de Arquitectura.</p>
+    <input type="hidden" name="decision" value="derive" data-solicitudes-decision>
     <input type="hidden" name="etag" value="{{ etag }}">
     <input type="hidden" name="observation_ticket" value="{{ observation_ticket }}">
     <input type="hidden" name="confirm_rejection" value="yes">
-    <section class="hc-profile-section"><div class="feedback-field"><label for="sol-rejection-reason">Justificación</label>
-      <textarea id="sol-rejection-reason" name="reason" rows="4" required></textarea>
+    <section class="hc-profile-section"><div class="feedback-field"><label for="sol-rejection-reason{{ _sfx }}">Justificación</label>
+      <textarea id="sol-rejection-reason{{ _sfx }}" name="reason" rows="4" required></textarea>
     </div>
     <div data-rejection-feedback role="status"></div>
     </section>
     <div class="hc-profile-form__actions">
       <button type="button" class="btn-secondary" data-solicitudes-reject-cancel>Cancelar</button>
-      <button type="submit" class="btn-primary">Confirmar rechazo</button>
+      <button type="submit" class="btn-primary"><span data-decision-copy="derive">Confirmar derivación</span><span data-decision-copy="reject" hidden>Confirmar rechazo</span></button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+{% if can_edit_architecture and not _sfx and not reclass_scope %}
+{#- Reclasificar: diálogo del Hub (mismo `dw-confirm`). Cantidad de solicitudes RESULTANTES (incluye la original: N → original + N−1
+    nuevas); reorganiza la pantalla en contenedores (no crea nada). Al confirmar: aviso superior «en curso» (`data-dw-busy`, ciclo de vida transversal en app.js) hasta que
+    los contenedores están renderizados (swap efectivo); falla HTTP/conexión → `data-dw-busy-error`; `hx-sync` descarta un segundo envío en vuelo. -#}
+<dialog class="dw-confirm busqueda-dialog busqueda-contact-dialog" id="solicitudes-reclassify-dialog" aria-labelledby="solicitudes-reclassify-title">
+  <form class="hc-profile-form" hx-post="/operaciones/solicitudes/{{ item_id }}/reclasificar" hx-target="#solicitudes-panel" hx-swap="innerHTML"
+        hx-sync="this:drop" data-dw-graph-token data-solicitudes-reclassify-form
+        hx-on::confirm="this.closest('dialog').close()"
+        data-dw-busy="Preparando la reclasificación…" data-dw-busy-surface="#solicitudes-panel" data-dw-busy-error="No se pudo preparar la reclasificación. Reintentá desde «Otras acciones».">
+    <h2 id="solicitudes-reclassify-title">Reclasificar solicitud</h2>
+    <p class="field-hint">Una misma demanda puede reunir necesidades que conviene gestionar por separado. Indicá en cuántas solicitudes querés dividirla, <strong>contando la original</strong>: con 2 queda la original más una nueva; con 3, la original más dos nuevas. Cada nueva parte de una copia del contenido actual y se crea recién cuando la guardes. Historiales y evaluaciones del Funnel no se copian.</p>
+    <section class="hc-profile-section"><div class="feedback-field feedback-field--compact">
+      <label for="sol-reclassify-count">Cantidad de solicitudes resultantes</label>
+      <input id="sol-reclassify-count" type="number" name="count" value="2" min="2" max="{{ reclassify_max | default(10) }}" step="1" required>
+    </div></section>
+    <div class="hc-profile-form__actions">
+      <button type="button" class="btn-secondary" @click="$el.closest('dialog').close()">Cancelar</button>
+      <button type="submit" class="btn-primary">Reclasificar</button>
     </div>
   </form>
 </dialog>

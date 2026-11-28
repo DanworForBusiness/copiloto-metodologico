@@ -1,0 +1,18 @@
+{#- Correo «Solicitud rechazada» (evento `operations.architecture_request.declined`): Arquitectura e Innovación determinó que la demanda no
+    corresponde o no es válida (Status funnel «Solicitado» → «Rechazado») con el movimiento «Rechazo» del historial. Destinatario: el
+    solicitante acreditado (el original si la solicitud nació de una reclasificación), con copia a Operaciones. Misma base y bloques que el
+    resto de los correos; el motivo es el registrado en el diálogo, como texto plano escapado. -#}
+{% extends "notifications/_layout.html" %}
+{% import "notifications/_blocks.html" as blocks %}
+{% block content %}
+{{ blocks.intro(title, "Arquitectura e Innovación revisó tu solicitud y determinó que no corresponde avanzar con ella. Abajo está el motivo registrado.") }}
+{{ blocks.details([
+      ("Solicitud", "#" ~ (d.id or "")),
+      ("Título", d.title),
+      ("Proyecto", d.project),
+      ("Estado resultante", d.funnel),
+      ("Rechazada por", d.actor),
+      ("Fecha", d.rejected_at),
+    ], [("Motivo del rechazo", d.reason)]) }}
+{{ blocks.hub_button(d.url, "Ver la solicitud en el Hub", brand) }}
+{% endblock %}

@@ -64,7 +64,7 @@ def _decide(stem: str, prompt: str) -> dict:
             "message": route.message,
             "actions": [
                 {"label": a.label, "url": a.url, "external": a.external, "embed": a.embed}
-                for a in route.actions
+                for a in tuple(route.actions) + tuple(route.references)   # continuidad + referencias INLINE (mismos destinos navegables)
             ],
             "explain_module": route.explain_module,
             "explain_heading": route.explain_heading,

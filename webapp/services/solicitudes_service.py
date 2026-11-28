@@ -54,7 +54,7 @@ def select_rows(rows: list[dict], query: str, filters: dict) -> list[dict]:
         ):
             continue
         result.append(row)
-    return sorted(result, key=lambda row: row.get("fields", {}).get(CREATION_DATE) or "", reverse=True)
+    return sorted(result, key=created_sort_key, reverse=True)              # más nuevas primero (fuente única: metadata nativa)
 
 
 def values(value) -> list[str]:
@@ -229,6 +229,44 @@ def date_key(value):
         return ""
 
 
+def created_moment(item):
+    """Instante de creación VERIFICABLE de una solicitud: metadata NATIVA de SharePoint del ítem (`createdDateTime`, con zona). ÚNICA fuente
+    de la fecha de creación para el landing (celda «Creada», orden por defecto y por columna) y la «Apertura» del historial. None si falta
+    o no tiene zona (nunca se inventa)."""
+    from datetime import datetime
+    try:
+        moment = datetime.fromisoformat(str((item or {}).get("createdDateTime") or "").replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.utcoffset() is not None else None
+
+
+def created_date(row):
+    """Día de creación de la DEMANDA (YYYY-MM-DD) — ÚNICA fuente del landing (celda «Creada», orden por defecto y por columna). Decisión del
+    owner (2026-11-28): la columna «Fecha de creación», cuando tiene valor, conserva la fecha real de las demandas migradas (anterior al
+    registro en SharePoint: #5, #6, #7, #9); sin valor, la metadata NATIVA del ítem (`created_moment`, día de negocio), el mismo dato que
+    acredita la «Apertura» del historial (#10, #12). Nunca la fecha planificada."""
+    column = date_key(((row or {}).get("fields") or {}).get(CREATION_DATE))
+    if column:
+        return column
+    moment = created_moment(row)
+    if moment is None:
+        return ""
+    from webapp.services.busqueda_repository import BUSINESS_TZ
+    return moment.astimezone(BUSINESS_TZ).date().isoformat()
+
+
+def created_sort_key(row):
+    """Orden por creación con la MISMA fuente: el día de `created_date`; entre solicitudes sin fecha en la columna, la hora nativa (zona de
+    negocio) desempata las del mismo día."""
+    from webapp.services.busqueda_repository import BUSINESS_TZ
+    day = created_date(row)
+    moment = created_moment(row)
+    if moment is not None and not date_key(((row or {}).get("fields") or {}).get(CREATION_DATE)):
+        return day + moment.astimezone(BUSINESS_TZ).strftime("T%H:%M:%S")   # misma zona que el día: el desempate es coherente
+    return day
+
+
 def display_date(value):
     day = date_key(value)
     return date.fromisoformat(day).strftime("%d/%m/%Y") if day else "—"
@@ -257,7 +295,7 @@ def sort_rows(rows, column, direction):
         value = {
             "title": fields.get("Title"),
             "project": row_project_label(row),
-            "created": date_key(fields.get(CREATION_DATE)),
+            "created": created_date(row),
             "planned": date_key(fields.get(PLANNED)),
             "priority": fields.get("Prioridad"),
             "funnel": fields.get(FUNNEL),
@@ -307,7 +345,7 @@ def classify_rows(rows):
     for row in rows:
         fields = row.get('fields', {})
         status = fields.get(STATUS)
-        rejected = fields.get(FUNNEL) == 'Rechazado, Aplica Operaciones'
+        rejected = fields.get(FUNNEL) in ('Rechazado, Aplica Operaciones', 'Rechazado')   # derivada o rechazada: ambas cierran
         closed = rejected or status in ('Finalizado', 'Suspendido')
         groups['cerradas' if closed else 'vigentes'].append(row)
         if not rejected and status not in ('Pendiente', 'Planificado', 'En curso', 'Finalizado', 'Suspendido'):

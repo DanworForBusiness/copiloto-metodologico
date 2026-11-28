@@ -303,7 +303,14 @@ def test_the_marker_is_declarative_and_carries_no_credential():
         # Read-only review and retry preparation; execution uses the write authority.
         "partials/solicitudes_bulk.html": 2,
         # Read-only history load/retry uses the same delegated read authority.
-        "partials/solicitudes_history.html": 2,
+        "partials/solicitudes_history.html": 3,   # +1: eliminación lógica de una simulación del Funnel (mismo token delegado de lectura)
+        # Funnel Operativo (hero «Funnel» + carga del árbol) y Reclasificar (diálogo de preparación y «Retomar» en la edición, confirmación
+        # global y reconciliación explícita): mismo marcador declarativo; la escritura de SharePoint usa la autoridad delegada habitual.
+        "partials/solicitudes_detail_hero.html": 1,
+        "partials/solicitudes_funnel.html": 1,
+        "partials/solicitudes_edit.html": 2,
+        "partials/solicitudes_reclassification.html": 1,
+        "partials/solicitudes_reclassification_result.html": 1,
         # Shared recovery: «Autorizar con Microsoft» re-issues the same loader with the token the same hook injects after reauthentication.
         "partials/graph_auth_recovery.html": 1,
         "partials/admin_apis_sync.html": 2,

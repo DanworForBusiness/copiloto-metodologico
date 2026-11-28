@@ -100,7 +100,10 @@ def test_taken_request_switches_to_consolidated_description_plus_empty_clarifica
     html = detail(open_request)
     assert writable(html) == sorted(['clarification_ticket', 'etag', 'new_clarification'])
     soup = BeautifulSoup(html, 'html.parser')
-    assert soup.select_one('#sol-description').has_attr('readonly') and soup.select_one('#sol-description').text == 'Texto original'
+    original = soup.select_one('[data-description-consolidated]')
+    assert original.label.text == 'Descripción original de la demanda' and not original.select('textarea, input')   # texto, sin campo
+    assert soup.select_one('#sol-description').text == 'Texto original'
+    assert 'la aclaración se agrega al final' not in html                     # sin explicación permanente de la implementación
     assert soup.select_one('#sol-clarification').text == ''                     # nunca precargado con el contenido histórico
     assert save(open_request, **{service.DESCRIPTION: 'Sobrescritura'}).status_code == 403 and not open_request[3]
 
@@ -368,3 +371,45 @@ def test_real_sharepoint_column_shape_is_accepted():
     # Metadatos reales leídos de la lista (2026-11-25): Descripción = Comentarios = richText, multilínea, sin anexado, sin maxLength.
     real = {'readOnly': False, 'text': {'allowMultipleLines': True, 'appendChangesToExistingText': False, 'linesForEditing': 6, 'textType': 'richText'}}
     assert journal.validate_column([{'name': service.DESCRIPTION, **real}], service.DESCRIPTION) == real['text']
+
+
+# ── Composición en dos columnas + guardado combinado (homologación 2026-11-28) ────────────────────────────────────────────────────────
+
+def test_architecture_saves_clarification_and_observation_together_with_distinct_movements(open_request):
+    take(open_request, {**APPROVED, **ASSIGNED})
+    open_request[1]['actor'] = 'assigned@example.com'                          # Arquitectura (colaborador asignado)
+    html = detail(open_request)
+    pair = BeautifulSoup(html, 'html.parser').select_one('.solicitudes-detail-pair')
+    assert [t['name'] for t in pair.select('textarea')] == ['new_clarification', 'new_observation']
+    assert {t['rows'] for t in pair.select('textarea')} == {'8'}               # misma altura inicial
+    response = clarify(open_request, 'Se suma Ariba', observation_ticket=journal.issue('1', 'assigned@example.com'),
+                       new_observation='Reunión del jueves')
+    assert 'data-solicitudes-saved' in response.text
+    [patch] = open_request[3]                                                  # un único PATCH con ambas columnas
+    assert set(patch) == {service.COMMENTS, service.DESCRIPTION}
+    fields = open_request[2]['fields']
+    movements = [r['movement'] for r in journal.history(fields[service.COMMENTS], '1', fields[service.DESCRIPTION])]
+    assert journal.CLARIFICATION in movements and 'Observación de Arquitectura' in movements
+    assert journal.description_view(fields[service.DESCRIPTION], '1')[0] == 'Texto original'   # la original no absorbe la aclaración
+
+
+def test_an_unexpected_write_failure_is_reported_and_never_a_silent_500(open_request, monkeypatch):
+    take(open_request, {**APPROVED, **ASSIGNED})
+    open_request[1]['actor'] = 'assigned@example.com'
+    def blocked(*args):
+        raise RuntimeError('escritura bloqueada')
+    monkeypatch.setattr(repository, 'update_item', blocked)
+    response = save(open_request, new_observation='Reunión', observation_ticket=journal.issue('1', 'assigned@example.com'))
+    assert response.status_code == 200 and 'No pudimos confirmar el guardado' in response.text
+    assert 'data-solicitudes-saved' not in response.text and not open_request[3]
+
+
+def test_an_unexpected_delete_failure_is_reported_and_never_a_silent_500(open_request, monkeypatch):
+    open_request[1]['actor'] = 'creator@example.com'                           # creadora: puede eliminar
+    def blocked(*args):
+        raise RuntimeError('eliminación bloqueada')
+    monkeypatch.setattr(repository, 'delete_item', blocked)
+    response = open_request[0].post('/operaciones/solicitudes/1/eliminar', headers={**ORIGIN, 'HX-Target': 'solicitudes-list-result'},
+                                    data={'graph_token': 'fake', 'etag': '"7"', 'confirm_delete': 'yes'})
+    assert response.status_code == 200 and 'No pudimos confirmar la eliminación' in response.text   # se relee: sigue existiendo
+    assert 'solicitudes-deleted' not in response.headers.get('HX-Trigger-After-Swap', '')

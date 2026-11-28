@@ -206,7 +206,8 @@ H3_ANCHOR = "del-tipo-del-runtime-al-tipo-del-contrat"
 def _route(stem: str, question: str):
     from webapp.services.assistant_routing import AssistantRoutingService
     route = AssistantRoutingService().route(cs.load_module(stem, "datasphere_core"), question, "datasphere_core")
-    return route, " ".join(a.url for a in (route.actions or ())) if route else ""
+    # Destinos navegables = continuidad (`actions`) + referencias INLINE sobre los nombres mencionados (`references`, contrato del Asistente).
+    return route, " ".join(a.url for a in tuple(route.actions or ()) + tuple(route.references or ())) if route else ""
 
 
 def test_typical_assistant_questions_land_on_the_new_h3_with_a_working_deep_link():

@@ -43,6 +43,37 @@ def _decode(token, kind, item_id):
         raise ValueError("La observación requiere una nueva versión del formulario. Conservá tu borrador y releé la solicitud.") from exc
 
 
+ORIGIN_MOVEMENT = "Reclasificación"
+
+
+def _decode_origin(token):
+    try:
+        data = jwt.decode(token, auth_service.SESSION_SECRET, algorithms=["HS256"], issuer=ISSUER)
+    except (JWTError, ValueError, TypeError):
+        return None
+    keys = ("op", "scope", "base", "at", "actor", "text", "header")
+    if data.get("kind") != "origin" or not all(isinstance(data.get(k), str) for k in keys) or len(data["op"]) != 32:
+        return None
+    return data
+
+
+def origin_marker(*, op_id, scope, attempt, base_id, actor, now=None):
+    """Marca de ORIGEN firmada para el PRIMER contenido de Comentarios de una solicitud creada por Reclasificar: viaja en el MISMO POST que la
+    crea e identifica inequívocamente operación + contenedor + intento (sin columnas nuevas). Visible en SharePoint como una línea legible;
+    el Hub la excluye del historial (el primer movimiento lo da la procedencia)."""
+    at = now or datetime.now(timezone.utc)
+    text = f"Reclasificación de la solicitud base #{base_id}"
+    header = at.astimezone(ZONE).isoformat(timespec="seconds") + " — " + actor
+    token = _encode({"kind": "origin", "op": str(op_id), "scope": str(scope), "attempt": int(attempt), "base": str(base_id),
+                     "at": at.astimezone(timezone.utc).isoformat(), "actor": actor, "text": text, "header": header})
+    return '<div data-dw-origin="' + escape(token, quote=True) + '"><p>' + escape(header) + '</p><p>' + escape(text) + '</p></div>'
+
+
+def origins(html):
+    """Marcas de origen VERIFICADAS presentes en un HTML de Comentarios."""
+    return entries(html or "", "").origins
+
+
 def issue(item_id, actor):
     if not actor:
         return ""
@@ -73,6 +104,9 @@ class _Entries(HTMLParser):
         # Toda marca gobernada (`data-dw-observation`) en orden de documento: verificada o NO verificable (firma inválida, de otra
         # columna/ítem o texto alterado fuera del Hub). Las no verificables se conservan y se exponen aparte, nunca como texto libre.
         self.markers = []
+        # Marcas de ORIGEN (`data-dw-origin`, Reclasificar): identificador técnico firmado de la operación que creó el ítem. Se verifican y se
+        # EXCLUYEN del historial y del contenido heredado (no son movimientos visibles); una marca alterada queda como contenido heredado.
+        self.origins = []
 
     def _position(self):
         line, col = self.getpos()
@@ -85,6 +119,9 @@ class _Entries(HTMLParser):
         if self.active:
             return
         attributes = dict(attrs)
+        if "data-dw-origin" in attributes:
+            self.active = (self.depth, self._position(), _decode_origin(attributes["data-dw-origin"] or ""), "origin")
+            return
         if "data-dw-observation" not in attributes:
             return
         data = None
@@ -96,15 +133,22 @@ class _Entries(HTMLParser):
                 data = None
         except (ValueError, KeyError, TypeError):
             data = None
-        self.active = (self.depth, self._position(), data)
+        self.active = (self.depth, self._position(), data, "entry")
 
     def handle_endtag(self, tag):
         if tag != "div":
             return
         if self.active and self.depth == self.active[0]:
-            _, start, data = self.active
+            _, start, data, kind = self.active
             end = self._position() + len("</div>")
             actual = service.narrative_text(self.html[start:end])
+            if kind == "origin":
+                if data is not None and actual.split() == (data["header"] + chr(10) + data["text"]).split():
+                    self.origins.append(data)
+                    self.ranges.append((start, end))
+                self.active = None
+                self.depth = max(0, self.depth - 1)
+                return
             if data is not None and actual.split() == (data["header"] + "\n" + data["text"]).split():
                 self.entries.append(data)
                 self.ranges.append((start, end))
@@ -159,7 +203,7 @@ def description_mode(fields, item_id):
     · `closed` (rechazada o cerrada: solo lectura, misma clasificación que el listado). Las aclaraciones firmadas nunca se reescriben."""
     from webapp.services import solicitudes_admission as admission
     fields = fields or {}
-    if fields.get(service.FUNNEL) == admission.REJECTED or fields.get(service.STATUS) in ("Finalizado", "Suspendido"):
+    if fields.get(service.FUNNEL) in admission.CLOSED_FUNNEL or fields.get(service.STATUS) in ("Finalizado", "Suspendido"):
         return "closed"
     if admission.description_correction_open(fields) and not entries(fields.get(service.DESCRIPTION), item_id, service.DESCRIPTION).markers:
         return "direct"
@@ -188,7 +232,6 @@ def history(html, item_id, description=None):
 # movement may exist that cannot be verified. `retryable` only when repeating the same read can improve it.
 COVERAGE = {
     # code: (level, retryable, message)
-    'single_version': ('info', False, 'La solicitud tiene una única versión en SharePoint: todavía no hay movimientos entre versiones.'),
     'retention_limited': ('info', False, 'Historial disponible desde la primera versión conservada por SharePoint.'),
     'version_limit': ('info', False, 'Se muestran los movimientos de las versiones más recientes; las anteriores exceden el límite de lectura.'),
     'version_gap': ('warning', False, 'Algunos movimientos no pueden verificarse porque faltan versiones intermedias.'),
@@ -197,6 +240,7 @@ COVERAGE = {
     'malformed_value': ('warning', False, 'Algunos valores de las versiones no tienen un formato verificable: esos cambios no se muestran.'),
     'missing_fields': ('warning', True, 'No se pudieron leer los datos de algunas versiones: sus movimientos no se muestran.'),
     'version_read_error': ('warning', True, 'No se pudieron leer algunas versiones en SharePoint: sus movimientos no se muestran.'),
+    'opening_mismatch': ('warning', False, 'La apertura se acredita con la metadata de la solicitud en SharePoint, que difiere de su versión 1.0: el detalle de la Apertura indica la diferencia.'),
     'tail_mismatch': ('warning', True, 'La solicitud tiene cambios posteriores a la última versión que informó SharePoint: los movimientos más recientes pueden faltar.'),
 }
 _LEVEL_ORDER = {'info': 1, 'warning': 2}
@@ -214,6 +258,82 @@ def coverage_summary(codes):
     level = COVERAGE[known[0]][0]
     return {'codes': known, 'level': level, 'messages': [COVERAGE[c][2] for c in known],
             'retryable': any(COVERAGE[c][1] for c in known), 'partial': level == 'warning'}
+
+
+def _actor(identity_set):
+    """WHO of a SharePoint identity set (`createdBy` / `lastModifiedBy`). An unattributed change only affects WHO, not whether it happened:
+    it is shown explicitly, never invented."""
+    identity_set = identity_set if isinstance(identity_set, dict) else {}
+    user = identity_set.get('user') if isinstance(identity_set.get('user'), dict) else {}
+    actor = user.get('displayName') or user.get('email') or user.get('id')
+    if isinstance(actor, str) and actor.strip():
+        return actor
+    app = identity_set.get('application') if isinstance(identity_set.get('application'), dict) else {}
+    name = app.get('displayName')
+    return f'Aplicación: {name}' if isinstance(name, str) and name.strip() else 'No identificado en SharePoint'
+
+
+def _stamp(value):
+    moment = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    if moment.utcoffset() is None:
+        raise ValueError('Unverified time')
+    return moment
+
+
+def opening_row(item, item_id, versions=None):
+    """«Apertura»: the first verifiable event of every request, from SharePoint SYSTEM metadata of the item (`createdDateTime` +
+    `createdBy`) — the source of truth, which survives version retention, so it covers existing and new requests without writing anything.
+
+    Never invented: without a verifiable creation time there is no row. When version 1.0 is retained it is CROSS-CHECKED: a contradiction
+    (another instant, another author or an unverifiable version time) never hides the opening — the row states the exact difference and
+    carries the `opening_mismatch` coverage code so its cause can be identified. One row per item (`creation:<id>`)."""
+    item = item if isinstance(item, dict) else {}
+    stamp = service.created_moment(item)                                   # MISMA fuente que la fecha «Creada» del landing
+    if stamp is None:
+        return None
+    actor = _actor(item.get('createdBy'))
+    local = lambda moment: moment.astimezone(ZONE).strftime('%d/%m/%Y %H:%M')
+    differences = []
+    first = next((v for v in versions or () if isinstance(v, dict) and v.get('id') == '1.0'), None)
+    if first is not None:
+        try:
+            first_stamp = _stamp(first['lastModifiedDateTime'])
+            if abs(first_stamp - stamp) > TAIL_TOLERANCE:
+                differences.append(f'fecha {local(first_stamp)}')
+        except (KeyError, ValueError, TypeError):
+            differences.append('fecha no verificable')
+        first_actor = _actor(first.get('lastModifiedBy'))
+        if first_actor != actor:
+            differences.append(f'autor {first_actor}')
+    row = {'id': f'creation:{item_id}', 'movement': 'Apertura', 'date': local(stamp), 'at': stamp.isoformat(), 'actor': actor,
+           'text': 'Apertura de la solicitud', 'source': 'SharePoint', 'issues': ()}
+    if differences:
+        row['text'] += ' · Metadata de la solicitud; la versión 1.0 de SharePoint difiere: ' + ', '.join(differences)
+        row['issues'] = ('opening_mismatch',)
+    return row
+
+
+def opening_issues(rows):
+    """Coverage codes contributed by the opening row (if any)."""
+    return {code for row in rows if row.get('id', '').startswith('creation:') for code in row.get('issues') or ()}
+
+
+def merge_rows(rows, extra):
+    """Same history plus other dated movements (e.g. Hub records), newest first; unsigned legacy content stays at the end."""
+    known = {r.get('id') for r in rows if r.get('id')}
+    dated = [r for r in rows if r.get('at')] + [r for r in extra if r.get('id') not in known]
+    dated.sort(key=lambda r: datetime.fromisoformat(r['at']), reverse=True)
+    return dated + [r for r in rows if not r.get('at')]
+
+
+def with_opening(rows, item, item_id, versions=None):
+    """Same history, plus its opening (if verifiable), newest first; unsigned legacy content stays at the end."""
+    opening = opening_row(item, item_id, versions)
+    if opening is None or any(r.get('id') == opening['id'] for r in rows):
+        return rows
+    dated = [r for r in rows if r.get('at')] + [opening]
+    dated.sort(key=lambda r: datetime.fromisoformat(r['at']), reverse=True)
+    return dated + [r for r in rows if not r.get('at')]
 
 
 def version_history_coverage(html, item_id, versions, *, issues=(), current_modified=None, description=None):
@@ -244,9 +364,8 @@ def version_history_coverage(html, item_id, versions, *, issues=(), current_modi
         except (ValueError, KeyError, TypeError, AttributeError):
             codes.add('ambiguous_version')
     ordered = sorted(indexed.items())
-    if len(ordered) == 1 and ordered[0][0] == (1, 0):
-        codes.add('single_version')                                             # created and never edited: nothing to reconstruct, nothing wrong
-    elif ordered and ordered[0][0] != (1, 0):
+    # A single version 1.0 (created, never edited) is COMPLETE coverage: its only movement is the opening (`opening_row`), nothing to report.
+    if ordered and ordered[0][0] != (1, 0):
         codes.add('retention_limited')                                          # retention before the first observed version is not evidence of creation
     if current_modified is not None and ordered:
         try:
@@ -289,15 +408,7 @@ def version_history_coverage(html, item_id, versions, *, issues=(), current_modi
         except (ValueError, KeyError, TypeError, AttributeError):
             codes.add('unverified_time')
             continue
-        modified_by = new.get('lastModifiedBy')
-        modified_by = modified_by if isinstance(modified_by, dict) else {}
-        identity = modified_by.get('user') if isinstance(modified_by.get('user'), dict) else {}
-        actor = identity.get('displayName') or identity.get('email') or identity.get('id')
-        if not (isinstance(actor, str) and actor.strip()):
-            app = modified_by.get('application') if isinstance(modified_by.get('application'), dict) else {}
-            name = app.get('displayName')
-            # An unattributed version only affects WHO, not whether the change happened: it is shown explicitly, never invented.
-            actor = f'Aplicación: {name}' if isinstance(name, str) and name.strip() else 'No identificado en SharePoint'
+        actor = _actor(new.get('lastModifiedBy'))
         common = {'date': stamp.astimezone(ZONE).strftime('%d/%m/%Y %H:%M'), 'at': stamp.isoformat(),
                   'actor': actor, 'version': new['id'], 'source': 'SharePoint'}
         if value(before, service.FUNNEL) == admission.REQUESTED and value(after, service.FUNNEL) == admission.APPROVED:

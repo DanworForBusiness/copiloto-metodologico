@@ -15,6 +15,9 @@ from webapp.services import solicitudes_snapshot
 CREATE_FIELDS = (
     "Title", "Prioridad", service.PROJECT, service.PLANNED, service.DESCRIPTION,
 )
+# Controles de Arquitectura que el alta admite SOLO cuando nace de Reclasificar (autorización de Arquitectura ya validada sobre la base):
+# el MISMO campo y la MISMA validación de la edición (`service.changes`: un único colaborador del catálogo). El alta habitual no los ve.
+ARCHITECTURE_CREATE_FIELDS = (service.ASSIGNEES,)
 _lock = threading.Lock()
 _tickets = {}
 TICKET_TTL = 3600
@@ -43,14 +46,25 @@ def issue(actor):
         return ticket
 
 
-def payload(submitted, options, columns):
-    """Validate against current column definitions; let SharePoint supply defaults."""
-    if set(submitted) - set(CREATE_FIELDS):
-        raise ValueError("El alta contiene campos no permitidos.")
-    submitted = {**submitted, service.STATUS: "Pendiente"}
-    title = submitted.get("Title", "").strip()
+def title_value(raw, columns):
+    """Título de la solicitud validado contra la columna vigente: la MISMA regla en el alta y al ajustarlo en una edición (Reclasificar)."""
+    title = str(raw or "").strip()
     if not title:
         raise ValueError("Ingresá el título de la solicitud.")
+    definition = next((column for column in columns if column.get("name") == "Title"), {})
+    if definition.get("readOnly") or "calculated" in definition:
+        raise ValueError("El esquema de SharePoint no permite modificar el título.")
+    if len(title) > ((definition.get("text") or {}).get("maxLength") or float("inf")):
+        raise ValueError(f"El texto de {definition.get('displayName', 'Title')} supera el máximo permitido.")
+    return title
+
+
+def payload(submitted, options, columns, *, architecture=False):
+    """Validate against current column definitions; let SharePoint supply defaults."""
+    if set(submitted) - set(CREATE_FIELDS + (ARCHITECTURE_CREATE_FIELDS if architecture else ())):
+        raise ValueError("El alta contiene campos no permitidos.")
+    submitted = {**submitted, service.STATUS: "Pendiente"}
+    title = title_value(submitted.get("Title"), columns)
     catalog = service.status_choices(columns)
     if submitted.get(service.STATUS) not in catalog:
         raise ValueError("Seleccioná un Status Arquitectura válido del catálogo de SharePoint.")
@@ -89,7 +103,7 @@ def payload(submitted, options, columns):
     return {"fields": fields}
 
 
-def create(actor, ticket, token, submitted, *, origin=None):
+def create(actor, ticket, token, submitted, *, origin=None, architecture=False):
     """Consume a server-issued ticket before POST; never replay an uncertain POST.
 
     Tickets belong to the process that issued them. After restart or on another
@@ -110,7 +124,7 @@ def create(actor, ticket, token, submitted, *, origin=None):
     try:
         columns = repository.read_creation_columns(token)
         options = repository.lookup_options(token, columns=columns)
-        body = payload(submitted, options, columns)
+        body = payload(submitted, options, columns, architecture=architecture)
     except Exception:
         with _lock:
             record["state"] = "ready"

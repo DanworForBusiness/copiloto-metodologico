@@ -44,6 +44,7 @@ from webapp.services import auth_service, commercial_strategy_markup
 from webapp.services.activity_service import log_activity, log_verbose
 from webapp.services.activity_context import SCOPE_COPILOT, AREA_METHODOLOGY
 from webapp.services.content_service import load_module
+from webapp.services.wizard_service import COPILOT_CONTEXT, completion_handler
 from webapp.templating import templates
 
 router = APIRouter()
@@ -60,7 +61,7 @@ templates.env.filters["leaf_markup"] = lambda raw: Markup(commercial_strategy_ma
 
 
 # ── "¿Falta un árbol?" — sugerencia de nuevo árbol de decisión (recuperada) ──
-def _save_tree_suggestion(request: Request, module: str, title: str, detail: str, pack: str, kind: str = "tree") -> None:
+def _save_tree_suggestion(request: Request, module: str, title: str, detail: str, pack: str, kind: str = "tree", context: str = "") -> None:
     user = auth_service.session_user(request) or {}
     now = datetime.now(timezone.utc)
     try:
@@ -72,6 +73,9 @@ def _save_tree_suggestion(request: Request, module: str, title: str, detail: str
         d = (detail or "").strip()
         if d:
             payload["detail"] = d
+        c = re.sub(r"[^\w:./ -]", "", (context or "").strip())[:200]        # «Tengo una idea»: desde dónde se originó (sección, respuesta, módulo)
+        if c:
+            payload["context"] = c
         path = FEEDBACK_LOG_DIR / f"tree_suggestion_{now.strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:8]}.yaml"
         remote_store.write_through(path, yaml.safe_dump(payload, allow_unicode=True, sort_keys=False))
     except Exception:  # noqa: BLE001
@@ -81,17 +85,19 @@ def _save_tree_suggestion(request: Request, module: str, title: str, detail: str
 @router.post("/trees/suggest", response_class=HTMLResponse, include_in_schema=False)
 def trees_suggest(request: Request, title: str = Form(""), detail: str = Form(""),
                   module: str = Form(""), pack: str = Form(DEFAULT_PACK),
-                  kind: str = Form("tree"), sg_id: str = Form("tree-suggest")):
+                  kind: str = Form("tree"), sg_id: str = Form("tree-suggest"),
+                  context: str = Form(""), sg_class: str = Form("")):
     selected = resolve_pack(pack)
     clean = (title or "").strip()
-    if kind not in {"tree", "option", "section"}:
+    if kind not in {"tree", "option", "section", "idea"}:                  # idea: «Tengo una idea» del feedback del Copiloto (NO es un voto)
         kind = "tree"
     if clean:
-        _save_tree_suggestion(request, module, clean, detail, selected, kind)
+        _save_tree_suggestion(request, module, clean, detail, selected, kind, context)
     return templates.TemplateResponse(
         request=request, name="partials/tree_suggest.html",
         context={"suggested": bool(clean), "pack": selected, "stem": module,
-                 "sg_kind": kind, "sg_id": sg_id})
+                 "sg_kind": kind, "sg_id": sg_id,
+                 "sg_class": sg_class if sg_class in {"section-feedback", "assistant-feedback", "module-feedback"} else ""})
 
 
 def _norm_tokens(text: str) -> list[str]:
@@ -234,6 +240,26 @@ def _follow_wizard_redirect(run):
     return run
 
 
+def _authorized_run(request, run_id: str):
+    """Run del motor ÚNICO de árboles. Los runs de otro contexto del Hub (p. ej. Operaciones → Solicitudes) exigen la autorización de
+    ese espacio en cada paso; los del Copiloto conservan el comportamiento de siempre."""
+    try:
+        run = store.get(run_id)
+    except KeyError as exc:
+        raise HTTPException(410, str(exc)) from exc
+    if run.context != COPILOT_CONTEXT:
+        from webapp import operations_access
+        if not auth_service.session_user(request) or not operations_access.is_operations_authorized(request):
+            raise HTTPException(403)
+    return run
+
+
+def _copilot_only(request, run_id: str):
+    """El feedback de árboles alimenta case_library (aprendizaje del Copiloto): no aplica a otros contextos del Hub."""
+    if _authorized_run(request, run_id).context != COPILOT_CONTEXT:
+        raise HTTPException(404)
+
+
 def _fragment(request, run):
     return templates.TemplateResponse(
         request=request,
@@ -244,24 +270,30 @@ def _fragment(request, run):
 
 @router.post("/wizards/{run_id}/answer", response_class=HTMLResponse)
 def answer(request: Request, run_id: str, answer: str = Form(""), panel: str = Form("")):
+    _authorized_run(request, run_id)
     try:
         run = store.answer(run_id, answer)
         leaf = run.leaf or {}
-        log_verbose(
-            "tree_outcome" if leaf else "tree_step",
-            user=(auth_service.session_user(request) or {}),
-            scope=SCOPE_COPILOT, area=AREA_METHODOLOGY,
-            run_id=run_id, answer=answer,
-            tree_id=str(run.tree.get("id") or "") if getattr(run, "tree", None) else "",
-            reached_leaf=bool(leaf),
-            # El resultado del árbol vive en `leaf.decision` (el <h3> "Decisión
-            # recomendada" en wizard.html), NO en id/title — las hojas no tienen
-            # esos campos, por eso el dashboard mostraba "Resultado: —". Fallback
-            # a title/id por si alguna hoja vieja los usara. (Los árboles de
-            # assessment no tienen `decision`: su resultado es el `score`.)
-            leaf=str(leaf.get("decision") or leaf.get("title") or leaf.get("id") or "") if leaf else "",
-            score=(getattr(run, "assessment_score", None) if leaf else None),
-        )
+        if run.context == COPILOT_CONTEXT:                                      # telemetría del Copiloto/metodología solo para sus runs
+            log_verbose(
+                "tree_outcome" if leaf else "tree_step",
+                user=(auth_service.session_user(request) or {}),
+                scope=SCOPE_COPILOT, area=AREA_METHODOLOGY,
+                run_id=run_id, answer=answer,
+                tree_id=str(run.tree.get("id") or "") if getattr(run, "tree", None) else "",
+                reached_leaf=bool(leaf),
+                # El resultado del árbol vive en `leaf.decision` (el <h3> "Decisión
+                # recomendada" en wizard.html), NO en id/title — las hojas no tienen
+                # esos campos, por eso el dashboard mostraba "Resultado: —". Fallback
+                # a title/id por si alguna hoja vieja los usara. (Los árboles de
+                # assessment no tienen `decision`: su resultado es el `score`.)
+                leaf=str(leaf.get("decision") or leaf.get("title") or leaf.get("id") or "") if leaf else "",
+                score=(getattr(run, "assessment_score", None) if leaf else None),
+            )
+        recorded = False
+        if run.leaf is not None and run.context != COPILOT_CONTEXT and completion_handler(run.context):
+            # Recorrido COMPLETO de otro contexto del Hub: su consumidor registra el resultado (idempotente) con su propia persistencia.
+            recorded = bool(completion_handler(run.context)(request, run))
         active = _follow_wizard_redirect(run)
         if panel == "tree" and active.tree.get("id") != run.tree.get("id") and not active.is_assessment:
             # Same container as manual selection: one swap updates both picker
@@ -278,13 +310,17 @@ def answer(request: Request, run_id: str, answer: str = Form(""), panel: str = F
                 },
                 headers={"HX-Retarget": "#tree-tab-panel", "HX-Reswap": "outerHTML"},
             )
-        return _fragment(request, active)
+        response = _fragment(request, active)
+        if recorded:
+            response.headers["HX-Trigger"] = "dw-tree-recorded"                    # la página del consumidor refresca lo que corresponda
+        return response
     except KeyError as exc:
         raise HTTPException(410, str(exc)) from exc
 
 
 @router.post("/wizards/{run_id}/back", response_class=HTMLResponse)
 def back(request: Request, run_id: str):
+    _authorized_run(request, run_id)
     try:
         return _fragment(request, store.back(run_id))
     except KeyError as exc:
@@ -293,6 +329,7 @@ def back(request: Request, run_id: str):
 
 @router.post("/wizards/{run_id}/restart", response_class=HTMLResponse)
 def restart(request: Request, run_id: str):
+    _authorized_run(request, run_id)
     try:
         return _fragment(request, store.restart(run_id))
     except KeyError as exc:
@@ -350,6 +387,7 @@ def _log_tree_feedback_reaction(request: Request, run, rating: str) -> None:
 
 @router.post("/wizards/{run_id}/feedback", response_class=HTMLResponse)
 def tree_feedback(request: Request, run_id: str, rating: str = Form("")):
+    _copilot_only(request, run_id)
     try:
         run = store.get(run_id)
     except KeyError as exc:
@@ -370,6 +408,7 @@ def tree_feedback_submit(
     rating: str = Form("down"), outcome: str = Form(""), context: str = Form(""),
     detail: str = Form(""), lesson: str = Form(""),
 ):
+    _copilot_only(request, run_id)
     try:
         run = store.submit_feedback(
             run_id, rating=rating, outcome=outcome, context=context, detail=detail, lesson=lesson,
@@ -384,6 +423,7 @@ def tree_feedback_submit(
 
 @router.post("/wizards/{run_id}/feedback/cancel", response_class=HTMLResponse)
 def tree_feedback_cancel(request: Request, run_id: str):
+    _copilot_only(request, run_id)
     try:
         run = store.get(run_id)
     except KeyError as exc:

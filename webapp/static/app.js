@@ -1616,7 +1616,8 @@ document.body.addEventListener("htmx:load", () => initAutoDismissFeedback(docume
           notice.classList.add('callout', 'callout--feedback', 'callout--punch');
           notice.setAttribute('role', 'status');
         }
-        if (!notice.querySelector('.callout__icon, [data-dw-feedback-icon]')) {
+        // Estado de PROCESAMIENTO del toast (`.dw-feedback-toast--busy`, `dwNotifyBusy`): el spinner es el único indicador, sin ícono informativo.
+        if (!(notice.closest && notice.closest('.dw-feedback-toast--busy')) && !notice.querySelector('.callout__icon, [data-dw-feedback-icon]')) {
           const icon = document.createElement('span');
           icon.className = 'callout__icon';
           icon.setAttribute('data-dw-feedback-icon', '');
@@ -1912,6 +1913,127 @@ document.body.addEventListener("click", function (ev) {
     else el.dispatchEvent(new CustomEvent("confirmed"));
   });
 }, true);
+// (a') ACTUALIZACIÓN OPTIMISTA de una eliminación (primitivo Hub-wide, opt-in en el elemento htmx que elimina):
+//   data-dw-optimistic-remove="<selector>"  → `closest(selector)` se retira de la vista apenas sale el request (tras el diálogo de confirmación);
+//   data-dw-optimistic-count="<selector>"   → contador «N cosa(s)» que se descuenta (`data-dw-count-one/many` en el contador para el plural);
+//   data-dw-optimistic-error="<texto>"      → aviso transversal `.dw-feedback-toast` + `.callout--feedback` si falla.
+// Éxito: el elemento se elimina (sin preloader ni confirmación extra). Falla (HTTP o conexión): vuelve a su lugar tal cual (incluido su estado
+// Alpine, porque solo se ocultó), el contador se re-incrementa (no se restaura un snapshot: convive con otras eliminaciones en vuelo) y el
+// control queda habilitado para reintentar. Respuestas tardías: cada request resuelve SOLO su propio elemento. La semántica la decide el servidor.
+(function () {
+  function counter(el) { const sel = el.getAttribute("data-dw-optimistic-count"); return sel ? document.querySelector(sel) : null; }
+  function bump(el, delta) {
+    const c = counter(el); if (!c) return;
+    const n = Math.max(0, (parseInt(c.textContent, 10) || 0) + delta);
+    c.textContent = n + " " + (n === 1 ? (c.dataset.dwCountOne || "") : (c.dataset.dwCountMany || "")).trim();
+  }
+  window.dwNotifyError = function (text) { notify(text); };            // aviso transversal mínimo (`.dw-feedback-toast`) para otros flujos
+  // Aviso «en curso» del MISMO toast superior (`.dw-feedback-toast` + `.callout--info.callout--feedback` + preloader estándar
+  // `.section-analysis-loading`, igual que el envío de Cartelera): sin auto-cierre; `dwNotifyBusy()` sin texto lo retira.
+  window.dwNotifyBusy = function (text) {
+    let host = document.querySelector(".dw-feedback-toast[data-dw-busy-toast]");
+    if (!text) { if (host) { host.replaceChildren(); host.removeAttribute("aria-busy"); } return; }
+    if (!host) {
+      host = document.createElement("div"); host.className = "dw-feedback-toast dw-feedback-toast--busy";
+      host.setAttribute("data-dw-busy-toast", ""); host.setAttribute("aria-live", "polite"); document.body.appendChild(host);
+    }
+    const box = document.createElement("div"); box.className = "callout callout--info callout--feedback"; box.setAttribute("role", "status");
+    const body = document.createElement("div"); body.className = "callout__body field-hint";
+    const p = document.createElement("p"); p.className = "section-analysis-loading";
+    const spin = document.createElement("span"); spin.className = "section-analysis-spinner"; spin.setAttribute("aria-hidden", "true");
+    const copy = document.createElement("span"); copy.className = "section-analysis-loading-copy"; copy.textContent = text;
+    p.append(spin, copy); body.appendChild(p); box.appendChild(body); host.setAttribute("aria-busy", "true"); host.replaceChildren(box);
+  };
+  // Ciclo de vida DECLARATIVO del aviso de procesamiento (opt-in, transversal): `data-dw-busy="<texto>"` en el elemento htmx lo muestra al
+  // confirmarse el request y lo retira con el evento EFECTIVO de fin, sin timeouts: contenido renderizado (`htmx:afterSwap`, que htmx dispara
+  // sobre el DESTINO aunque el disparador haya sido reemplazado), fin sin swap o falla (`htmx:afterRequest`), aborto/timeout/error de swap, o
+  // navegación (`pagehide`, historial). Falla HTTP/conexión → `data-dw-busy-error` por el aviso de error existente. Sin aviso de éxito.
+  // `data-dw-busy-surface="<selector>"` (opcional): durante el procesamiento esa superficie queda ATENUADA e INERTE (mismo tratamiento de
+  // superficie deshabilitada del Hub, `.dw-busy-surface`; `inert` bloquea puntero, teclado y foco) y se restaura con el MISMO fin; el aviso
+  // superior vive fuera de ella (body) y conserva opacidad y spinner. Cabecera y navegación no se tocan.
+  let busyOwner = null, busySurface = null;
+  function busyEnd(elt, failed) {
+    if (!busyOwner || (elt && elt !== busyOwner)) return;               // solo el request que lo abrió lo cierra
+    const message = failed ? busyOwner.getAttribute("data-dw-busy-error") : "";
+    if (busySurface) { busySurface.classList.remove("dw-busy-surface"); busySurface.removeAttribute("inert"); busySurface.removeAttribute("aria-busy"); }
+    busyOwner = null; busySurface = null; window.dwNotifyBusy();
+    if (message) notify(message);
+  }
+  document.addEventListener("htmx:confirm", function (ev) {
+    const elt = ev.detail && ev.detail.elt;
+    if (!(elt && elt.hasAttribute && elt.hasAttribute("data-dw-busy"))) return;
+    busyOwner = elt; window.dwNotifyBusy(elt.getAttribute("data-dw-busy"));
+    const selector = elt.getAttribute("data-dw-busy-surface");
+    busySurface = selector ? document.querySelector(selector) : null;
+    if (busySurface) { busySurface.classList.add("dw-busy-surface"); busySurface.setAttribute("inert", ""); busySurface.setAttribute("aria-busy", "true"); }
+  });
+  document.addEventListener("htmx:afterSwap", function (ev) { busyEnd(ev.detail && ev.detail.requestConfig && ev.detail.requestConfig.elt, false); });
+  document.addEventListener("htmx:afterRequest", function (ev) { busyEnd(ev.detail && ev.detail.elt, !(ev.detail && ev.detail.successful)); });
+  ["htmx:sendAbort", "htmx:timeout", "htmx:swapError"].forEach(function (name) {
+    document.addEventListener(name, function (ev) { busyEnd(ev.detail && (ev.detail.elt || (ev.detail.requestConfig || {}).elt), true); });
+  });
+  if (typeof window.addEventListener === "function") window.addEventListener("pagehide", function () { busyEnd(null, false); });
+  document.addEventListener("htmx:beforeHistorySave", function () { busyEnd(null, false); });
+  function notify(text) {
+    let host = document.querySelector(".dw-feedback-toast[data-dw-optimistic-toast]");
+    if (!host) {
+      host = document.createElement("div");
+      host.className = "dw-feedback-toast"; host.setAttribute("data-dw-auto-dismiss", ""); host.setAttribute("data-dw-auto-dismiss-fade", "");
+      host.setAttribute("data-dw-optimistic-toast", ""); host.setAttribute("aria-live", "polite");
+      document.body.appendChild(host);
+    }
+    const box = document.createElement("div"); box.className = "callout callout--feedback callout--warn"; box.setAttribute("role", "alert");
+    const body = document.createElement("div"); body.className = "callout__body"; const p = document.createElement("p"); p.textContent = text;
+    body.appendChild(p); box.appendChild(body); host.classList.remove("is-dismissing"); host.replaceChildren(box);
+    delete host.dataset.dwAutoDismissWired; if (typeof initAutoDismissFeedback === "function") initAutoDismissFeedback(document);
+  }
+  function restore(el, message) {
+    delete el.dataset.dwOptimisticPending; delete el.dataset.dwOptimisticSent;
+    const target = el.closest(el.getAttribute("data-dw-optimistic-remove"));
+    if (target) target.hidden = false;
+    bump(el, +1);
+    notify(message || el.getAttribute("data-dw-optimistic-error") || "No se pudo completar la eliminación. Podés reintentar.");
+  }
+  // Se retira AL CONFIRMAR (evento `confirmed` del diálogo compartido), sin esperar el token ni el request. Si el request no llega a salir
+  // (p. ej. no se obtuvo autorización), una salvaguarda restaura el elemento con el aviso.
+  document.body.addEventListener("confirmed", function (ev) {
+    const el = ev.target;
+    if (!el || !el.hasAttribute || !el.hasAttribute("data-dw-optimistic-remove") || el.dataset.dwOptimisticPending) return;
+    const target = el.closest(el.getAttribute("data-dw-optimistic-remove"));
+    if (!target) return;
+    el.dataset.dwOptimisticPending = "1"; target.hidden = true; bump(el, -1);
+    setTimeout(function () { if (el.dataset.dwOptimisticPending && !el.dataset.dwOptimisticSent && document.body.contains(el)) restore(el); }, 15000);
+  });
+  document.body.addEventListener("htmx:beforeRequest", function (ev) {
+    const el = ev.detail && ev.detail.elt;
+    if (el && el.dataset && el.dataset.dwOptimisticPending) el.dataset.dwOptimisticSent = "1";
+  });
+  document.body.addEventListener("htmx:afterRequest", function (ev) {
+    const el = ev.detail && ev.detail.elt;
+    if (!el || !el.dataset || !el.dataset.dwOptimisticPending) return;
+    if (ev.detail.successful) {
+      delete el.dataset.dwOptimisticPending;
+      const target = el.closest(el.getAttribute("data-dw-optimistic-remove"));
+      if (target) target.remove();
+      return;
+    }
+    restore(el);
+  });
+})();
+// Tooltip compartido (`.chart-tooltip-anchor`): al accionar el ancla (click o Enter/Espacio, que también emiten click) el tooltip se oculta
+// y no reaparece mientras el puntero siga encima; vuelve a su comportamiento al salir el puntero o perder el foco (teclado intacto).
+(function () {
+  document.addEventListener("click", function (ev) {
+    const a = ev.target.closest && ev.target.closest(".chart-tooltip-anchor");
+    if (a) a.classList.add("is-tooltip-dismissed");
+  }, true);
+  function restore(ev) {
+    const a = ev.target.closest && ev.target.closest(".chart-tooltip-anchor");
+    if (a && !(ev.relatedTarget && a.contains(ev.relatedTarget))) a.classList.remove("is-tooltip-dismissed");
+  }
+  document.addEventListener("pointerout", restore);
+  document.addEventListener("focusout", restore);
+})();
 // (b) Forms NO-htmx con [data-dw-confirm-form]: se intercepta el submit, se
 // confirma y recién ahí se re-envía. Cubre el borrado full-page desde Editar.
 function initConfirmForms(scope) {

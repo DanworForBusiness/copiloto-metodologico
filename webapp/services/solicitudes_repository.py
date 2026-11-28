@@ -65,12 +65,45 @@ def create_item(token: str, payload: dict) -> dict:
     return graph_post_json(f"{list_url(token)}/items", token, payload)
 
 
+def read_comments(token: str) -> list[dict]:
+    """[{id, comments}] de toda la lista (solo lectura; misma paginación acotada que `read_requests`): reconciliación INEQUÍVOCA de un alta
+    incierta de Reclasificar por su marca de origen firmada en Comentarios (`solicitudes_journal.origins`), nunca por coincidencias."""
+    url = f"{list_url(token)}/items?$select=id&$expand=fields($select={service.COMMENTS})"
+    rows = []
+    for _ in range(40):
+        if not url.startswith(f"{GRAPH}/sites/"):
+            raise ValueError("Invalid Graph continuation URL")
+        page = graph_get_json(url, token)
+        rows.extend({"id": str(row.get("id")), "comments": str((row.get("fields") or {}).get(service.COMMENTS) or "")} for row in page["value"])
+        url = page.get("@odata.nextLink")
+        if not url:
+            break
+    else:
+        raise ValueError("Graph page limit exceeded")
+    return rows
+
+
 def item_url(token: str, item_id: str) -> str:
     return f"{list_url(token)}/items/{quote(item_id, safe='')}"
 
 
 def read_item(token: str, item_id: str) -> dict:
     return graph_get_json(f"{item_url(token, item_id)}?$expand=fields", token)
+
+
+def creator_email(token: str, item: dict) -> str:
+    """Correo (minúsculas) del CREADOR acreditado por SharePoint: `createdBy.user.email` o, si falta, la User Information List por
+    `AuthorLookupId`. "" si no hay identidad de correo. Única resolución: permisos y notificaciones al solicitante la comparten."""
+    from webapp.services.reporting_repository import user_info_identity
+    import config
+
+    creator = str(((item.get("createdBy") or {}).get("user") or {}).get("email") or "").strip().lower()
+    fields = item.get("fields") or {}
+    if not creator and fields.get("AuthorLookupId"):
+        site = list_url(token).rsplit('/lists/', 1)[0]
+        author = graph_get_json(f"{site}/lists/{quote(config.SHAREPOINT_USER_INFORMATION_LIST_ID, safe='')}/items/{quote(str(fields['AuthorLookupId']), safe='')}?$expand=fields", token)
+        creator = user_info_identity(author.get("fields"))
+    return creator
 
 
 def edit_permissions(token: str, item: dict, user: dict) -> tuple[bool, bool]:
@@ -84,12 +117,8 @@ def edit_permissions(token: str, item: dict, user: dict) -> tuple[bool, bool]:
     actor = str(user.get("sub") or "").strip().lower()
     if not actor:
         return False, False
-    creator = str(((item.get("createdBy") or {}).get("user") or {}).get("email") or "").strip().lower()
+    creator = creator_email(token, item)
     fields = item.get("fields") or {}
-    if not creator and fields.get("AuthorLookupId"):
-        site = list_url(token).rsplit('/lists/', 1)[0]
-        author = graph_get_json(f"{site}/lists/{quote(config.SHAREPOINT_USER_INFORMATION_LIST_ID, safe='')}/items/{quote(str(fields['AuthorLookupId']), safe='')}?$expand=fields", token)
-        creator = user_info_identity(author.get("fields"))
     assigned = False
     ids = service.lookup_ids(fields, service.ASSIGNEES)
     if ids:
@@ -165,6 +194,9 @@ def delete_item(token: str, item_id: str, etag: str) -> None:
     graph_delete(item_url(token, item_id), token, extra_headers={"If-Match": etag})
 
 
+FUNNEL_CHOICES = "_funnel_choices"                   # clave privada del resultado de `lookup_options` (no es un campo del formulario)
+
+
 def lookup_options(token: str, fields=(service.PROJECT, service.ASSIGNEES, service.STATUS), *, base=None, columns=None) -> dict:
     base = base or list_url(token)
     if columns is None:
@@ -184,6 +216,9 @@ def lookup_options(token: str, fields=(service.PROJECT, service.ASSIGNEES, servi
     definitions = {column["name"]: column for column in columns}
     site = base.rsplit("/lists/", 1)[0]
     result = {service.STATUS: service.status_choices(columns)} if service.STATUS in fields else {}
+    # Catálogo de admisión (Status funnel) de la MISMA lectura de columnas: permite ofrecer «Rechazar» solo si la columna admite «Rechazado».
+    funnel = next((c for c in columns if c.get("name") == service.FUNNEL), {}).get("choice") or {}
+    result[FUNNEL_CHOICES] = list(funnel.get("choices") or []) if isinstance(funnel, dict) else []
     for field in fields:
         if field == service.STATUS:
             continue

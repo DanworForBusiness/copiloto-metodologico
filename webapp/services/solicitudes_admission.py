@@ -5,7 +5,9 @@ import logging
 
 REQUESTED = "Solicitado"
 APPROVED = "Aprobado para Arquitectura"
-REJECTED = "Rechazado, Aplica Operaciones"
+REJECTED = "Rechazado, Aplica Operaciones"          # «Derivar a Operaciones»: la demanda no es de Arquitectura y la gestiona Operaciones
+DECLINED = "Rechazado"                               # «Rechazar»: la demanda no corresponde o no es válida (cierre sin derivación)
+CLOSED_FUNNEL = frozenset((REJECTED, DECLINED))      # decisiones de admisión que cierran la solicitud (listados, descripción)
 COMMITMENT_STATES = frozenset(("Planificado", "En curso", "Finalizado"))
 
 
@@ -53,6 +55,14 @@ def validate_column(columns):
     return definition
 
 
+def declined_available(columns) -> bool:
+    """«Rechazado» es un valor ADICIONAL del catálogo existente de Status funnel: hay que agregarlo en SharePoint. Hasta entonces «Rechazar»
+    se ofrece deshabilitado (nunca se escribe un valor que la columna no admite)."""
+    definition = next((c for c in columns if c.get("name") == service.FUNNEL), {})
+    choice = definition.get("choice")
+    return isinstance(choice, dict) and DECLINED in (choice.get("choices") or [])
+
+
 def proposes_approval(fields, submitted, payload):
     """Reconcile only on explicit save, using the validated effective state.
 
@@ -88,13 +98,14 @@ def rejection_reason(fields, reason, columns, *, confirmed):
     if fields.get(service.FUNNEL) != REQUESTED:
         raise ValueError("La solicitud ya tiene una decisión de admisión. No se puede rechazar.")
     if not isinstance(reason, str) or not reason.strip():
-        raise ValueError("Ingresá una justificación para derivar la demanda a Operaciones.")
+        raise ValueError("Ingresá una justificación para tu decisión.")
     if confirmed is not True:
         raise ValueError("Confirmá expresamente el rechazo de la demanda.")
     return service.normalize_narrative(reason.strip())
 
 
 REJECTED_EVENT = "operations.architecture_request.rejected"
+DECLINED_EVENT = "operations.architecture_request.declined"
 REASON_EXCERPT = 1500
 
 
@@ -140,4 +151,48 @@ def announce_rejection(token, columns, item_id, entry_id, updated, reason, user,
         return {"dispatch": dispatch, **result}
     except Exception as exc:                                      # noqa: BLE001 — la notificación es accesoria: el rechazo ya está confirmado
         logging.getLogger("danwor.solicitudes.audit").warning("operation=reject notification=unverified item=%s error=%s", item_id, type(exc).__name__)
+        return {"dispatch": "error", "state": "unknown", "category": "internal", "http_status": None}
+
+
+def announce_decline(token, columns, item_id, entry_id, updated, reason, user, *, origin=None):
+    """Evento `operations.architecture_request.declined` («Rechazar»: «Solicitado» → «Rechazado»), SOLO tras la confirmación durable. Misma
+    clave idempotente y mismos datos que la derivación, más el destinatario: el SOLICITANTE acreditado — el original registrado en la procedencia
+    de la reclasificación si la hubo, o el creador según SharePoint (nunca una dirección tipeada). Copia a Operaciones (política del evento)."""
+    from webapp.services import notifications
+    from webapp.services import solicitudes_repository as repository
+    from webapp.services import solicitudes_reclassification as reclassification
+    from webapp.services.solicitudes_creation import _business_time
+    if not notifications.enabled():
+        return {"dispatch": "disabled", "state": "disabled", "category": "disabled", "http_status": None}
+    try:
+        fields = updated.get("fields") or {}
+        project = service.project_label(fields)
+        if not project and token:
+            try:
+                catalog = repository.lookup_options(token, (service.PROJECT,), columns=columns).get(service.PROJECT)
+                project = service.project_label(fields, catalog)
+            except Exception:                                    # noqa: BLE001
+                project = ""
+        creator = repository.creator_email(token, updated) if token else ""
+        requester = reclassification.original_requester(str(item_id), {"email": creator})
+        key = f"{item_id}:{entry_id}"
+        dispatch = notifications.emit(DECLINED_EVENT, key, {
+            "id": str(item_id),
+            "title": str(fields.get("Title") or ""),
+            "project": project,
+            "funnel": str(fields.get(service.FUNNEL) or ""),
+            "actor": str(user.get("email") or user.get("name") or ""),
+            "rejected_at": _business_time(updated.get("lastModifiedDateTime")),
+            "reason": notifications.readable_text(reason, REASON_EXCERPT),
+            "url": notifications.hub_link(f"/operaciones/solicitudes/{item_id}/editar", origin),
+            "requester_email": requester["email"],
+        }, origin=origin)
+        result = notifications.delivery_status(DECLINED_EVENT, key)
+        if result["state"] == "unknown" and dispatch in {"disabled", "no_recipients", "config_incomplete"}:
+            result["state"] = dispatch
+        if result["category"] in ("no_recipients", "config_incomplete"):
+            result["state"] = result["category"]
+        return {"dispatch": dispatch, **result}
+    except Exception as exc:                                      # noqa: BLE001
+        logging.getLogger("danwor.solicitudes.audit").warning("operation=decline notification=unverified item=%s error=%s", item_id, type(exc).__name__)
         return {"dispatch": "error", "state": "unknown", "category": "internal", "http_status": None}

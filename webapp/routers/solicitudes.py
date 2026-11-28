@@ -4,7 +4,7 @@ import hashlib
 import logging
 
 from fastapi import APIRouter, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from core.content_registry import DEFAULT_PACK
@@ -107,7 +107,7 @@ async def solicitudes_data(request: Request, graph_token: str = Form("")):
         "universe_ids": [str(row['id']) for row in rows],
         "selected": selected, "filters": FILTERS, "options": options,
         "columns": service.SORT_COLUMNS, "sort": sort, "direction": direction,
-        "display_date": service.display_date, "created": service.CREATION_DATE, "planned": service.PLANNED,
+        "display_date": service.display_date, "created_date": service.created_date, "planned": service.PLANNED,
         "status": service.STATUS, "funnel": service.FUNNEL,
         "assignees": service.ASSIGNEES, "values": service.values, "project_label": service.row_project_label,
     })
@@ -150,6 +150,150 @@ def solicitudes_new_data(request: Request, graph_token: str = Form("")):
     })
 
 
+@router.post(PATH + "/{item_id}/reclasificar", response_class=HTMLResponse, include_in_schema=False)
+def solicitudes_reclassify_prepare(request: Request, item_id: str, graph_token: str = Form(""), count: str = Form("2")):
+    """«Otras acciones → Reclasificar»: reorganiza la pantalla en contenedores colapsables — «Solicitud Original» (el formulario de edición) +
+    «Reclasificación #k» (el formulario de alta, con una fotografía del contenido funcional de la original SIN su fecha planificada), todos en
+    modo `reclass_scope`: sin botoneras propias. NO escribe nada: la operación se confirma UNA vez con «Reclasificar»
+    (`POST /reclasificar/confirmar`). Si hay una operación INCOMPLETA sobre esta solicitud, se retoma (nunca se descarta).
+    Autorización del servidor: el criterio de edición de Arquitectura sobre la solicitud base."""
+    from webapp.services import solicitudes_reclassification as reclassification
+
+    user = _user(request)
+    if not user or not user.get("sub"):
+        raise HTTPException(401)
+    if not item_id.isascii() or not item_id.isdecimal():
+        raise HTTPException(404)
+    pending = reclassification.pending_for(item_id)
+    if pending and pending["actor"].get("sub") != user["sub"]:
+        return _edit_panel(request, item_id, error=(f"Hay una reclasificación incompleta de esta solicitud iniciada por "
+                                                    f"{pending['actor'].get('name') or pending['actor'].get('email')}: solo esa persona puede completarla."))
+    try:
+        total = int(pending["count"]) if pending else int(count)
+    except ValueError:
+        total = 0
+    if not reclassification.MIN_RESULTING <= total <= reclassification.MAX_RESULTING:
+        return _edit_panel(request, item_id, error=(f"Indicá entre {reclassification.MIN_RESULTING} y {reclassification.MAX_RESULTING} "
+                                                    "solicitudes resultantes, contando la original."))
+    if not graph_token:
+        return _edit_panel(request, item_id, error="No pudimos obtener tu token de Microsoft.", auth_recovery=_graph_auth_recovery(request))
+    try:
+        item = repository.read_item(graph_token, item_id)
+        permissions = repository.edit_permissions(graph_token, item, user)
+        if not permissions[1]:
+            raise HTTPException(403, "Reclasificar requiere la autorización de Arquitectura sobre la solicitud.")
+        columns = repository.read_creation_columns(graph_token)
+        options = repository.lookup_options(graph_token)
+        if "Pendiente" not in options[service.STATUS]:
+            raise service.StatusCatalogError("El catálogo de Arquitectura debe incluir Pendiente para crear solicitudes.")
+    except (HTTPError, URLError, TimeoutError, ValueError, KeyError) as exc:
+        return _edit_panel(request, item_id, error=_edit_error(exc))
+    current = reclassification.values_of(item["fields"])
+    if pending:                                         # se retoma con lo registrado: base y valores de la operación, mismo identificador
+        token = reclassification.issue_token(base_id=item_id, actor=user["sub"], etag=pending["base"].get("etag") or "",
+                                             values=pending["base"]["values"], count=total, op_id=pending["op_id"])
+    else:
+        token = reclassification.issue_token(base_id=item_id, actor=user["sub"], etag=_etag(item), values=current, count=total)
+    title_max = next((c for c in columns if c["name"] == "Title"), {}).get("text", {}).get("maxLength")
+    template, original = _edit_context(request, item_id, item=item, options=options, permissions=permissions)
+    original_values = {**original["values"], "Title": current["Title"], **((pending or {}).get("original", {}).get("values") or {})}
+    original.update(refresh_hero=False, title_editable=True, title_max_length=title_max, reclass_scope="orig", values=original_values,
+                    current=original_values, can_add_clarification=False, can_correct_description=False)
+    render = lambda name, ctx: templates.get_template(name).render(request=request, **ctx)
+    containers = [{"title": f"Solicitud Original · #{item_id}", "key": "orig",
+                   "state": ((pending or {}).get("original") or {}).get("state"), "html": render(template, original)}]
+    # Fotografía funcional de la original: solo los campos del alta, SIN la fecha planificada (nace «Solicitado» y «Pendiente», sin
+    # actividad comprometida); nunca historial, observaciones ni evaluaciones del Funnel.
+    snapshot = {**service.form_values(item["fields"]), "Title": current["Title"], service.PLANNED: "", service.ASSIGNEES: []}
+    for k in range(1, total):                                                  # N resultantes = original + N−1 nuevas
+        step = ((pending or {}).get("items") or {}).get(f"r{k}") or {}
+        values = {**snapshot, **(step.get("values") or {}), service.STATUS: "Pendiente"}
+        containers.append({"title": f"Reclasificación #{k}", "key": f"r{k}", "state": step.get("state"), "new_id": step.get("new_id"),
+                           "html": render("partials/solicitudes_edit.html", {
+            "is_new": True, "values": values, "current": values, "fields": service, "original_fields": {}, "options": options,
+            "status_choices": options[service.STATUS], "project_display": service.project_label(item["fields"], options.get(service.PROJECT)),
+            "title_max_length": title_max, "form_scope": f"-r{k}", "reclassify_base": item_id, "reclass_scope": f"r{k}",
+            "can_edit_architecture": True,                                         # validada arriba sobre la base
+        })})
+    return templates.TemplateResponse(request=request, name="partials/solicitudes_reclassification.html", context={
+        "item_id": item_id, "containers": containers, "reclass_token": token, "operation": pending})
+
+
+@router.post(PATH + "/{item_id}/reclasificar/confirmar", response_class=HTMLResponse, include_in_schema=False)
+async def solicitudes_reclassify_confirm(request: Request, item_id: str, graph_token: str = Form("")):
+    """Confirmación GLOBAL de la reclasificación (operación coordinada, `solicitudes_reclassification.run`): valida todos los contenedores
+    sin escribir; recién entonces registra la operación, crea las nuevas, actualiza la original con control de versión y su movimiento
+    firmado, y emite un único correo consolidado. Completa → el cliente vuelve al landing. Parcial → estado por contenedor y reintento
+    idempotente (también tras recargar o reiniciar)."""
+    import json
+    from webapp import same_origin_guard
+    from webapp.services import solicitudes_reclassification as reclassification
+
+    user = _user(request)
+    if not user:
+        raise HTTPException(401)
+    if not user.get("sub") or not same_origin_guard.is_same_origin_write(request):
+        raise HTTPException(403)
+    if not item_id.isascii() or not item_id.isdecimal():
+        raise HTTPException(404)
+    form = await request.form()
+    result = lambda status, message, **extra: _reclassify_result(request, item_id, status, message, **extra)
+    try:
+        decoded = reclassification.read_token(str(form.get("reclass_token") or ""), base_id=item_id, actor=user["sub"])
+        submission = reclassification.parse_submission(form, decoded["count"])
+    except ValueError as exc:
+        return result("invalid", str(exc))
+    if not graph_token:
+        return result("invalid", "Autorizá la escritura con Microsoft y volvé a confirmar. No se escribió nada.")
+    origin = request.headers.get("origin") or f"{request.url.scheme}://{request.url.netloc}"
+
+    def requester_of(item):
+        creator = {"email": repository.creator_email(graph_token, item),
+                   "name": str(((item.get("createdBy") or {}).get("user") or {}).get("displayName") or "")}
+        return reclassification.original_requester(item_id, creator)
+
+    try:
+        reconcile = {scope for scope in form.getlist("reconcile") if scope in reclassification.scopes(decoded["count"])[1:]}
+        outcome = await run_in_threadpool(lambda: reclassification.run(token=graph_token, user=user, decoded=decoded, submission=submission,
+                                                                       requester_of=requester_of, origin=origin, reconcile=reconcile))
+    except PermissionError as exc:
+        return result("invalid", str(exc))
+    except (HTTPError, URLError, TimeoutError, ValueError, KeyError) as exc:
+        operation = reclassification.load_operation(decoded["op"])
+        return result("partial" if operation else "invalid", _edit_error(exc), operation=operation)
+    operation = outcome.get("op")
+    if outcome["status"] == "completed":
+        await run_in_threadpool(solicitudes_snapshot.invalidate, user["sub"])
+        response = result("completed", "Reclasificación confirmada en SharePoint.", operation=operation)
+        response.headers["HX-Trigger"] = json.dumps({"solicitudes-reclass-done": {"url": PATH}})
+        return response
+    token = None
+    if outcome.get("conflicts") and not operation:      # antes de escribir: la próxima confirmación parte de lo vigente (aviso explícito)
+        values = {**decoded["values"], **{k: reclassification.values_of(outcome["item"]["fields"]).get(k) for k in outcome["conflicts"]}}
+        token = reclassification.issue_token(base_id=item_id, actor=user["sub"], etag=_etag(outcome["item"]), values=values,
+                                             count=decoded["count"], op_id=decoded["op"])
+    response = result("partial" if operation and outcome["status"] == "invalid" else outcome["status"],
+                      outcome.get("message") or "", operation=operation, errors=outcome.get("errors") or {}, reclass_token=token)
+    response.headers["HX-Trigger"] = json.dumps({"solicitudes-reclass-state": {
+        "errors": outcome.get("errors") or {},
+        "steps": _reclass_steps(operation)}})
+    return response
+
+
+def _reclass_steps(operation):
+    if not operation:
+        return {}
+    steps = {"orig": {"state": (operation.get("original") or {}).get("state"), "error": (operation.get("original") or {}).get("error") or ""}}
+    for scope, step in (operation.get("items") or {}).items():
+        steps[scope] = {"state": step.get("state"), "id": step.get("new_id") or "", "error": step.get("error") or ""}
+    return steps
+
+
+def _reclassify_result(request, item_id, status, message, **context):
+    return templates.TemplateResponse(request=request, name="partials/solicitudes_reclassification_result.html", context={
+        "item_id": item_id, "status": status, "message": message, "steps": _reclass_steps(context.get("operation")), **context})
+
+
 @router.post(PATH + "/nueva", response_class=HTMLResponse, include_in_schema=False)
 async def solicitudes_create(request: Request, graph_token: str = Form("")):
     from webapp import same_origin_guard
@@ -171,7 +315,8 @@ async def solicitudes_create(request: Request, graph_token: str = Form("")):
             submitted[key] = service.normalize_narrative(submitted[key])
     try:
         origin = request.headers.get("origin") or f"{request.url.scheme}://{request.url.netloc}"   # ya validado por same_origin_guard (solo para el enlace del aviso)
-        item_id = await run_in_threadpool(lambda: creation.create(user["sub"], str(form.get("submission_id", "")), graph_token, submitted, origin=origin))
+        item_id = await run_in_threadpool(lambda: creation.create(user["sub"], str(form.get("submission_id", "")), graph_token, submitted,
+                                                                  origin=origin))
     except creation.UncertainCreation:
         return _creation_feedback(request, "uncertain", "No pudimos confirmar el resultado. Revisá el listado antes de iniciar otra alta. Este envío no se repetirá para evitar duplicados.")
     except creation.SubmissionError as exc:
@@ -180,15 +325,15 @@ async def solicitudes_create(request: Request, graph_token: str = Form("")):
         return _creation_feedback(request, "invalid", str(exc))
     except (HTTPError, URLError, TimeoutError, KeyError) as exc:
         return _creation_feedback(request, "auth" if getattr(exc, "code", None) == 401 else "error", _edit_error(exc))
-    response = _creation_feedback(request, "saved", "Solicitud creada y confirmada en SharePoint.")
     import json
+    response = _creation_feedback(request, "saved", "Solicitud creada y confirmada en SharePoint.")
     response.headers["HX-Trigger-After-Swap"] = json.dumps({"solicitudes-created": {"url": f"{PATH}/{item_id}/editar"}})
     return response
 
 
-def _creation_feedback(request, state, message):
+def _creation_feedback(request, state, message, **extra):
     return templates.TemplateResponse(request=request, name="partials/solicitudes_create_feedback.html", context={
-        "state": state, "message": message,
+        "state": state, "message": message, **extra,
     })
 
 
@@ -227,7 +372,27 @@ def _graph_auth_recovery(request):
     return {"post_url": request.url.path + ("?" + query if query else ""), "target": "#solicitudes-panel"}
 
 
-def _edit_panel(request, item_id, *, item=None, options=None, error="", auth_recovery=None, permissions=(False, False)):
+def _edit_panel(request, item_id, **kwargs):
+    template, context = _edit_context(request, item_id, **kwargs)
+    return templates.TemplateResponse(request=request, name=template, context=context)
+
+
+def _reclass_pending(item_id):
+    """Operación de reclasificación INCOMPLETA sobre la solicitud (ya escribió): se ofrece retomarla, nunca se descarta."""
+    from webapp.services import solicitudes_reclassification as reclassification
+    try:
+        return reclassification.pending_for(item_id)
+    except ValueError:
+        return None
+
+
+def _reclassify_max():
+    from webapp.services import solicitudes_reclassification as reclassification
+    return reclassification.MAX_RESULTING
+
+
+def _edit_context(request, item_id, *, item=None, options=None, error="", auth_recovery=None, permissions=(False, False), declined_available=False):
+    """(plantilla, contexto) del panel de una solicitud existente: lo usan el detalle y el contenedor «Solicitud Original» de Reclasificar."""
     values = service.form_values(item["fields"]) if item else {}
     user = _user(request) or {}
     can_edit, can_edit_architecture = permissions
@@ -239,9 +404,13 @@ def _edit_panel(request, item_id, *, item=None, options=None, error="", auth_rec
     consolidated, clarifications = journal.description_view(item["fields"].get(service.DESCRIPTION), item_id) if item else ("", [])
     can_correct_description = bool(item) and not can_edit and not display_mode and description_mode == "direct"
     can_add_clarification = bool(item) and not display_mode and description_mode == "append"
-    return templates.TemplateResponse(request=request, name=template, context={
+    return template, {
         "item_id": item_id, "values": values, "current": values,
         "can_edit_architecture": can_edit_architecture, "can_correct_description": can_correct_description,
+        # «Funnel» en el hero: EXACTAMENTE la condición del textarea «Nueva observación de Arquitectura» (formulario de edición, no alta).
+        "funnel_action": bool(item) and template == "partials/solicitudes_edit.html" and can_edit_architecture,
+        "declined_available": declined_available, "reclassify_max": _reclassify_max(),
+        "reclass_pending": _reclass_pending(item_id) if item and can_edit_architecture else None,
         "description_mode": description_mode, "can_add_clarification": can_add_clarification,
         "description_consolidated": consolidated, "description_clarifications": clarifications,
         "clarification_ticket": journal.issue(item_id, user.get("sub")) if can_add_clarification else "",
@@ -252,7 +421,7 @@ def _edit_panel(request, item_id, *, item=None, options=None, error="", auth_rec
         "observation_ticket": journal.issue(item_id, user.get("sub")) if item else "",
         "history_rows": journal.history(item["fields"].get(service.COMMENTS), item_id, item["fields"].get(service.DESCRIPTION)) if item else [],
         "fields": service, "original_fields": item["fields"] if item else {}, **_detail_context(item),
-    })
+    }
 
 
 def _feedback(request, item_id, state, message, **context):
@@ -290,7 +459,65 @@ def solicitudes_detail(request: Request, item_id: str, graph_token: str = Form("
         options = repository.lookup_options(graph_token)
     except (HTTPError, URLError, TimeoutError, ValueError, KeyError) as exc:
         return _edit_panel(request, item_id, error=_edit_error(exc))
-    return _edit_panel(request, item_id, item=item, options=options, permissions=permissions)
+    return _edit_panel(request, item_id, item=item, options=options, permissions=permissions,
+                       declined_available=admission.DECLINED in (options.get(repository.FUNNEL_CHOICES) or []))
+
+
+FUNNEL_CONTEXT, FUNNEL_TREE = "operaciones", "funnel_arquitectura_innovacion"
+
+
+def _record_funnel(request, run):
+    """Manejador de finalización del motor para el contexto «operaciones»: registra la evaluación completada en el historial de SU solicitud
+    (idempotente, snapshot del recorrido). Nunca asigna, cambia estados, deriva ni notifica."""
+    from webapp.services import solicitudes_funnel as funnel
+
+    user = auth_service.session_user(request) or {}
+    item_id = str((run.subject or {}).get("item_id") or "")
+    if not item_id or not user:
+        return False
+    return funnel.record(run, item_id=item_id, actor=user)
+
+
+def _register_funnel():
+    from webapp.services import wizard_service
+    wizard_service.on_completion(FUNNEL_CONTEXT, _record_funnel)
+
+
+_register_funnel()
+
+
+@router.post(PATH + "/{item_id}/funnel", response_class=HTMLResponse, include_in_schema=False)
+def solicitudes_funnel(request: Request, item_id: str, graph_token: str = Form("")):
+    """«Funnel»: el árbol de decisión del Funnel de Arquitectura e Innovación con el MOTOR ÚNICO de árboles del Hub (`wizard_service`,
+    `partials/wizard.html`, rutas `/wizards/*`). Misma autorización que la observación de Arquitectura (del servidor, por ítem). Solo
+    asiste la decisión: no cambia responsable ni estado, no notifica y no registra nada (run de contexto «operaciones», sin case_library)."""
+    from webapp.copilot_runtime import store
+    from webapp.services import wizard_service
+
+    user = _user(request)
+    if not user:
+        raise HTTPException(401)
+    if not item_id.isascii() or not item_id.isdecimal():
+        raise HTTPException(404)
+    context = {"item_id": item_id, "run": None, "error": ""}
+    if not graph_token:
+        context["error"] = "No pudimos obtener tu token de Microsoft para verificar tu acceso a la solicitud."
+    else:
+        try:
+            item = repository.read_item(graph_token, item_id)
+            _, architecture = repository.edit_permissions(graph_token, item, user)
+        except (HTTPError, URLError, TimeoutError, ValueError, KeyError) as exc:
+            context["error"] = _edit_error(exc)
+        else:
+            if not architecture:
+                raise HTTPException(403)
+            tree = wizard_service.hub_tree(FUNNEL_CONTEXT, FUNNEL_TREE)
+            if tree is None:
+                raise HTTPException(404)
+            run = store.start(tree, context=FUNNEL_CONTEXT, subject={"item_id": item_id},   # composición del renderer compartido
+                              presentation={"eyebrow": "Funnel Operativo", "title": "Arquitectura e Innovación", "close_event": "dw-funnel-close"})
+            context.update(run=run, node=run.node, leaf=run.leaf)
+    return templates.TemplateResponse(request=request, name="partials/solicitudes_funnel.html", context=context)
 
 
 @router.post(PATH + "/{item_id}/historial", response_class=HTMLResponse, include_in_schema=False)
@@ -299,6 +526,14 @@ def solicitudes_history(request: Request, item_id: str, graph_token: str = Form(
         raise HTTPException(401)
     if not item_id.isascii() or not item_id.isdecimal():
         raise HTTPException(404)
+    return _history_response(request, item_id, graph_token)
+
+
+def _history_response(request, item_id, graph_token):
+    """Historial único de la solicitud: observaciones firmadas, apertura y movimientos de SharePoint + evaluaciones del Funnel (registros
+    del Hub, independientes de que SharePoint responda)."""
+    from webapp.services import solicitudes_funnel as funnel
+
     rows, coverage, failure = [], journal.coverage_summary(()), None
     if not graph_token:
         failure = ("auth", True, "No se obtuvo la autorización de Microsoft para consultar las versiones. Reintentá sin volver a guardar.")
@@ -307,11 +542,15 @@ def solicitudes_history(request: Request, item_id: str, graph_token: str = Form(
         try:
             item = repository.read_item(graph_token, item_id)
             rows = journal.history(item['fields'].get(service.COMMENTS), item_id, item['fields'].get(service.DESCRIPTION))   # las observaciones se conservan aunque fallen las versiones
+            rows = journal.with_opening(rows, item, item_id)                       # la apertura es metadata del ítem: no depende de las versiones
             result = repository.read_item_versions(graph_token, item_id)
             rows, coverage = journal.version_history_coverage(item['fields'].get(service.COMMENTS), item_id, result['versions'],
                                                               description=item['fields'].get(service.DESCRIPTION),
                                                               issues=result.get('issues') or (('version_read_error',) if result.get('partial') else ()),
                                                               current_modified=item.get('lastModifiedDateTime'))
+            rows = journal.with_opening(rows, item, item_id, result['versions'])   # contrastada con la versión 1.0 cuando se conserva
+            if journal.opening_issues(rows):                                       # una discrepancia se declara (causa en la fila), nunca se oculta
+                coverage = journal.coverage_summary(set(coverage['codes']) | journal.opening_issues(rows))
         except HTTPError as exc:
             failure = ({401: ("auth", True, "La autorización de Microsoft venció antes de leer las versiones. Las observaciones disponibles se conservan: reintentá la consulta."),
                         403: ("access", False, "Tu cuenta no tiene acceso a las versiones de esta solicitud en SharePoint. Las observaciones disponibles se conservan.")}
@@ -323,10 +562,46 @@ def solicitudes_history(request: Request, item_id: str, graph_token: str = Form(
     # Diagnóstico sin datos: solo los códigos de cobertura (nunca contenido, actores ni tokens).
     logging.getLogger("danwor.solicitudes.history").info("solicitudes.history coverage=%s failure=%s",
                                                          ",".join(coverage["codes"]) or "complete", failure[0] if failure else "none")
+    from webapp.services import solicitudes_reclassification as reclassification
+    provenance_rows = reclassification.history_rows(item_id)
+    replaced = {r["id"] for r in provenance_rows}                              # «Reclasificación» reemplaza a la «Apertura» del creador técnico
+    rows = journal.merge_rows([r for r in rows if r.get("id") not in replaced], funnel.history_rows(item_id) + provenance_rows)
     return templates.TemplateResponse(request=request, name="partials/solicitudes_history.html", context={
         'item_id': item_id, 'history_rows': rows, 'history_loaded': True, 'history_coverage': coverage,
         'history_failure': {"kind": failure[0], "retryable": failure[1], "message": failure[2]} if failure else None,
     })
+
+
+@router.post(PATH + "/{item_id}/funnel/{evaluation_id}/eliminar", response_class=HTMLResponse, include_in_schema=False)
+def solicitudes_funnel_discard(request: Request, item_id: str, evaluation_id: str, graph_token: str = Form("")):
+    """Descarta UNA simulación del Funnel (registro del Hub). Autorización del servidor: el mismo criterio de edición de Arquitectura.
+    Nunca alcanza movimientos verificables de SharePoint. Responde 204 SIN reconstruir el historial (que volvería a consultar el ítem y sus
+    versiones en SharePoint): la página ya retiró la fila de forma optimista (`data-dw-optimistic-remove`, app.js) y la restaura si falla."""
+    from webapp import same_origin_guard
+    from webapp.services import solicitudes_funnel as funnel
+
+    user = _user(request)
+    if not user:
+        raise HTTPException(401)
+    if not same_origin_guard.is_same_origin_write(request):
+        raise HTTPException(403)
+    if not item_id.isascii() or not item_id.isdecimal():
+        raise HTTPException(404)
+    if not graph_token:
+        raise HTTPException(401)
+    try:
+        item = repository.read_item(graph_token, item_id)
+        _, architecture = repository.edit_permissions(graph_token, item, user)
+    except (HTTPError, URLError, TimeoutError, ValueError, KeyError) as exc:
+        raise HTTPException(502, _edit_error(exc)) from exc
+    if not architecture:
+        raise HTTPException(403)
+    try:
+        if funnel.discard(item_id, evaluation_id, user) is None:            # «already» (otra pestaña/usuario ya la descartó) también es éxito
+            raise HTTPException(404)
+    except ValueError as exc:
+        raise HTTPException(404) from exc
+    return Response(status_code=204)
 
 
 @router.post(PATH + "/{item_id}/guardar", response_class=HTMLResponse, include_in_schema=False)
@@ -345,7 +620,7 @@ async def solicitudes_save(request: Request, item_id: str, graph_token: str = Fo
         raise HTTPException(404)
     form = await request.form()
     allowed = (set(service.EDITABLE) - {service.COMMENTS}) | {"graph_token", "token_diagnostic", "etag", "confirm_admission", "new_observation", "observation_ticket",
-                                                              "new_clarification", "clarification_ticket"}
+                                                              "new_clarification", "clarification_ticket", "Title"}
     if set(form) - allowed or any(len(form.getlist(key)) != 1 for key in form if key != service.ASSIGNEES):
         if request.headers.get("HX-Request") == "true":
             return _feedback(request, item_id, "invalid", "El formulario contiene campos inválidos. Revisá el borrador antes de volver a intentar.")
@@ -374,7 +649,7 @@ async def solicitudes_save(request: Request, item_id: str, graph_token: str = Fo
         clarifying = not can_edit and description_mode == "append" and not set(form) - transport - {"new_clarification", "clarification_ticket"}
         new_clarification = str(form.get("new_clarification", "")).strip()
         if not (can_edit or correcting or clarifying) or (not can_architecture and (
-                any(key in form for key in (service.STATUS, service.ASSIGNEES, service.ACTUAL, service.COMMENTS))
+                any(key in form for key in (service.STATUS, service.ASSIGNEES, service.ACTUAL, service.COMMENTS, "Title"))   # Título: solo Reclasificar (Arquitectura)
                 or str(form.get("new_observation", "")).strip())):
             outcome = "forbidden"
             raise HTTPException(403, "No autorizado para modificar esta solicitud o sus campos de Arquitectura")
@@ -392,6 +667,11 @@ async def solicitudes_save(request: Request, item_id: str, graph_token: str = Fo
             payload = service.changes(current, submitted, options)
             new_observation = str(form.get("new_observation", "")).strip()
             columns = None
+            if "Title" in form:                                                  # misma validación que el alta (`creation.title_value`)
+                columns = await run_in_threadpool(repository.read_creation_columns, graph_token)
+                title = creation.title_value(form["Title"], columns)
+                if title != str(item["fields"].get("Title") or ""):
+                    payload["Title"] = title
             if new_observation:
                 columns = await run_in_threadpool(repository.read_creation_columns, graph_token)
                 payload[service.COMMENTS], observation_id = journal.append(
@@ -431,6 +711,8 @@ async def solicitudes_save(request: Request, item_id: str, graph_token: str = Fo
             outcome = "uncertain"
         except (URLError, TimeoutError, ValueError):
             outcome = "uncertain"
+        except Exception:                                                     # noqa: BLE001 — falla imprevista del transporte (p. ej. escritura
+            outcome = "uncertain"                                             # bloqueada): se RELEE y se informa; nunca un 500 mudo
         else:
             outcome = "verify"
         await run_in_threadpool(solicitudes_snapshot.invalidate, user["sub"])
@@ -444,6 +726,8 @@ async def solicitudes_save(request: Request, item_id: str, graph_token: str = Fo
             )
             if service.FUNNEL in payload:
                 matches = matches and updated["fields"].get(service.FUNNEL) == payload[service.FUNNEL]
+            if "Title" in payload:
+                matches = matches and updated["fields"].get("Title") == payload["Title"]
             if observation_id:
                 matches = matches and journal.confirms_append(
                     payload[service.COMMENTS], updated["fields"].get(service.COMMENTS), item_id, observation_id)
@@ -460,7 +744,7 @@ async def solicitudes_save(request: Request, item_id: str, graph_token: str = Fo
             admission.audit_approval(user['sub'], item_id, correlation)
         return _feedback(request, item_id, "saved", "Guardado confirmado en SharePoint.",
                          history_rows=journal.history(updated["fields"].get(service.COMMENTS), item_id, updated["fields"].get(service.DESCRIPTION)),
-                         refresh_history=True, **_detail_context(updated),
+                         refresh_history=True, funnel_action=can_architecture, **_detail_context(updated),   # el hero conserva «Funnel» (formulario de edición)
                          **({"refresh_clarifications": True,
                              "description_clarifications": journal.description_view(updated["fields"].get(service.DESCRIPTION), item_id)[1]}
                             if clarification_id else {}))
@@ -493,11 +777,18 @@ async def solicitudes_reject(request: Request, item_id: str, graph_token: str = 
         return _feedback(request, item_id, state, message, rejection=True, **context)
 
     form = await request.form()
-    allowed = {"graph_token", "token_diagnostic", "etag", "reason", "confirm_rejection", "observation_ticket"}
+    allowed = {"graph_token", "token_diagnostic", "etag", "reason", "confirm_rejection", "observation_ticket", "decision"}
     if set(form) - allowed or any(len(form.getlist(key)) != 1 for key in form):
         return feedback("invalid", "El rechazo contiene campos no permitidos. No se guardaron cambios.")
     if not graph_token:
         return feedback("auth", "Autorizá la escritura con Microsoft; tu justificación se conserva.")
+    # Dos decisiones de admisión con el MISMO mecanismo (justificación firmada, verificación, correo): «Derivar a Operaciones» (comportamiento
+    # de siempre: «Rechazado, Aplica Operaciones») y «Rechazar» (no corresponde: «Rechazado», valor adicional del Status funnel existente).
+    decision = str(form.get("decision") or "derive")
+    if decision not in ("derive", "reject"):
+        return feedback("invalid", "La decisión no es válida. No se guardaron cambios.")
+    declining = decision == "reject"
+    target_funnel = admission.DECLINED if declining else admission.REJECTED
     reason = str(form.get("reason", "")).strip()
     if not reason or form.get("confirm_rejection") != "yes":
         return feedback("invalid", "Ingresá una justificación y confirmá expresamente el rechazo.")
@@ -514,6 +805,9 @@ async def solicitudes_reject(request: Request, item_id: str, graph_token: str = 
             return feedback("conflict", "La solicitud cambió. Conservá la justificación y consultá los valores vigentes antes de rechazar.")
         columns = await run_in_threadpool(repository.read_creation_columns, graph_token)
         admission.validate_column(columns)
+        if declining and not admission.declined_available(columns):
+            outcome = "declined_unavailable"
+            return feedback("invalid", "La columna Status funnel de SharePoint todavía no ofrece «Rechazado». No se modificó la solicitud.")
         if item["fields"].get(service.FUNNEL) != admission.REQUESTED:
             outcome = "existing_decision"
             return feedback("conflict", "La solicitud ya tiene una decisión de admisión; no se modificó.")
@@ -521,9 +815,9 @@ async def solicitudes_reject(request: Request, item_id: str, graph_token: str = 
         comments, entry_id = journal.append(
             item["fields"].get(service.COMMENTS), reason,
             str(form.get("observation_ticket", "")), item_id, user, columns,
-            movement="Rechazo / Derivación a Operaciones",
+            movement="Rechazo" if declining else "Derivación a Operaciones",
         )
-        payload = {service.FUNNEL: admission.REJECTED, service.COMMENTS: comments}
+        payload = {service.FUNNEL: target_funnel, service.COMMENTS: comments}
         try:
             await run_in_threadpool(repository.update_item, graph_token, item_id, payload, etag)
         except HTTPError as exc:
@@ -539,7 +833,7 @@ async def solicitudes_reject(request: Request, item_id: str, graph_token: str = 
         await run_in_threadpool(solicitudes_snapshot.invalidate, user["sub"])
         try:
             updated = await run_in_threadpool(repository.read_item, graph_token, item_id)
-            matches = (bool(_etag(updated)) and updated["fields"].get(service.FUNNEL) == admission.REJECTED
+            matches = (bool(_etag(updated)) and updated["fields"].get(service.FUNNEL) == target_funnel
                        and journal.confirms_append(comments, updated["fields"].get(service.COMMENTS), item_id, entry_id))
         except (HTTPError, URLError, TimeoutError, ValueError, KeyError):
             matches = False
@@ -548,7 +842,8 @@ async def solicitudes_reject(request: Request, item_id: str, graph_token: str = 
             return feedback("uncertain", "No pudimos confirmar el rechazo. Revisá los valores vigentes antes de reintentar; la justificación se conserva.")
         outcome = "confirmed"
         origin = request.headers.get("origin") or f"{request.url.scheme}://{request.url.netloc}"   # ya validado por same_origin_guard (solo para el enlace del aviso)
-        notification = await run_in_threadpool(admission.announce_rejection, graph_token, columns, item_id, entry_id, updated, reason, user, origin=origin)
+        announce = admission.announce_decline if declining else admission.announce_rejection
+        notification = await run_in_threadpool(announce, graph_token, columns, item_id, entry_id, updated, reason, user, origin=origin)
         notification_state = notification["state"]
         notification_message = {
             "accepted": "Notificación aceptada para envío por Microsoft Graph (HTTP 202). La entrega al destinatario no está acreditada.",
@@ -562,10 +857,10 @@ async def solicitudes_reject(request: Request, item_id: str, graph_token: str = 
             "uncertain": "Resultado de notificación no verificable. El correo podría haberse aceptado; no repitas el rechazo para reenviarlo.",
             "error": "No se pudo registrar la notificación. El rechazo permanece confirmado; no repitas el rechazo para reenviar el correo.",
         }.get(notification_state, "Resultado de notificación no verificable. El rechazo permanece confirmado; no repitas el rechazo para reenviar el correo.")
-        return feedback("saved", "Rechazo confirmado en SharePoint.",
+        return feedback("saved", "Rechazo confirmado en SharePoint." if declining else "Derivación a Operaciones confirmada en SharePoint.",
                         notification_state=notification_state, notification_message=notification_message,
                         history_rows=journal.history(updated["fields"].get(service.COMMENTS), item_id, updated["fields"].get(service.DESCRIPTION)),
-                        refresh_history=True, **_detail_context(updated))
+                        refresh_history=True, funnel_action=True, **_detail_context(updated))   # rechazar exige Arquitectura (arriba), desde el formulario de edición
     except (HTTPError, URLError, TimeoutError, ValueError, KeyError) as exc:
         outcome = "invalid" if isinstance(exc, ValueError) else "read_error"
         return feedback("invalid" if isinstance(exc, ValueError) else "error", str(exc) if isinstance(exc, ValueError) else _edit_error(exc))
@@ -621,6 +916,8 @@ async def solicitudes_delete(request: Request, item_id: str, graph_token: str = 
                 return _feedback(request, item_id, "auth" if exc.code == 401 else "error", _edit_error(exc))
         except (URLError, TimeoutError, ValueError):
             pass
+        except Exception:                                                     # noqa: BLE001 — falla imprevista del transporte (p. ej. escritura
+            pass                                                              # bloqueada): se RELEE y se informa; nunca un 500 mudo
         await run_in_threadpool(solicitudes_snapshot.invalidate, user["sub"])
         try:
             await run_in_threadpool(repository.read_item, graph_token, item_id)

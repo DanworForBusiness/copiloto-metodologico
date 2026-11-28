@@ -66,7 +66,7 @@ def _rendered_ids(document) -> set[str]:
 def test_reported_query_ir_a_la_seccion_fragment_resolves_to_a_real_dom_id():
     route = AssistantRoutingService().route(_doc(MOD_01), Q1, PACK)
     assert route is not None
-    action = next(a for a in route.actions if a.label == "Ir a la sección")
+    action = next(a for a in tuple(route.actions) + tuple(route.references) if a.label == "Ir a la sección")   # continuidad + referencias INLINE
     assert "#" in action.url, "la acción debería incluir un fragment"
     fragment = action.url.split("#", 1)[1]
 
@@ -84,7 +84,7 @@ def test_existing_h2_target_still_resolves_to_a_real_dom_id():
         _doc(MOD_01), "federacion vs persistencia cual conviene", PACK
     )
     assert route is not None
-    action = next(a for a in route.actions if a.label == "Ir a la sección")
+    action = next(a for a in tuple(route.actions) + tuple(route.references) if a.label == "Ir a la sección")   # continuidad + referencias INLINE
     fragment = action.url.split("#", 1)[1]
     assert fragment in _rendered_ids(_doc(MOD_03))
 

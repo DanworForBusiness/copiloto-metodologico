@@ -1,0 +1,14 @@
+{#- Correo «Solicitud reclasificada» (evento `operations.architecture_request.reclassified`): UN correo por operación coordinada de
+    reclasificación, al solicitante ORIGINAL acreditado con copia a Operaciones. Misma base (`_layout.html`) y bloques (`_blocks.html`) que el
+    resto de los correos; una única tabla con las solicitudes resultantes (incluida la original), cada identificador enlazado al Hub. -#}
+{% extends "notifications/_layout.html" %}
+{% import "notifications/_blocks.html" as blocks %}
+{% block content %}
+{{ blocks.intro(title, "Tu solicitud fue reclasificada para facilitar la gestión independiente de las necesidades identificadas.") }}
+{{ blocks.records(d.requests or [], role_label="Rol") }}
+{{ blocks.details([
+      ("Reclasificada por", d.actor),
+      ("Fecha", d.reclassified_at),
+    ], [("Próximos pasos", "Cada solicitud continuará su gestión de manera independiente.")]) }}
+{{ blocks.hub_button(d.url, "Ver solicitudes en el Hub", brand) }}
+{% endblock %}

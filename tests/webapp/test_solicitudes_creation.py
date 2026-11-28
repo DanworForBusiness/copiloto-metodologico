@@ -51,7 +51,7 @@ def client(monkeypatch, schema, catalogs):
 
 def test_initial_form_reuses_edit_controls(client):
     html = client.post("/operaciones/solicitudes/nueva/datos", data={"graph_token": "fake"}).text
-    assert 'id="sol-title" type="text" name="Title" value="" required maxlength="255"' in html
+    assert 'id="sol-title" type="text" name="Title" value="" placeholder="Ej.: Integración SAP Ariba ➜ SAP Datasphere" required maxlength="255"' in html
     assert '>Crear solicitud</button>' in html
     assert 'data-architecture-after-creation' in html
     for field in (service.STATUS, service.ASSIGNEES, service.ACTUAL, service.COMMENTS):
@@ -62,6 +62,22 @@ def test_initial_form_reuses_edit_controls(client):
     assert 'data-solicitudes-write-token' in html
     assert 'name="Created"' not in html
     assert '@beforeunload.window' in html
+
+
+def test_title_offers_contextual_help_without_restricting():
+    from webapp.templating import templates
+    from webapp.services import solicitudes_service as svc
+    rendered = templates.get_template("partials/solicitudes_edit.html").render(
+        is_new=True, submission_id="x", values={k: "" for k in svc.EDITABLE} | {svc.PROJECT: "", svc.ASSIGNEES: []}, current={}, fields=svc,
+        original_fields={}, options={svc.PROJECT: {}, svc.ASSIGNEES: {}}, status_choices=["Pendiente"], project_display="", title_max_length=255)
+    label = rendered.split('<label for="sol-title">', 1)[1].split("</label>", 1)[0]
+    assert 'class="chart-tooltip-anchor is-tooltip-below"' in label and 'class="activity-kpi__info"' in label   # (i) transversal, abre hacia abajo
+    assert "No incluyas el cliente, el proyecto" in label and "Ej.: Integración SAP Ariba ➜ SAP Datasphere" in label
+    assert 'placeholder="Ej.: Integración SAP Ariba ➜ SAP Datasphere"' in rendered and 'maxlength="255"' in rendered   # sin límites nuevos
+    priority = rendered.split('<label for="sol-priority">', 1)[1].split("</label>", 1)[0]
+    assert 'class="activity-kpi__info"' in priority and "tenida en cuenta durante el triage operativo" in priority
+    description = rendered.split('<label for="sol-description">', 1)[1].split("</label>", 1)[0]
+    assert 'class="activity-kpi__info"' in description and "alcance concreto de tu necesidad" in description
 
 
 def test_payload_uses_lookup_ids_dates_safe_text_and_omits_managed_defaults(schema, catalogs, submitted):

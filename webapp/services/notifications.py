@@ -86,6 +86,9 @@ class EventSpec:
     template: str
     title: str
     cc_setting: str = ""
+    # EXCEPCIÓN acotada a la política de settings: el To es la identidad del SOLICITANTE acreditada por el sistema (metadata de SharePoint o
+    # registro de procedencia del Hub, nunca un dato tipeado), que viaja en `data["requester_email"]`. Cc = `cc_setting` (el área que debe saberlo).
+    requester_to: bool = False
 
 
 EVENTS: dict[str, EventSpec] = {
@@ -105,6 +108,30 @@ EVENTS: dict[str, EventSpec] = {
         subject=lambda d: f"Solicitud rechazada y derivada a Operaciones | Arquitectura | Solicitud #{d.get('id', '')}",
         template="notifications/architecture_request_rejected.html",
         title="Solicitud rechazada y derivada a Operaciones",
+    ),
+    # Arquitectura RECHAZA la demanda (no corresponde / no es válida: Status funnel «Solicitado» → «Rechazado»): se cierra sin derivación.
+    # Excepción de política aprobada por el owner: To = solicitante acreditado (el original si la solicitud nació de una reclasificación);
+    # Cc = Operaciones.
+    "operations.architecture_request.declined": EventSpec(
+        workspace="operations",
+        to_setting="",
+        cc_setting="NOTIFICATIONS_OPERATIONS_RECIPIENTS",
+        requester_to=True,
+        subject=lambda d: f"Solicitud rechazada | Arquitectura | Solicitud #{d.get('id', '')}",
+        template="notifications/architecture_request_declined.html",
+        title="Solicitud rechazada",
+    ),
+    # Arquitectura RECLASIFICA la demanda en N solicitudes resultantes (operación coordinada, un único correo por operación: la clave es el
+    # id de la operación). Misma excepción aprobada por el owner: To = solicitante ORIGINAL acreditado (procedencia del Hub / metadata de
+    # SharePoint), Cc = Operaciones. Las altas técnicas de la reclasificación NO emiten «created».
+    "operations.architecture_request.reclassified": EventSpec(
+        workspace="operations",
+        to_setting="",
+        cc_setting="NOTIFICATIONS_OPERATIONS_RECIPIENTS",
+        requester_to=True,
+        subject=lambda d: f"Solicitud reclasificada | Arquitectura | Solicitud #{d.get('id', '')}",
+        template="notifications/architecture_request_reclassified.html",
+        title="Solicitud reclasificada",
     ),
     # Copiloto: un Assessment ad hoc detectó una mejora frente al Assessment GOBERNADO y alguien pidió revisarla; actúa Arquitectura e Innovación.
     # Evento SOLO-To. La clave es el `request_id` (una solicitud = como mucho un correo). El enlace lleva a la revisión autenticada (sin tokens).
@@ -165,10 +192,15 @@ def _addresses(setting: str) -> list[str]:
     return out
 
 
-def recipients_for(spec: EventSpec) -> tuple[list[str], list[str]]:
+def recipients_for(spec: EventSpec, data: dict | None = None) -> tuple[list[str], list[str]]:
     """(To, Cc) gobernados del evento: SOLO los settings declarados en su política, nunca datos del request. Una dirección que esté en To y en
-    Cc queda solo en To. Sin To no hay envío (lo decide quien llama): un Cc solo no convierte en destinatario principal a quien no debe actuar."""
-    to = _addresses(spec.to_setting)
+    Cc queda solo en To. Sin To no hay envío (lo decide quien llama): un Cc solo no convierte en destinatario principal a quien no debe actuar.
+    Única excepción: un evento `requester_to` usa como To el solicitante acreditado por el sistema (`data["requester_email"]`, validado)."""
+    if spec.requester_to:
+        requester = str((data or {}).get("requester_email") or "").strip()
+        to = [requester] if _EMAIL_RE.match(requester) else []
+    else:
+        to = _addresses(spec.to_setting)
     seen = {a.lower() for a in to}
     cc = [a for a in _addresses(spec.cc_setting) if a.lower() not in seen]
     return to, cc
@@ -279,7 +311,7 @@ def _emit(event: str, key: str, data: dict, origin: str | None = None) -> str:
     record = {"event": event, "key": key, "data": data, "hub_base": hub_base(origin), "state": "pending", "attempts": 0,
               "created_at": _now(), "updated_at": _now()}
     missing = missing_settings()
-    to, _cc = recipients_for(spec)
+    to, _cc = recipients_for(spec, data)
     if missing or not to:
         record.update(state="failed", error="config_incomplete" if missing else "no_recipients")
         if _create_exclusive(path, record):
@@ -376,7 +408,7 @@ def _deliver(path: Path) -> None:
     if spec is None:
         _finish(path, record, state="failed", error="unknown_event")
         return
-    to, cc = recipients_for(spec)
+    to, cc = recipients_for(spec, record.get("data") or {})
     missing = missing_settings()
     if missing or not to:
         _finish(path, record, state="failed", error="config_incomplete" if missing else "no_recipients")
