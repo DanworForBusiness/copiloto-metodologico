@@ -32,19 +32,21 @@
 
 {#- Tabla de REGISTROS relacionados (p. ej. solicitudes resultantes de una reclasificación): `rows` = lista de dicts {id, title, role, url};
     el identificador es un enlace a ese registro en el Hub cuando hay `url`. Mismo estilo que `details`. -#}
-{% macro records(rows, id_label="Solicitud", title_label="Título", role_label="") -%}
+{% macro records(rows, id_label="Solicitud", title_label="Título", role_label="", action_label="", brand=none) -%}
       <tr><td style="padding:12px 24px;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;line-height:1.5;border-collapse:collapse;">
           <tr>
             <td style="padding:6px 12px 6px 0;border-bottom:1px solid #dcdce2;color:#7a7a82;font-size:12px;width:18%;">{{ id_label }}</td>
             <td style="padding:6px 12px 6px 0;border-bottom:1px solid #dcdce2;color:#7a7a82;font-size:12px;">{{ title_label }}</td>
             {%- if role_label %}<td style="padding:6px 0;border-bottom:1px solid #dcdce2;color:#7a7a82;font-size:12px;width:28%;">{{ role_label }}</td>{% endif %}
+            {%- if action_label %}<td style="padding:6px 0;border-bottom:1px solid #dcdce2;width:1%;"></td>{% endif %}
           </tr>
           {%- for row in rows %}
           <tr>
             <td style="padding:8px 12px 8px 0;border-bottom:1px solid #eeeef2;vertical-align:top;white-space:nowrap;">{% if row.url %}<a href="{{ row.url }}" style="color:#202124;font-weight:700;">#{{ row.id }}</a>{% else %}<strong>#{{ row.id }}</strong>{% endif %}</td>
             <td style="padding:8px 12px 8px 0;border-bottom:1px solid #eeeef2;color:#202124;vertical-align:top;">{{ row.title }}</td>
             {%- if role_label %}<td style="padding:8px 0;border-bottom:1px solid #eeeef2;color:#55555c;vertical-align:top;">{{ row.role }}</td>{% endif %}
+            {%- if action_label and row.url %}<td style="padding:6px 0;border-bottom:1px solid #eeeef2;vertical-align:top;text-align:right;white-space:nowrap;width:1%;padding-left:12px;"><a href="{{ row.url }}" style="display:inline-block;white-space:nowrap;padding:6px 12px;background:{{ brand.accent if brand else '#e7b008' }};color:{{ brand.dark if brand else '#0c0c0d' }};font-size:13px;font-weight:700;text-decoration:none;border-radius:6px;">{{ action_label }}</a></td>{% endif %}
           </tr>
           {%- endfor %}
         </table>

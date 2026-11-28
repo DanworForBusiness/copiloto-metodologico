@@ -1,3 +1,4 @@
+{% from "partials/dw_icons.html" import dw_icon %}
 {% from "partials/solicitudes_badge.html" import request_badge %}
 {% from "partials/table_selection_bar.html" import selection_bar %}
 {% from "partials/pager.html" import render_pager %}
@@ -34,6 +35,10 @@
     <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg>Compartir solicitudes</button>
   <button type="button" class="btn-secondary" data-sol-action="preparar" data-dw-graph-token hx-post="/operaciones/solicitudes/bulk/preparar" hx-target="#solicitudes-bulk-content" hx-sync="#solicitudes-bulk-content:drop"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>Ajustar en lote</button>
   <button type="button" class="btn-secondary" data-sol-action="consolidar" data-dw-graph-token hx-post="/operaciones/solicitudes/bulk/consolidar" hx-target="#solicitudes-bulk-content" hx-sync="#solicitudes-bulk-content:drop"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>Consolidar solicitudes</button>
+  {% if config.SOLICITUDES_UPDATE_REQUESTS_ENABLED %}
+  {#- «Solicitar actualización»: pide novedades al colaborador asignado (correo + notificación del Hub + movimiento en el historial). -#}
+  <button type="button" class="btn-secondary" data-sol-action="actualizacion" data-dw-graph-token hx-post="/operaciones/solicitudes/bulk/actualizacion" hx-target="#solicitudes-bulk-content" hx-sync="#solicitudes-bulk-content:drop">{{ dw_icon('update', 'dw-ic dw-ic--action') }}Solicitar actualización</button>
+  {% endif %}
   <button type="button" class="whatsnew-filter__clear" data-sol-clear-selection aria-label="Limpiar selección">✕ Limpiar</button>
 {% endcall %}
 {% endif %}

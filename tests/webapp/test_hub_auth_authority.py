@@ -299,16 +299,16 @@ def test_the_marker_is_declarative_and_carries_no_credential():
         "operations/solicitudes.html": 2,
         "partials/pager.html": 1,
         # Three existing list consumers plus share, bulk preflight and consolidation preview.
-        "partials/solicitudes_panel.html": 8,   # +2: tiles de KPI que filtran la tabla y la «×» que quita ese filtro (mismo POST de lectura de la landing, token en el cuerpo)
+        "partials/solicitudes_panel.html": 9,   # +1: «Solicitar actualización» (selección múltiple; misma lectura delegada)   # +2: tiles de KPI que filtran la tabla y la «×» que quita ese filtro (mismo POST de lectura de la landing, token en el cuerpo)
         # Read-only review and retry preparation; execution uses the write authority.
-        "partials/solicitudes_bulk.html": 2,
+        "partials/solicitudes_bulk.html": 3,   # +1: confirmación de «Solicitar actualización»
         # Read-only history load/retry uses the same delegated read authority.
         "partials/solicitudes_history.html": 3,   # +1: eliminación lógica de una simulación del Funnel (mismo token delegado de lectura)
         # Funnel Operativo (hero «Funnel» + carga del árbol) y Reclasificar (diálogo de preparación y «Retomar» en la edición, confirmación
         # global y reconciliación explícita): mismo marcador declarativo; la escritura de SharePoint usa la autoridad delegada habitual.
         "partials/solicitudes_detail_hero.html": 1,
         "partials/solicitudes_funnel.html": 1,
-        "partials/solicitudes_edit.html": 2,
+        "partials/solicitudes_edit.html": 4,   # +2: «Solicitar actualización» en «Otras acciones» y el refresco del historial al confirmar
         "partials/solicitudes_reclassification.html": 1,
         "partials/solicitudes_reclassification_result.html": 1,
         # Shared recovery: «Autorizar con Microsoft» re-issues the same loader with the token the same hook injects after reauthentication.

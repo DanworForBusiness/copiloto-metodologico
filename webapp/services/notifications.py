@@ -89,6 +89,9 @@ class EventSpec:
     # EXCEPCIÓN acotada a la política de settings: el To es la identidad del SOLICITANTE acreditada por el sistema (metadata de SharePoint o
     # registro de procedencia del Hub, nunca un dato tipeado), que viaja en `data["requester_email"]`. Cc = `cc_setting` (el área que debe saberlo).
     requester_to: bool = False
+    # Clave de `data` con la identidad acreditada del destinatario dinámico (solo eventos `requester_to`): el solicitante por defecto; el
+    # COLABORADOR ASIGNADO en la solicitud de actualización (acreditado por el padrón, nunca un dato del cliente).
+    to_data_key: str = "requester_email"
 
 
 EVENTS: dict[str, EventSpec] = {
@@ -132,6 +135,18 @@ EVENTS: dict[str, EventSpec] = {
         subject=lambda d: f"Solicitud reclasificada | Arquitectura | Solicitud #{d.get('id', '')}",
         template="notifications/architecture_request_reclassified.html",
         title="Solicitud reclasificada",
+    ),
+    # Arquitectura SOLICITA UNA ACTUALIZACIÓN al colaborador asignado (selección múltiple del landing): UN correo por colaborador con sus
+    # solicitudes. Excepción acotada a este evento: To = colaborador acreditado por el padrón (`collaborator_email`); sin copias.
+    "operations.architecture_request.update_requested": EventSpec(
+        workspace="operations",
+        to_setting="",
+        cc_setting="",
+        requester_to=True,
+        to_data_key="collaborator_email",
+        subject=lambda d: "Solicitud de actualización | Arquitectura e Innovación",
+        template="notifications/architecture_request_update_requested.html",
+        title="Solicitud de actualización",
     ),
     # Copiloto: un Assessment ad hoc detectó una mejora frente al Assessment GOBERNADO y alguien pidió revisarla; actúa Arquitectura e Innovación.
     # Evento SOLO-To. La clave es el `request_id` (una solicitud = como mucho un correo). El enlace lleva a la revisión autenticada (sin tokens).
@@ -197,7 +212,7 @@ def recipients_for(spec: EventSpec, data: dict | None = None) -> tuple[list[str]
     Cc queda solo en To. Sin To no hay envío (lo decide quien llama): un Cc solo no convierte en destinatario principal a quien no debe actuar.
     Única excepción: un evento `requester_to` usa como To el solicitante acreditado por el sistema (`data["requester_email"]`, validado)."""
     if spec.requester_to:
-        requester = str((data or {}).get("requester_email") or "").strip()
+        requester = str((data or {}).get(spec.to_data_key) or "").strip()
         to = [requester] if _EMAIL_RE.match(requester) else []
     else:
         to = _addresses(spec.to_setting)

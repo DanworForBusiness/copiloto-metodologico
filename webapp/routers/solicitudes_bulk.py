@@ -1,4 +1,5 @@
 """Solicitudes selection dialogs; all Microsoft calls stay server-side."""
+import json
 from collections import Counter
 from urllib.error import HTTPError, URLError
 
@@ -6,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from starlette.concurrency import run_in_threadpool
 
+import config
 from webapp import same_origin_guard
 from webapp.routers import solicitudes
 from webapp.services import solicitudes_bulk as bulk
@@ -15,6 +17,7 @@ from webapp.templating import templates
 router = APIRouter()
 PARAMETERS = {
     'compartir': {'selected_ids'}, 'preparar': {'selected_ids'}, 'consolidar': {'selected_ids'},
+    'actualizacion': {'selected_ids', 'context'}, 'actualizacion-confirmar': {'selected_ids', 'context'},
     'revisar': {'plan_id', 'field', 'value', 'assignee_value'} | {prefix + key for key in bulk.FIELDS for prefix in ('apply_', 'value_')},
     'ejecutar': {'plan_id', 'confirm'}, 'reintentar': {'plan_id'},
     'estado': {'plan_id'},
@@ -40,8 +43,8 @@ async def solicitudes_bulk_action(request: Request, action: str):
         raise HTTPException(401)
     if not same_origin_guard.is_same_origin_write(request):
         raise HTTPException(403)
-    if action not in PARAMETERS:
-        raise HTTPException(404)
+    if action not in PARAMETERS or (action.startswith('actualizacion') and not config.SOLICITUDES_UPDATE_REQUESTS_ENABLED):
+        raise HTTPException(404)                                    # «Solicitar actualización» protegida hasta la Etapa B (acceso del colaborador)
     form = await request.form()
     if set(form) - (PARAMETERS[action] | {'graph_token', 'token_diagnostic'}) or any(len(form.getlist(k)) != 1 for k in form):
         return render(request, 'error', message='La operación contiene parámetros no permitidos.')
@@ -65,6 +68,24 @@ async def solicitudes_bulk_action(request: Request, action: str):
         if action == 'compartir':
             items = await run_in_threadpool(lambda: bulk.selection(actor, token, bulk.parse_ids(form.get('selected_ids')), refresh=False))   # solo enlaces
             return render(request, 'share', items=items)
+        if action in ('actualizacion', 'actualizacion-confirmar'):
+            from webapp.services import solicitudes_update_requests as update_requests
+            ids = bulk.parse_ids(form.get('selected_ids'))
+            context = 'edit' if form.get('context') == 'edit' else 'landing'
+            if action == 'actualizacion':
+                result = await run_in_threadpool(update_requests.plan, user, token, ids)
+                return render(request, 'update', update=result, selected_ids=str(form.get('selected_ids', '')), context=context)
+            origin = request.headers.get('origin') or f"{request.url.scheme}://{request.url.netloc}"   # ya validado por same_origin_guard
+            result = await run_in_threadpool(lambda: update_requests.execute(user, token, ids, origin=origin))
+            # Sin diálogo de resultados (se cerró al confirmar): el MISMO aviso superior de procesamiento se transforma en el resultado EFECTIVO
+            # (`dw-busy-result`), igual para ambos puntos de acceso; la superficie que se refresca la decide el contexto (edición: historial).
+            response = HTMLResponse('')
+            response.headers['HX-Trigger'] = json.dumps({
+                'solicitudes-update-requested': {'context': context, 'ids': [item['id'] for item in result['eligible']]},
+                'dw-busy-result': update_requests.outcome(result),
+                # La campana del Hub relee la bandeja (mecanismo transversal, sin sondeo) si se registraron notificaciones.
+                **({'dw-inbox-changed': True} if result.get('notified') else {})}, ensure_ascii=True)
+            return response
         if action == 'consolidar':
             items, comparisons, candidates = await run_in_threadpool(bulk.consolidation, actor, token, bulk.parse_ids(form.get('selected_ids')))
             return render(request, 'consolidate', items=items, comparisons=comparisons, candidates=candidates)

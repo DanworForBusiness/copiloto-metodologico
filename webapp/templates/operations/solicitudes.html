@@ -61,7 +61,7 @@
   </aside>
   {% endif %}
 </div>
-{% if not item_id and not is_new %}
+{% if not is_new %}{#- Diálogo de lote: landing (selección múltiple) y edición («Otras acciones → Solicitar actualización», MISMO diálogo). -#}
 <dialog class="dw-confirm busqueda-dialog busqueda-contact-dialog hc-share-dialog" id="solicitudes-bulk-dialog" aria-labelledby="solicitudes-bulk-title"><div id="solicitudes-bulk-content"></div></dialog>
 <script src="{{ url_for('static', path='table_selection.js') }}?v={{ static_version }}" defer></script>
 <script src="{{ url_for('static', path='solicitudes_selection.js') }}?v={{ static_version }}" defer></script>

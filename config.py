@@ -201,6 +201,10 @@ PERSIST_READ_ONLY = SPACES_CONFIGURED and PERSISTENCE_MODE == "read-only"       
 # CLIENT_ID, CLIENT_SECRET (el Secret VALUE, no el Secret ID) y SENDER; si falta alguna, no se envía y se registra un error de configuración (sin valores).
 # El remitente y los destinatarios vienen SOLO de acá (nunca del frontend, de ALLOWED_USERS, APP_OWNER ni de los usuarios conectados).
 NOTIFICATIONS_ENABLED       = _env("NOTIFICATIONS_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
+# Operaciones → Solicitudes · «Solicitar actualización» (Etapa A). Apagada por defecto hasta completar la Etapa B (acceso contextual standalone del
+# colaborador): sin ella, correo y notificación podrían llevar a una pantalla que el colaborador no puede abrir. Apagada, la acción no se ofrece
+# (landing y «Otras acciones») y sus endpoints responden 404; no altera la elegibilidad ni ninguna otra capacidad.
+SOLICITUDES_UPDATE_REQUESTS_ENABLED = _env("SOLICITUDES_UPDATE_REQUESTS_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
 NOTIFICATIONS_TENANT_ID     = os.getenv("NOTIFICATIONS_TENANT_ID", "").strip()
 NOTIFICATIONS_CLIENT_ID     = os.getenv("NOTIFICATIONS_CLIENT_ID", "").strip()
 NOTIFICATIONS_CLIENT_SECRET = os.getenv("NOTIFICATIONS_CLIENT_SECRET", "").strip()

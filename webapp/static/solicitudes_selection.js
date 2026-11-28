@@ -54,8 +54,14 @@
     body.appendChild(title); content.replaceChildren(body);
     if (!dialog.open) dialog.showModal();
   });
+  // «Solicitar actualización»: al CONFIRMAR se cierra el diálogo (y su backdrop) de inmediato; el progreso y el resultado los informa el aviso
+  // superior transversal (`data-dw-busy` → `dw-busy-result`). La página de origen queda visible y la selección se conserva.
+  document.addEventListener('htmx:confirm', event => {
+    if (event.detail?.elt?.matches?.('[data-sol-update-form]')) document.getElementById('solicitudes-bulk-dialog')?.close?.();
+  });
   function requestError(event) {
     if (event.detail?.target?.id !== 'solicitudes-bulk-content') return;
+    if (event.detail?.elt?.matches?.('[data-sol-update-form]')) return;     // su error lo informa el aviso superior (diálogo ya cerrado)
     const content = document.getElementById('solicitudes-bulk-content');
     const text = document.createElement('p');
     const form = event.detail?.elt?.closest('form');

@@ -565,7 +565,9 @@ def _history_response(request, item_id, graph_token):
     from webapp.services import solicitudes_reclassification as reclassification
     provenance_rows = reclassification.history_rows(item_id)
     replaced = {r["id"] for r in provenance_rows}                              # «Reclasificación» reemplaza a la «Apertura» del creador técnico
-    rows = journal.merge_rows([r for r in rows if r.get("id") not in replaced], funnel.history_rows(item_id) + provenance_rows)
+    from webapp.services import solicitudes_update_requests as update_requests
+    rows = journal.merge_rows([r for r in rows if r.get("id") not in replaced],
+                              funnel.history_rows(item_id) + provenance_rows + update_requests.history_rows(item_id))
     return templates.TemplateResponse(request=request, name="partials/solicitudes_history.html", context={
         'item_id': item_id, 'history_rows': rows, 'history_loaded': True, 'history_coverage': coverage,
         'history_failure': {"kind": failure[0], "retryable": failure[1], "message": failure[2]} if failure else None,
