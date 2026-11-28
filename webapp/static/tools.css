@@ -719,6 +719,15 @@ button.catalog-back { border: 0; background: transparent; cursor: pointer; font-
   width: min(650px, calc(100vw - 32px));
 }
 /* (Su tipografía compacta va DESPUÉS del bloque `.callout--feedback`, abajo: misma especificidad, debe ganar por orden como antes en human_capital.css.) */
+/* Estado de PROCESAMIENTO del toast (`--busy`, app.js `dwNotifyBusy`): sin ícono informativo; el spinner estándar en gold, animado, es el único
+   indicador y queda alineado al texto. Dimensiones, colores y comportamiento del aviso, intactos. */
+.dw-feedback-toast--busy .section-analysis-loading { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 0; }
+.dw-feedback-toast.dw-feedback-toast--busy .callout.hc-notice--dismissible { padding-left: 48px; }   /* simétrico al espacio del ×: centrado óptico */
+/* Superficie OCUPADA durante un procesamiento declarado (`data-dw-busy-surface`, app.js): el MISMO tratamiento de superficie deshabilitada
+   del Hub (`.wizard.is-loading`, `.is-disabled`: opacidad .45 + sin puntero, inmediato); `inert` bloquea también teclado y foco. Solo opacidad: sin saltos. */
+.dw-busy-surface { opacity: .45; pointer-events: none; }
+.dw-feedback-toast--busy .section-analysis-spinner { flex: none; width: 12px; height: 12px; margin: 0;
+  border-color: rgba(var(--dw-notice-rgb, 231,176,8), .28); border-top-color: var(--gold); }
 /* ═══ Selección múltiple TRANSVERSAL (casilla + barra contextual) ═══
    Componente compartido por CCHH → Candidatos, Operaciones → Solicitudes, Gestión Comercial → Presentaciones, Operaciones → Carga de Horas y la
    Bandeja de CVs: macro `partials/table_selection_bar.html` + primitivas `table_selection.js`. Movido TAL CUAL desde human_capital.css (antes solo

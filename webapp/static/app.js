@@ -1616,7 +1616,8 @@ document.body.addEventListener("htmx:load", () => initAutoDismissFeedback(docume
           notice.classList.add('callout', 'callout--feedback', 'callout--punch');
           notice.setAttribute('role', 'status');
         }
-        if (!notice.querySelector('.callout__icon, [data-dw-feedback-icon]')) {
+        // Estado de PROCESAMIENTO del toast (`.dw-feedback-toast--busy`, `dwNotifyBusy`): el spinner es el único indicador, sin ícono informativo.
+        if (!notice.closest('.dw-feedback-toast--busy') && !notice.querySelector('.callout__icon, [data-dw-feedback-icon]')) {
           const icon = document.createElement('span');
           icon.className = 'callout__icon';
           icon.setAttribute('data-dw-feedback-icon', '');
@@ -1926,6 +1927,53 @@ document.body.addEventListener("click", function (ev) {
     const n = Math.max(0, (parseInt(c.textContent, 10) || 0) + delta);
     c.textContent = n + " " + (n === 1 ? (c.dataset.dwCountOne || "") : (c.dataset.dwCountMany || "")).trim();
   }
+  window.dwNotifyError = function (text) { notify(text); };            // aviso transversal mínimo (`.dw-feedback-toast`) para otros flujos
+  // Aviso «en curso» del MISMO toast superior (`.dw-feedback-toast` + `.callout--info.callout--feedback` + preloader estándar
+  // `.section-analysis-loading`, igual que el envío de Cartelera): sin auto-cierre; `dwNotifyBusy()` sin texto lo retira.
+  window.dwNotifyBusy = function (text) {
+    let host = document.querySelector(".dw-feedback-toast[data-dw-busy-toast]");
+    if (!text) { if (host) { host.replaceChildren(); host.removeAttribute("aria-busy"); } return; }
+    if (!host) {
+      host = document.createElement("div"); host.className = "dw-feedback-toast dw-feedback-toast--busy";
+      host.setAttribute("data-dw-busy-toast", ""); host.setAttribute("aria-live", "polite"); document.body.appendChild(host);
+    }
+    const box = document.createElement("div"); box.className = "callout callout--info callout--feedback"; box.setAttribute("role", "status");
+    const body = document.createElement("div"); body.className = "callout__body field-hint";
+    const p = document.createElement("p"); p.className = "section-analysis-loading";
+    const spin = document.createElement("span"); spin.className = "section-analysis-spinner"; spin.setAttribute("aria-hidden", "true");
+    const copy = document.createElement("span"); copy.className = "section-analysis-loading-copy"; copy.textContent = text;
+    p.append(spin, copy); body.appendChild(p); box.appendChild(body); host.setAttribute("aria-busy", "true"); host.replaceChildren(box);
+  };
+  // Ciclo de vida DECLARATIVO del aviso de procesamiento (opt-in, transversal): `data-dw-busy="<texto>"` en el elemento htmx lo muestra al
+  // confirmarse el request y lo retira con el evento EFECTIVO de fin, sin timeouts: contenido renderizado (`htmx:afterSwap`, que htmx dispara
+  // sobre el DESTINO aunque el disparador haya sido reemplazado), fin sin swap o falla (`htmx:afterRequest`), aborto/timeout/error de swap, o
+  // navegación (`pagehide`, historial). Falla HTTP/conexión → `data-dw-busy-error` por el aviso de error existente. Sin aviso de éxito.
+  // `data-dw-busy-surface="<selector>"` (opcional): durante el procesamiento esa superficie queda ATENUADA e INERTE (mismo tratamiento de
+  // superficie deshabilitada del Hub, `.dw-busy-surface`; `inert` bloquea puntero, teclado y foco) y se restaura con el MISMO fin; el aviso
+  // superior vive fuera de ella (body) y conserva opacidad y spinner. Cabecera y navegación no se tocan.
+  let busyOwner = null, busySurface = null;
+  function busyEnd(elt, failed) {
+    if (!busyOwner || (elt && elt !== busyOwner)) return;               // solo el request que lo abrió lo cierra
+    const message = failed ? busyOwner.getAttribute("data-dw-busy-error") : "";
+    if (busySurface) { busySurface.classList.remove("dw-busy-surface"); busySurface.removeAttribute("inert"); busySurface.removeAttribute("aria-busy"); }
+    busyOwner = null; busySurface = null; window.dwNotifyBusy();
+    if (message) notify(message);
+  }
+  document.addEventListener("htmx:confirm", function (ev) {
+    const elt = ev.detail && ev.detail.elt;
+    if (!(elt && elt.hasAttribute && elt.hasAttribute("data-dw-busy"))) return;
+    busyOwner = elt; window.dwNotifyBusy(elt.getAttribute("data-dw-busy"));
+    const selector = elt.getAttribute("data-dw-busy-surface");
+    busySurface = selector ? document.querySelector(selector) : null;
+    if (busySurface) { busySurface.classList.add("dw-busy-surface"); busySurface.setAttribute("inert", ""); busySurface.setAttribute("aria-busy", "true"); }
+  });
+  document.addEventListener("htmx:afterSwap", function (ev) { busyEnd(ev.detail && ev.detail.requestConfig && ev.detail.requestConfig.elt, false); });
+  document.addEventListener("htmx:afterRequest", function (ev) { busyEnd(ev.detail && ev.detail.elt, !(ev.detail && ev.detail.successful)); });
+  ["htmx:sendAbort", "htmx:timeout", "htmx:swapError"].forEach(function (name) {
+    document.addEventListener(name, function (ev) { busyEnd(ev.detail && (ev.detail.elt || (ev.detail.requestConfig || {}).elt), true); });
+  });
+  window.addEventListener("pagehide", function () { busyEnd(null, false); });
+  document.addEventListener("htmx:beforeHistorySave", function () { busyEnd(null, false); });
   function notify(text) {
     let host = document.querySelector(".dw-feedback-toast[data-dw-optimistic-toast]");
     if (!host) {
