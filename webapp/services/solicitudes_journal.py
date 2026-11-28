@@ -43,6 +43,37 @@ def _decode(token, kind, item_id):
         raise ValueError("La observación requiere una nueva versión del formulario. Conservá tu borrador y releé la solicitud.") from exc
 
 
+ORIGIN_MOVEMENT = "Reclasificación"
+
+
+def _decode_origin(token):
+    try:
+        data = jwt.decode(token, auth_service.SESSION_SECRET, algorithms=["HS256"], issuer=ISSUER)
+    except (JWTError, ValueError, TypeError):
+        return None
+    keys = ("op", "scope", "base", "at", "actor", "text", "header")
+    if data.get("kind") != "origin" or not all(isinstance(data.get(k), str) for k in keys) or len(data["op"]) != 32:
+        return None
+    return data
+
+
+def origin_marker(*, op_id, scope, attempt, base_id, actor, now=None):
+    """Marca de ORIGEN firmada para el PRIMER contenido de Comentarios de una solicitud creada por Reclasificar: viaja en el MISMO POST que la
+    crea e identifica inequívocamente operación + contenedor + intento (sin columnas nuevas). Visible en SharePoint como una línea legible;
+    el Hub la excluye del historial (el primer movimiento lo da la procedencia)."""
+    at = now or datetime.now(timezone.utc)
+    text = f"Reclasificación de la solicitud base #{base_id}"
+    header = at.astimezone(ZONE).isoformat(timespec="seconds") + " — " + actor
+    token = _encode({"kind": "origin", "op": str(op_id), "scope": str(scope), "attempt": int(attempt), "base": str(base_id),
+                     "at": at.astimezone(timezone.utc).isoformat(), "actor": actor, "text": text, "header": header})
+    return '<div data-dw-origin="' + escape(token, quote=True) + '"><p>' + escape(header) + '</p><p>' + escape(text) + '</p></div>'
+
+
+def origins(html):
+    """Marcas de origen VERIFICADAS presentes en un HTML de Comentarios."""
+    return entries(html or "", "").origins
+
+
 def issue(item_id, actor):
     if not actor:
         return ""
@@ -73,6 +104,9 @@ class _Entries(HTMLParser):
         # Toda marca gobernada (`data-dw-observation`) en orden de documento: verificada o NO verificable (firma inválida, de otra
         # columna/ítem o texto alterado fuera del Hub). Las no verificables se conservan y se exponen aparte, nunca como texto libre.
         self.markers = []
+        # Marcas de ORIGEN (`data-dw-origin`, Reclasificar): identificador técnico firmado de la operación que creó el ítem. Se verifican y se
+        # EXCLUYEN del historial y del contenido heredado (no son movimientos visibles); una marca alterada queda como contenido heredado.
+        self.origins = []
 
     def _position(self):
         line, col = self.getpos()
@@ -85,6 +119,9 @@ class _Entries(HTMLParser):
         if self.active:
             return
         attributes = dict(attrs)
+        if "data-dw-origin" in attributes:
+            self.active = (self.depth, self._position(), _decode_origin(attributes["data-dw-origin"] or ""), "origin")
+            return
         if "data-dw-observation" not in attributes:
             return
         data = None
@@ -96,15 +133,22 @@ class _Entries(HTMLParser):
                 data = None
         except (ValueError, KeyError, TypeError):
             data = None
-        self.active = (self.depth, self._position(), data)
+        self.active = (self.depth, self._position(), data, "entry")
 
     def handle_endtag(self, tag):
         if tag != "div":
             return
         if self.active and self.depth == self.active[0]:
-            _, start, data = self.active
+            _, start, data, kind = self.active
             end = self._position() + len("</div>")
             actual = service.narrative_text(self.html[start:end])
+            if kind == "origin":
+                if data is not None and actual.split() == (data["header"] + chr(10) + data["text"]).split():
+                    self.origins.append(data)
+                    self.ranges.append((start, end))
+                self.active = None
+                self.depth = max(0, self.depth - 1)
+                return
             if data is not None and actual.split() == (data["header"] + "\n" + data["text"]).split():
                 self.entries.append(data)
                 self.ranges.append((start, end))
@@ -159,7 +203,7 @@ def description_mode(fields, item_id):
     · `closed` (rechazada o cerrada: solo lectura, misma clasificación que el listado). Las aclaraciones firmadas nunca se reescriben."""
     from webapp.services import solicitudes_admission as admission
     fields = fields or {}
-    if fields.get(service.FUNNEL) == admission.REJECTED or fields.get(service.STATUS) in ("Finalizado", "Suspendido"):
+    if fields.get(service.FUNNEL) in admission.CLOSED_FUNNEL or fields.get(service.STATUS) in ("Finalizado", "Suspendido"):
         return "closed"
     if admission.description_correction_open(fields) and not entries(fields.get(service.DESCRIPTION), item_id, service.DESCRIPTION).markers:
         return "direct"

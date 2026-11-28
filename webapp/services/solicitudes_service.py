@@ -307,7 +307,7 @@ def classify_rows(rows):
     for row in rows:
         fields = row.get('fields', {})
         status = fields.get(STATUS)
-        rejected = fields.get(FUNNEL) == 'Rechazado, Aplica Operaciones'
+        rejected = fields.get(FUNNEL) in ('Rechazado, Aplica Operaciones', 'Rechazado')   # derivada o rechazada: ambas cierran
         closed = rejected or status in ('Finalizado', 'Suspendido')
         groups['cerradas' if closed else 'vigentes'].append(row)
         if not rejected and status not in ('Pendiente', 'Planificado', 'En curso', 'Finalizado', 'Suspendido'):

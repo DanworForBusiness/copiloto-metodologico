@@ -1,7 +1,7 @@
 {% macro request_badge(kind, value) -%}
   {%- set tones = {
     'priority': {'Alta':'red', 'Media':'amber', 'Baja':'grey'},
-    'funnel': {'Solicitado':'amber', 'Aprobado para Arquitectura':'green', 'Rechazado, Aplica Operaciones':'red'},
+    'funnel': {'Solicitado':'amber', 'Aprobado para Arquitectura':'green', 'Rechazado, Aplica Operaciones':'red', 'Rechazado':'red'},
     'architecture': {'Pendiente':'grey', 'Planificado':'violet', 'En curso':'blue', 'Finalizado':'green', 'Suspendido':'amber'}
   } -%}
   {%- set tone = tones.get(kind, {}).get(value, 'grey') -%}

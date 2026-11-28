@@ -31,7 +31,7 @@ def test_confirmed_rejection_reports_transport_without_rolling_back(setup, graph
     assert response.status_code == 200
     assert 'data-solicitudes-saved' in response.text
     assert f'data-solicitudes-notification="{state}"' in response.text
-    assert "Rechazo confirmado en SharePoint" in response.text and phrase in response.text
+    assert "Derivación a Operaciones confirmada en SharePoint" in response.text and phrase in response.text
     assert setup[1]["fields"][service.FUNNEL] == admission.REJECTED
     assert len(setup[2]) == 1 and len(graph.calls) == 1
     assert "outcome=confirmed" in caplog.text and f"notification={state}" in caplog.text
@@ -68,7 +68,7 @@ def test_omitted_pending_or_unreadable_delivery_keeps_confirmed_rejection(setup,
     else:
         monkeypatch.setattr(notifications, "delivery_status", lambda *a: (_ for _ in ()).throw(OSError("Fixture")))
     response = send(setup, path="rechazar", reason="Motivo", confirm_rejection="yes")
-    assert "Rechazo confirmado en SharePoint" in response.text
+    assert "Derivación a Operaciones confirmada en SharePoint" in response.text
     assert f'data-solicitudes-notification="{state}"' in response.text and phrase in response.text
     assert setup[1]["fields"][service.FUNNEL] == admission.REJECTED and len(setup[2]) == 1
     assert len(graph.calls) == (1 if mode == "registry_error" else 0)

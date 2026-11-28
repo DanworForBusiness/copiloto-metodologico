@@ -363,6 +363,8 @@
   "POST /operaciones/solicitudes/{item_id}/guardar",
   "POST /operaciones/solicitudes/{item_id}/historial",
   "POST /operaciones/solicitudes/{item_id}/rechazar",
+  "POST /operaciones/solicitudes/{item_id}/reclasificar",
+  "POST /operaciones/solicitudes/{item_id}/reclasificar/confirmar",
   "POST /operaciones/staffing/asignaciones/ausencias",
   "POST /operaciones/staffing/asignaciones/data",
   "POST /operaciones/staffing/asignaciones/historial",

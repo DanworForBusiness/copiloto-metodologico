@@ -186,7 +186,7 @@ def test_rejection_appends_reason_and_changes_only_two_fields(setup):
     assert len(setup[2]) == 1 and set(setup[2][0][0]) == {service.FUNNEL, service.COMMENTS}
     assert setup[1]['fields'][service.STATUS] == 'Pendiente'
     rows = journal.history(setup[1]['fields'][service.COMMENTS], '1')
-    assert rows[0]['movement'] == 'Rechazo / Derivación a Operaciones'
+    assert rows[0]['movement'] == 'Derivación a Operaciones'          # «Otras acciones»: derivar (comportamiento de siempre)
     assert len(rows) == 2
 
 

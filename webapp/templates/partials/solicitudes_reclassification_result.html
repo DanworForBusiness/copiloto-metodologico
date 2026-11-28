@@ -1,0 +1,32 @@
+{#- Resultado de la confirmación GLOBAL de Reclasificar (`POST /reclasificar/confirmar`). Mismos avisos del Hub (`.callout--feedback`).
+    · invalid: nada nuevo se escribió; los errores van a cada contenedor (evento `solicitudes-reclass-state`, solicitudes_write.js).
+    · partial: ya hubo escrituras; qué se creó y qué falta, y la acción para completar (misma «Reclasificar», idempotente).
+    · completed: el cliente vuelve al landing (evento `solicitudes-reclass-done`); sin aviso de éxito adicional. -#}
+{% if reclass_token %}<input type="hidden" id="solicitudes-reclass-token" name="reclass_token" value="{{ reclass_token }}" hx-swap-oob="true">{% endif %}
+{% if status == 'invalid' %}
+<div class="callout callout--feedback callout--warn" role="alert" data-reclass-invalid><div class="callout__body"><p>{{ message or 'Revisá los contenedores marcados. No se escribió nada en SharePoint.' }}</p></div></div>
+{% elif status == 'partial' %}
+<div class="callout callout--feedback callout--punch" role="alert" data-reclass-partial>
+  <div class="callout__body">
+    <p><strong>La reclasificación quedó incompleta.</strong> {{ message }}</p>
+    <ul>
+      {%- for scope, step in steps.items() %}
+      <li>{% if scope == 'orig' %}Solicitud original #{{ item_id }}: {{ 'actualizada' if step.state == 'updated' else 'pendiente de actualizar' }}
+          {%- else %}Reclasificación #{{ scope[1:] }}: {% if step.state == 'created' %}creada como <a href="/operaciones/solicitudes/{{ step.id }}/editar">#{{ step.id }}</a>{% elif step.state in ('uncertain', 'posting', 'posted') %}en verificación{% elif step.state == 'review' %}requiere revisión manual{% elif step.state == 'reconcile' %}pendiente de reconciliación{% else %}pendiente{% endif %}{% endif %}
+          {%- if step.state == 'reconcile' %}
+          {#- Reconciliación EXPLÍCITA: el alta incierta no tiene marca en SharePoint; solo quien opera autoriza volver a crearla. -#}
+          <button type="button" class="btn-secondary" hx-post="/operaciones/solicitudes/{{ item_id }}/reclasificar/confirmar"
+                  hx-target="#solicitudes-reclass-result" hx-swap="innerHTML" hx-vals="js:{...window.dwReclassValues(), reconcile: '{{ scope }}'}"
+                  hx-sync="this:drop" hx-disabled-elt="this" data-dw-graph-token data-dw-busy="Reclasificando solicitudes…"
+                  data-dw-busy-surface="[data-solicitudes-reclassification]"
+                  data-dw-busy-error="No se pudo completar la reclasificación. Lo confirmado se conserva.">Verifiqué que no existe: volver a crear Reclasificación #{{ scope[1:] }}</button>
+          {%- endif %}</li>
+      {%- endfor %}
+    </ul>
+    <p>Lo confirmado se conserva y no se repite. Volvé a confirmar con «Reclasificar» para completar; también podés retomarla más tarde desde la solicitud original.</p>
+  </div>
+</div>
+{% elif status == 'completed' %}
+<p class="section-analysis-loading" data-reclass-completed><span class="section-analysis-spinner" aria-hidden="true"></span>Volviendo a Solicitudes…</p>
+{% endif %}
+{% if status == 'partial' %}<a class="btn-secondary" id="solicitudes-reclass-cancel-oob" hx-swap-oob="outerHTML:[data-reclass-cancel]" data-reclass-cancel @click="done=true" href="/operaciones/solicitudes/{{ item_id }}/editar">Salir y retomar más tarde</a>{% endif %}

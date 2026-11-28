@@ -8,16 +8,21 @@
     Contrato de datos: el componente NO persiste nada. Cada opción es un `<button type="submit" name=… value=…>` dentro del `<form>` del
     consumidor, así que el feedback metodológico sigue enviando EXACTAMENTE su `rating=up|down` a sus endpoints de siempre.
 
-      reaction_picker(options, label, name, align)   options: [{"value", "label", "icon"}]; align: "end" (default) | "center".
+      reaction_picker(options, label, name, align, icon)   options: [{"value", "label", "icon", "reveal"?, "attrs"?, "disabled"?}];
+                                                     align: "end" (default) | "center"; icon: SVG del botón principal (default «like»).
+        · `attrs` ({atributo: valor}) → la opción es una ACCIÓN del consumidor (type=button con sus atributos; p. ej. abrir un diálogo), no un
+          `submit` de reacción: así «Otras acciones» de Solicitudes reutiliza el MISMO picker. El botón principal nunca refleja la última acción.
       reaction_chosen(option, text)                  estado registrado: el botón principal muestra la reacción elegida (sin selector). -#}
 {%- from "partials/dw_icons.html" import dw_icon -%}
 
-{%- macro reaction_picker(options, label="Feedback", name="rating", align="end") -%}
+{%- macro reaction_picker(options, label="Feedback", name="rating", align="end", icon="like") -%}
 <div class="dw-rxp dw-rxp--{{ align }}" data-dw-rxp>
-  <button type="button" class="dw-rxp-main" aria-haspopup="menu" aria-expanded="false">{{ dw_icon('like') }}<span>{{ label }}</span></button>
+  <button type="button" class="dw-rxp-main" aria-haspopup="menu" aria-expanded="false">{{ dw_icon(icon) }}<span>{{ label }}</span></button>
   <div class="dw-rxp-picker" role="menu" aria-label="Elegí una opción">
     {%- for o in options %}
-    {%- if o.reveal %}
+    {%- if o.attrs %}
+    <button type="button" class="dw-rx-opt" data-rx="{{ o.value }}" role="menuitem" aria-label="{{ o.label }}"{% if o.disabled %} disabled aria-disabled="true"{% endif %}{% for k, v in o.attrs.items() %} {{ k }}="{{ v }}"{% endfor %}>{{ dw_icon(o.icon) }}<span class="dw-rx-tip" aria-hidden="true">{{ o.label }}</span></button>
+    {%- elif o.reveal %}
     <button type="button" class="dw-rx-opt" data-rx="{{ o.value }}" data-dw-idea-open role="menuitem" aria-label="{{ o.label }}">{{ dw_icon(o.icon) }}<span class="dw-rx-tip" aria-hidden="true">{{ o.label }}</span></button>
     {%- else %}
     <button type="submit" name="{{ name }}" value="{{ o.value }}" class="dw-rx-opt" data-rx="{{ o.value }}" role="menuitem" aria-label="{{ o.label }}">{{ dw_icon(o.icon) }}<span class="dw-rx-tip" aria-hidden="true">{{ o.label }}</span></button>

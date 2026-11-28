@@ -224,6 +224,14 @@
 .content-theme-dark [data-rx="up"] { --rx-c: #7AA5F0; }
 .content-theme-dark [data-rx="down"] { --rx-c: #E8876F; }
 .content-theme-dark [data-rx="idea"] { --rx-c: #E3B83A; }
+/* Acciones de decisión (Solicitudes → «Otras acciones»): misma paleta semántica del picker. */
+[data-rx="reject"] { --rx-c: #C2553D; }
+[data-rx="derive"] { --rx-c: #2F6FD6; }
+[data-rx="reclassify"] { --rx-c: #7A55C9; }
+.content-theme-dark [data-rx="reject"] { --rx-c: #E8876F; }
+.content-theme-dark [data-rx="derive"] { --rx-c: #7AA5F0; }
+.content-theme-dark [data-rx="reclassify"] { --rx-c: #B39AF0; }
+.dw-rx-opt:disabled, .dw-rx-opt:disabled:hover, .dw-rx-opt:disabled:focus-visible { opacity: .45; cursor: not-allowed; transform: none; box-shadow: none; }
 /* Tokens de las ACCIONES COMPACTAS del Hub (píldora del selector de reacciones y `.dw-action`, tools.css): ÚNICA fuente por tema de página,
    para que la píldora se lea igual en cualquier superficie (formularios, paneles, iframes) y no dependa de los tokens locales de un contenedor. */
 :root { --dw-action-line: #cfd6df; --dw-action-ink: #202124; --dw-action-soft: #4b5059; }

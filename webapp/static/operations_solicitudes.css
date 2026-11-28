@@ -121,6 +121,13 @@ table.solicitudes-history-table td:last-child { white-space: normal; overflow-wr
    en tools.css). Acá solo el panel oculto por defecto (la grilla `no-copilot` tiene 3 columnas). */
 .app-shell [data-funnel-panel][hidden] { display: none; }
 .solicitudes-funnel__note { margin-top: 12px; }
+/* Reclasificar (operación coordinada): contenedores con sus campos (sin botoneras), estado por contenedor y UNA barra global al pie. */
+.solicitudes-reclass-fields { margin: 0; padding: 0; border: 0; min-width: 0; }
+.solicitudes-reclass-state { margin-left: auto; color: var(--soft); font-size: .72rem; font-weight: 600; }
+.is-reclass-done .solicitudes-reclass-state { color: #16784a; }
+.content-theme-dark .is-reclass-done .solicitudes-reclass-state { color: #70d394; }
+.solicitudes-reclass-actions { justify-content: flex-end; margin-top: 18px; }
+[data-reclass-error] { margin-top: 0; }
 /* Con el panel abierto, «Pasar por el Funnel» ya no aplica: su tooltip no se muestra (ni por hover ni por el foco que queda en el botón tras
    el click; al abrirse el panel el botón se desplaza y el `pointerout` rehabilitaba el tooltip del primitivo). */
 .app-shell:not(.no-copilot) .solicitudes-funnel-btn .chart-tooltip { opacity: 0; visibility: hidden; }
