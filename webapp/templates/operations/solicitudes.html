@@ -5,8 +5,10 @@
 {% block head_styles %}<link rel="stylesheet" href="{{ url_for('static', path='human_capital.css') }}?v={{ static_version }}"><link rel="stylesheet" href="{{ url_for('static', path='operations_busquedas.css') }}?v={{ static_version }}"><link rel="stylesheet" href="{{ url_for('static', path='operations_solicitudes.css') }}?v={{ static_version }}">{% endblock %}
 {% block body %}
 <div x-data="copilotLayout('solicitudes')" x-init="init()" class="app-shell no-copilot"
-     @dw-funnel-open.window="$el.classList.remove('no-copilot'); $el.querySelectorAll('[data-funnel-panel]').forEach(n => n.hidden = false)"
-     @dw-funnel-close.window="$el.classList.add('no-copilot'); $el.querySelectorAll('[data-funnel-panel]').forEach(n => n.hidden = true); document.getElementById('solicitudes-funnel').innerHTML = ''">
+     @dw-funnel-open.window="$el.classList.remove('no-copilot'); $el.querySelectorAll('[data-funnel-panel]').forEach(n => n.hidden = false); document.getElementById('solicitudes-funnel').innerHTML = ''"
+     @dw-funnel-close.window="$el.classList.add('no-copilot'); $el.querySelectorAll('[data-funnel-panel]').forEach(n => n.hidden = true); document.getElementById('solicitudes-funnel').innerHTML = ''; const b = document.querySelector('.solicitudes-funnel-btn'); if (b && window.htmx) htmx.trigger(b, 'htmx:abort')"
+     @htmx:response-error.window="if ($event.detail.elt?.classList?.contains('solicitudes-funnel-btn')) window.dwNotifyError?.('No se pudo cargar el Funnel. Reintentá desde «Funnel».')"
+     @htmx:send-error.window="if ($event.detail.elt?.classList?.contains('solicitudes-funnel-btn')) window.dwNotifyError?.('No se pudo conectar para cargar el Funnel. Reintentá desde «Funnel».')">
   {% set identity %}<iframe src="/brand/dancing/{{ pack }}?title={{ config.OPERATIONS_APP_TITLE | urlencode }}&subtitle={{ config.OPERATIONS_APP_SUBTITLE | urlencode }}" title="Danwor" tabindex="-1" aria-hidden="true"></iframe>{% endset %}
   {% call platform_topbar(current_workspace, available_workspaces, current_workspace.home_url, identity, "Menú") %}{% endcall %}
   {% include "partials/operations_nav.html" %}
@@ -53,6 +55,8 @@
   {#- Panel derecho del layout compartido (`copilot-panel` del Copiloto): oculto por defecto; lo abre «Funnel». -#}
   <div class="resize-handle resize-right" data-resize="right" title="Arrastrar para redimensionar" aria-hidden="true" data-funnel-panel hidden></div>
   <aside class="copilot-panel solicitudes-funnel-panel" aria-label="Funnel de Arquitectura e Innovación" data-funnel-panel hidden>
+    {#- Preloader ESTÁNDAR del Hub (`.htmx-indicator` + `section-analysis-loading`): visible solo mientras se carga el árbol. #}
+    <p id="solicitudes-funnel-loading" class="htmx-indicator section-analysis-loading" role="status"><span class="section-analysis-spinner" aria-hidden="true"></span>Cargando el Funnel…</p>
     <section class="tool-tab-panel" id="solicitudes-funnel" aria-live="polite"></section>
   </aside>
   {% endif %}

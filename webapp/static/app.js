@@ -2020,6 +2020,20 @@ document.body.addEventListener("click", function (ev) {
     restore(el);
   });
 })();
+// Tooltip compartido (`.chart-tooltip-anchor`): al accionar el ancla (click o Enter/Espacio, que también emiten click) el tooltip se oculta
+// y no reaparece mientras el puntero siga encima; vuelve a su comportamiento al salir el puntero o perder el foco (teclado intacto).
+(function () {
+  document.addEventListener("click", function (ev) {
+    const a = ev.target.closest && ev.target.closest(".chart-tooltip-anchor");
+    if (a) a.classList.add("is-tooltip-dismissed");
+  }, true);
+  function restore(ev) {
+    const a = ev.target.closest && ev.target.closest(".chart-tooltip-anchor");
+    if (a && !(ev.relatedTarget && a.contains(ev.relatedTarget))) a.classList.remove("is-tooltip-dismissed");
+  }
+  document.addEventListener("pointerout", restore);
+  document.addEventListener("focusout", restore);
+})();
 // (b) Forms NO-htmx con [data-dw-confirm-form]: se intercepta el submit, se
 // confirma y recién ahí se re-envía. Cubre el borrado full-page desde Editar.
 function initConfirmForms(scope) {

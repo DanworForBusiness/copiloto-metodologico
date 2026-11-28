@@ -121,6 +121,14 @@ table.solicitudes-history-table td:last-child { white-space: normal; overflow-wr
    en tools.css). Acá solo el panel oculto por defecto (la grilla `no-copilot` tiene 3 columnas). */
 .app-shell [data-funnel-panel][hidden] { display: none; }
 .solicitudes-funnel__note { margin-top: 12px; }
+/* Con el panel abierto, «Pasar por el Funnel» ya no aplica: su tooltip no se muestra (ni por hover ni por el foco que queda en el botón tras
+   el click; al abrirse el panel el botón se desplaza y el `pointerout` rehabilitaba el tooltip del primitivo). */
+.app-shell:not(.no-copilot) .solicitudes-funnel-btn .chart-tooltip { opacity: 0; visibility: hidden; }
+/* Preloader ESTÁNDAR del panel (`.section-analysis-loading` como `.htmx-indicator`): solo composición — mientras carga ocupa el panel
+   (sticky = bloque contenedor) y queda centrado en ambos ejes. Sin pointer-events: no bloquea nada (el panel está vacío al cargar). */
+.solicitudes-funnel-panel .section-analysis-loading.htmx-request {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 160px; margin: 0; pointer-events: none; }
 
 /* Evaluación del Funnel en el historial: el recorrido (timeline compartido `tree_run_timeline`) se despliega DEBAJO del resultado, ocupando el
    ancho del detalle: la fila crece en alto (mismo «+ ver más»), sin diálogo ni scroll horizontal. */

@@ -3114,6 +3114,8 @@ button.dashboard-table-toggle:focus-visible { outline: 2px solid var(--gold); ou
    (acciones sobre el margen derecho: no desborda ni genera scroll). */
 /* Wizard de árboles: cabecera con herramientas (progreso + cierre) cuando el consumidor pide `close_event` (ver wizard.html). */
 .wizard-heading__tools { display: flex; align-items: flex-start; gap: 6px; flex: none; }
+/* El × cierra el PANEL: va a su esquina superior derecha (el `.copilot-panel` sticky/relative es el bloque contenedor); el contador queda alineado al título. */
+.copilot-panel .wizard-heading__tools .panel-close { position: absolute; top: 8px; right: 8px; }
 .chart-tooltip--label { min-width: 0; width: max-content; max-width: 240px; }
 .chart-tooltip-anchor.is-tooltip-below .chart-tooltip { bottom: auto; top: calc(100% + 7px); }
 .chart-tooltip-anchor.is-tooltip-end .chart-tooltip { left: auto; right: 0; transform: none; }
@@ -3123,6 +3125,8 @@ button.dashboard-table-toggle:focus-visible { outline: 2px solid var(--gold); ou
 .chart-tooltip-anchor:hover .chart-tooltip,
 .chart-tooltip-anchor:focus .chart-tooltip,
 .chart-tooltip-anchor:focus-within .chart-tooltip { opacity: 1; visibility: visible; }
+/* Al ACCIONAR el ancla el tooltip se descarta (ya cumplió su función) hasta que el puntero salga o el foco se vaya (app.js). */
+.chart-tooltip-anchor.is-tooltip-dismissed .chart-tooltip { opacity: 0; visibility: hidden; }
 
 /* TABLE ACTION BUTTON — primitivo compartido, opt-in (owner "Iconographic
    Table Actions", ver HANDOFF): ícono compacto en vez de texto para una
