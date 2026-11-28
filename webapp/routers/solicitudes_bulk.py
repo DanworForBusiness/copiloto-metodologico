@@ -63,7 +63,7 @@ async def solicitudes_bulk_action(request: Request, action: str):
         return render(request, 'error', authorize=action == 'ejecutar', message='No se obtuvo la autorización de Microsoft. Tu revisión se conserva; autorizá y prepará nuevamente el envío.')
     try:
         if action == 'compartir':
-            items = await run_in_threadpool(bulk.selection, actor, token, bulk.parse_ids(form.get('selected_ids')))
+            items = await run_in_threadpool(lambda: bulk.selection(actor, token, bulk.parse_ids(form.get('selected_ids')), refresh=False))   # solo enlaces
             return render(request, 'share', items=items)
         if action == 'consolidar':
             items, comparisons, candidates = await run_in_threadpool(bulk.consolidation, actor, token, bulk.parse_ids(form.get('selected_ids')))

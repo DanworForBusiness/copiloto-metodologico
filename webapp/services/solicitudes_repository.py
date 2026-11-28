@@ -106,7 +106,7 @@ def creator_email(token: str, item: dict) -> str:
     return creator
 
 
-def edit_permissions(token: str, item: dict, user: dict) -> tuple[bool, bool]:
+def edit_permissions(token: str, item: dict, user: dict, *, people: dict | None = None) -> tuple[bool, bool]:
     """Request/Architecture rights from persisted identities, never display names."""
     from webapp import access
     from webapp.services.reporting_repository import ReportingRepository, ReportingConfigurationError, user_info_identity
@@ -122,10 +122,11 @@ def edit_permissions(token: str, item: dict, user: dict) -> tuple[bool, bool]:
     assigned = False
     ids = service.lookup_ids(fields, service.ASSIGNEES)
     if ids:
-        try:
-            _, people = ReportingRepository().get_colaboradores_padron(token)
-        except ReportingConfigurationError as exc:
-            raise ValueError("No se pudo resolver la identidad del colaborador asignado.") from exc
+        if people is None:                                              # padrón ya leído por quien evalúa varias solicitudes: una sola lectura
+            try:
+                _, people = ReportingRepository().get_colaboradores_padron(token)
+            except ReportingConfigurationError as exc:
+                raise ValueError("No se pudo resolver la identidad del colaborador asignado.") from exc
         assigned = str(people.get(actor) or "") in ids
     return actor == creator or assigned, assigned
 

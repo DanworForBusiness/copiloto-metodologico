@@ -62,7 +62,13 @@
     const planId = form?.querySelector('[name=plan_id]')?.value;
     text.className = 'callout callout--feedback callout--' + (planId ? 'punch' : 'warn');
     text.setAttribute('role', 'alert');
-    text.textContent = planId ? 'No se pudo confirmar la respuesta. No reenvíes el lote; consultá sus resultados.' : 'No se pudo completar la consulta. Conservamos la selección; verificá tu sesión y reintentá.';
+    // El mensaje distingue la causa real: sesión/autorización (401/403), error del servidor (5xx, con su código) o conexión.
+    const status = event.detail?.xhr?.status || 0;
+    text.textContent = planId ? 'No se pudo confirmar la respuesta. No reenvíes el lote; consultá sus resultados.'
+      : status === 401 || status === 403 ? 'La sesión o la autorización no permitieron completar la consulta. Conservamos la selección; verificá tu sesión y reintentá.'
+      : status >= 500 ? 'Ocurrió un error inesperado al preparar la acción (HTTP ' + status + '). Conservamos la selección; reintentá y, si persiste, avisá a soporte.'
+      : status ? 'No se pudo completar la consulta (HTTP ' + status + '). Conservamos la selección; reintentá.'
+      : 'Se interrumpió la conexión. Conservamos la selección; reintentá.';
     const button = document.createElement('button'); button.type = 'button'; button.className = 'btn-secondary';
     button.dataset.solDialogClose = ''; button.textContent = 'Cerrar';
     const body = document.createElement('div'); body.className = 'dw-confirm__body'; body.appendChild(text);
