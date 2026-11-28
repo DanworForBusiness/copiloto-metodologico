@@ -630,3 +630,20 @@ def _authorized_workflow_actor(monkeypatch):
     # Real creator/assignee/owner policy is covered in test_solicitudes_permissions.py.
     from webapp.services import solicitudes_repository
     monkeypatch.setattr(solicitudes_repository, "edit_permissions", lambda *args: (True, True))
+
+
+def test_creation_date_has_a_single_native_source_for_landing_sort_and_opening():
+    """«Creada» del landing y su orden: la columna «Fecha de creación» cuando tiene valor (demandas migradas); si no, la metadata nativa
+    (`createdDateTime`, día de negocio), la misma que acredita la «Apertura» del historial; nunca la fecha planificada."""
+    from webapp.services import solicitudes_journal as journal
+    native = {"id": "12", "createdDateTime": "2026-11-27T20:47:00Z", "createdBy": {"user": {"displayName": "PM"}},
+              "fields": {service.CREATION_DATE: None, service.PLANNED: "2026-11-27T00:00:00Z"}}
+    late = {"id": "13", "createdDateTime": "2026-11-28T02:30:00Z", "fields": {}}            # 23:30 del 27/11 en Buenos Aires
+    legacy = {"id": "1", "createdDateTime": "2026-11-03T15:00:00Z",                          # migrada: la columna conserva la fecha real
+              "fields": {service.CREATION_DATE: "2026-10-01T00:00:00Z"}}
+    assert service.created_date(native) == "2026-11-27" and service.display_date(service.created_date(native)) == "27/11/2026"
+    assert service.created_date(late) == "2026-11-27" and service.created_date(legacy) == "2026-10-01"
+    assert service.created_date({"fields": {service.PLANNED: "2026-12-01T00:00:00Z"}}) == ""   # la planificada nunca sustituye
+    assert [r["id"] for r in service.select_rows([legacy, native, late], "", {})] == ["13", "12", "1"]
+    assert [r["id"] for r in service.sort_rows([native, legacy], "created", "asc")] == ["1", "12"]
+    assert journal.opening_row(native, "12")["date"] == "27/11/2026 17:47"

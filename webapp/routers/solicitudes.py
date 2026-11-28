@@ -107,7 +107,7 @@ async def solicitudes_data(request: Request, graph_token: str = Form("")):
         "universe_ids": [str(row['id']) for row in rows],
         "selected": selected, "filters": FILTERS, "options": options,
         "columns": service.SORT_COLUMNS, "sort": sort, "direction": direction,
-        "display_date": service.display_date, "created": service.CREATION_DATE, "planned": service.PLANNED,
+        "display_date": service.display_date, "created_date": service.created_date, "planned": service.PLANNED,
         "status": service.STATUS, "funnel": service.FUNNEL,
         "assignees": service.ASSIGNEES, "values": service.values, "project_label": service.row_project_label,
     })

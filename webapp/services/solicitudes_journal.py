@@ -288,9 +288,8 @@ def opening_row(item, item_id, versions=None):
     (another instant, another author or an unverifiable version time) never hides the opening — the row states the exact difference and
     carries the `opening_mismatch` coverage code so its cause can be identified. One row per item (`creation:<id>`)."""
     item = item if isinstance(item, dict) else {}
-    try:
-        stamp = _stamp(item['createdDateTime'])
-    except (KeyError, ValueError, TypeError):
+    stamp = service.created_moment(item)                                   # MISMA fuente que la fecha «Creada» del landing
+    if stamp is None:
         return None
     actor = _actor(item.get('createdBy'))
     local = lambda moment: moment.astimezone(ZONE).strftime('%d/%m/%Y %H:%M')
