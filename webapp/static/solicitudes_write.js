@@ -22,16 +22,34 @@
     }
     target.replaceChildren(block);
   }
+  // Error HTTP o de conexión de una escritura de Solicitudes (formulario o botón `data-solicitudes-write-token`, sin swap): mismo aviso en
+  // su zona de estado (`hx-target`); el borrador y el listado quedan intactos. Se invoca desde los MISMOS listeners de error (uno por evento).
+  function writeFailure(event) {
+    const source = event.detail?.elt?.closest?.('[data-solicitudes-write-token]');
+    if (!source || (source.getAttribute('hx-post') || '').endsWith('/rechazar')) return;   // Rechazar/Derivar ya tienen su aviso en el diálogo
+    const target = typeof document.querySelector === 'function' && document.querySelector(source.getAttribute('hx-target') || '');
+    if (!target) return;
+    const deleting = (source.getAttribute('hx-post') || '').endsWith('/eliminar');
+    const box = document.createElement('div'); box.className = 'callout callout--feedback callout--warn'; box.setAttribute('role', 'alert');
+    const body = document.createElement('div'); body.className = 'callout__body'; const p = document.createElement('p');
+    p.textContent = deleting ? 'No se pudo eliminar la solicitud. El listado conserva sus datos: revisá la solicitud antes de volver a intentar.'
+      : 'No se pudo completar el guardado. Tu texto se conserva: revisá la solicitud antes de volver a intentar.';
+    body.appendChild(p); box.appendChild(body); target.replaceChildren(box);
+  }
   document.addEventListener('htmx:responseError', event => {
     const code = event.detail?.xhr?.status;
     const message = code === 401 ? 'La sesión o autorización venció. Conservá la justificación y recuperá el acceso antes de volver a intentar.'
       : code === 403 ? 'No tenés permiso para rechazar esta solicitud. La justificación se conserva.'
       : 'No pudimos confirmar el resultado del rechazo (HTTP ' + code + '). La justificación se conserva. Consultá el estado vigente antes de volver a intentar.';
     rejectionFailure(event.detail?.elt, message, code === 401 || code === 403 ? 'warn' : 'punch');
+    writeFailure(event);
   });
   for (const name of ['htmx:sendError', 'htmx:timeout', 'htmx:sendAbort']) {
-    document.addEventListener(name, event => rejectionFailure(event.detail?.elt,
-      'La comunicación se interrumpió y no pudimos confirmar el resultado del rechazo. La justificación se conserva. Consultá el estado vigente antes de volver a intentar; no se reenvió automáticamente.'));
+    document.addEventListener(name, event => {
+      rejectionFailure(event.detail?.elt,
+        'La comunicación se interrumpió y no pudimos confirmar el resultado del rechazo. La justificación se conserva. Consultá el estado vigente antes de volver a intentar; no se reenvió automáticamente.');
+      if (name === 'htmx:sendError') writeFailure(event);
+    });
   }
   document.addEventListener('solicitudes-deleted', event => {
     if (document.getElementById('solicitudes-list-result') && event.detail?.url === '/operaciones/solicitudes') {
@@ -53,19 +71,6 @@
     for (const [field, previous] of lockedDrafts.get(elt) || []) field.readOnly = previous;
     if (elt) lockedDrafts.delete(elt);
   });
-  // Error HTTP o de conexión de una escritura de Solicitudes (formulario o botón `data-solicitudes-write-token`, sin swap): mismo aviso en
-  // su zona de estado (`hx-target`); el borrador y el listado quedan intactos.
-  ['htmx:responseError', 'htmx:sendError'].forEach(name => document.addEventListener(name, event => {
-    const source = event.detail?.elt?.closest?.('[data-solicitudes-write-token]');
-    const target = source && document.querySelector(source.getAttribute('hx-target') || '');
-    if (!target) return;
-    const deleting = (source.getAttribute('hx-post') || '').endsWith('/eliminar');
-    const box = document.createElement('div'); box.className = 'callout callout--feedback callout--warn'; box.setAttribute('role', 'alert');
-    const body = document.createElement('div'); body.className = 'callout__body'; const p = document.createElement('p');
-    p.textContent = deleting ? 'No se pudo eliminar la solicitud. El listado conserva sus datos: revisá la solicitud antes de volver a intentar.'
-      : 'No se pudo completar el guardado. Tu texto se conserva: revisá la solicitud antes de volver a intentar.';
-    body.appendChild(p); box.appendChild(body); target.replaceChildren(box);
-  }));
   document.addEventListener('htmx:afterSwap', event => {
     const target = event.detail?.target;
     if (!target?.id?.startsWith('solicitudes-save-result')) return;          // también los formularios de Reclasificar (`form_scope`)
@@ -202,7 +207,7 @@
     });
     return out;
   };
-  document.body.addEventListener('solicitudes-reclass-state', event => {
+  document.addEventListener('solicitudes-reclass-state', event => {
     const {errors = {}, steps = {}} = event.detail || {};
     const done = (key, step) => step && (step.state === 'created' || (key === 'orig' && step.state === 'updated'));
     document.querySelectorAll('[data-reclass-container]').forEach(container => {
@@ -221,7 +226,7 @@
   });
   // Antes del swap se vacía el panel: la «Solicitud Original» trae los MISMOS ids que el formulario saliente (`sol-project`, `sol-person`…)
   // y el settle de htmx emparejaría ambos y restauraría su `style`, borrando el `display:none` de `x-show` (desplegables abiertos sin uso).
-  document.body.addEventListener('htmx:beforeSwap', event => {
+  document.addEventListener('htmx:beforeSwap', event => {
     if (event.detail.shouldSwap && event.detail.requestConfig?.elt?.matches?.('[data-solicitudes-reclassify-form]')) event.detail.target.replaceChildren();
   });
 })();

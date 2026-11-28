@@ -1617,7 +1617,7 @@ document.body.addEventListener("htmx:load", () => initAutoDismissFeedback(docume
           notice.setAttribute('role', 'status');
         }
         // Estado de PROCESAMIENTO del toast (`.dw-feedback-toast--busy`, `dwNotifyBusy`): el spinner es el único indicador, sin ícono informativo.
-        if (!notice.closest('.dw-feedback-toast--busy') && !notice.querySelector('.callout__icon, [data-dw-feedback-icon]')) {
+        if (!(notice.closest && notice.closest('.dw-feedback-toast--busy')) && !notice.querySelector('.callout__icon, [data-dw-feedback-icon]')) {
           const icon = document.createElement('span');
           icon.className = 'callout__icon';
           icon.setAttribute('data-dw-feedback-icon', '');
@@ -1972,7 +1972,7 @@ document.body.addEventListener("click", function (ev) {
   ["htmx:sendAbort", "htmx:timeout", "htmx:swapError"].forEach(function (name) {
     document.addEventListener(name, function (ev) { busyEnd(ev.detail && (ev.detail.elt || (ev.detail.requestConfig || {}).elt), true); });
   });
-  window.addEventListener("pagehide", function () { busyEnd(null, false); });
+  if (typeof window.addEventListener === "function") window.addEventListener("pagehide", function () { busyEnd(null, false); });
   document.addEventListener("htmx:beforeHistorySave", function () { busyEnd(null, false); });
   function notify(text) {
     let host = document.querySelector(".dw-feedback-toast[data-dw-optimistic-toast]");
