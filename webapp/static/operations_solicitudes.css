@@ -202,3 +202,12 @@ table.solicitudes-history-table td:last-child { white-space: normal; overflow-wr
 .solicitudes-assignments__sort-hint { margin: 0 0 8px; font-size: .7rem; }
 .solicitudes-assignments__list > li[hidden] { display: none; }
 .solicitudes-assignments__empty { margin: 4px 0 8px; }
+
+/* Warning «Posible redundancia con un servicio activo» (edición): `.callout--punch` del Hub, compacto y de ancho completo (mismo criterio
+   que la advertencia de candidato duplicado de CCHH). */
+.solicitudes-overlap-slot { grid-column: 1 / -1; }   /* el formulario es una grilla: el warning ocupa el ancho completo */
+.solicitudes-overlap { margin: 0 0 14px; padding: 12px 16px; }
+.solicitudes-overlap .callout__head { gap: 8px; margin-bottom: 4px; }
+.solicitudes-overlap .callout__icon { font-size: 1rem; }
+.solicitudes-overlap .callout__title { font-size: .86rem; }
+.solicitudes-overlap .callout__body p { margin: 0; }

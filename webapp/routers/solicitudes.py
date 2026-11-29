@@ -546,7 +546,7 @@ def solicitudes_assignments(request: Request, item_id: str, graph_token: str = F
                 raise HTTPException(403)
             today = datetime.now(BUSINESS_TZ).date()
             with ThreadPoolExecutor(max_workers=3) as pool:                  # lecturas independientes en paralelo
-                sources = pool.submit(_roster_sources, graph_token, _roster_cache_scope(request), today)
+                sources = pool.submit(_roster_sources, graph_token, _roster_cache_scope(request), today, user.get("sub"))
                 roster_f = pool.submit(repository.lookup_options, graph_token, (service.ASSIGNEES,))
                 rows = solicitudes_snapshot.read(user.get("sub"), graph_token)
                 roster = roster_f.result().get(service.ASSIGNEES, {})
@@ -573,7 +573,22 @@ def _roster_cache_scope(request: Request):
     return str(user.get("username") or user.get("email") or user.get("sub") or "") or None
 
 
-def _roster_sources(token, cache_scope, today):
+def _staffing_bundle(actor, token, cache_scope):
+    """(filas operativas de Staffing, proyecto → (cliente id, cliente)) con la MISMA lectura que Operaciones → Asignaciones / Carga de Horas
+    (`StaffingService.get_overview`, sin Inactivo), en la instantánea corta de la edición (`solicitudes_snapshot.cached`): el warning de
+    superposición y el panel Asignaciones comparten una sola lectura. None = Staffing no disponible (nunca se concluye nada)."""
+    def load():
+        try:
+            from webapp.services.staffing_service import StaffingService
+            staffing = StaffingService()
+            rows = list(staffing.get_overview(token, cache_scope=cache_scope))
+            return rows, dict(getattr(staffing, "last_project_clients", {}) or {})
+        except Exception:                                                  # noqa: BLE001 — fuente no disponible: se informa como None
+            return None
+    return solicitudes_snapshot.cached(actor, token, "staffing", load)
+
+
+def _roster_sources(token, cache_scope, today, actor=None):
     """(email→id de Colaboradores, id→disponibilidad, id→estados de asignación de la semana en curso, id→filas de Staffing), con las MISMAS
     lecturas de Carga de Horas. Las filas de Staffing son las MISMAS ya leídas para los estados (sin consulta ni caché adicional) y alimentan
     la ocupación de referencia. Cada fuente no disponible vuelve None (no excluye por esa regla). Solo lectura."""
@@ -582,7 +597,8 @@ def _roster_sources(token, cache_scope, today):
     padron, padron_ids = tn._resolve_padron(token, None)
     availability = tn._load_availability(token, cache_scope=cache_scope)
     monday = today - timedelta(days=today.weekday())
-    rows = tn._load_assignments(token, include_inactive=False, cache_scope=cache_scope)
+    bundle = _staffing_bundle(actor, token, cache_scope)                 # misma lectura que `_load_assignments` (operational)
+    rows = bundle[0] if bundle is not None else None
     estados = tn.estados_por_consultor(rows, monday, monday + timedelta(days=4)) if rows is not None else None
     staffing = None
     if rows is not None:
@@ -591,6 +607,33 @@ def _roster_sources(token, cache_scope, today):
             if getattr(r, "consultant_id", None):
                 staffing.setdefault(str(r.consultant_id), []).append(r)
     return (padron_ids if padron else None), availability, estados, staffing
+
+
+@router.post(PATH + "/{item_id}/superposicion", include_in_schema=False)
+def solicitudes_staffing_overlap(request: Request, item_id: str, graph_token: str = Form("")):
+    """Datos del warning «Posible redundancia con un servicio activo», pedidos por la edición DESPUÉS de renderizarse (mismo patrón diferido
+    que las ausencias de Operaciones → Asignaciones): nunca está en el camino crítico de la edición. Misma autorización que el Funnel y el
+    panel Asignaciones. Solo lectura; cualquier falla responde `state != ok` y la edición sigue igual (sin warning ni conclusiones)."""
+    from datetime import datetime
+    from fastapi.responses import JSONResponse
+    from webapp.services.busqueda_repository import BUSINESS_TZ
+
+    user = _user(request)
+    if not user:
+        raise HTTPException(401)
+    if not item_id.isascii() or not item_id.isdecimal() or not graph_token:
+        return JSONResponse({"state": "unavailable"})
+    try:
+        item = repository.read_item(graph_token, item_id)
+        if not repository.edit_permissions(graph_token, item, user)[1]:
+            return JSONResponse({"state": "forbidden"}, status_code=403)
+    except (HTTPError, URLError, TimeoutError, ValueError, KeyError):
+        return JSONResponse({"state": "unavailable"})
+    bundle = _staffing_bundle(user.get("sub"), graph_token, _roster_cache_scope(request))
+    if bundle is None:
+        return JSONResponse({"state": "unavailable"})
+    rows, project_clients = bundle
+    return JSONResponse({"state": "ok", **service.staffing_overlap_index(rows, project_clients, datetime.now(BUSINESS_TZ).date().isoformat())})
 
 
 @router.post(PATH + "/{item_id}/historial", response_class=HTMLResponse, include_in_schema=False)

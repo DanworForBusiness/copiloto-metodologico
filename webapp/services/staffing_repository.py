@@ -1324,6 +1324,9 @@ class StaffingRepository:
                 )
             )
         self.last_diagnostics["total_elapsed_ms"] = round((time.monotonic() - total_started) * 1000, 1)
+        # Proyecto → (cliente id, cliente) de TODOS los proyectos ya resueltos arriba (misma lectura; ningún fetch adicional): permite
+        # identificar la cuenta de un proyecto aunque no tenga asignaciones (Solicitudes → warning de superposición).
+        self.last_project_clients = project_client_by_id
         return records
 
     def get_absences(self, access_token: str, *, cache_scope: str | None = None) -> list[AbsencePeriod]:

@@ -576,3 +576,23 @@ def depurate_roster(roster, *, padron_ids=None, availability=None, estados=None,
         else:
             kept[pid] = name
     return kept, excluded
+
+
+def staffing_overlap_index(rows, project_clients, today):
+    """Índice compacto para el warning «Posible redundancia con un servicio activo» (edición de Solicitudes). Solo asignaciones ACTIVAS
+    vigentes hoy (mismo criterio de vigencia que «Asignación hoy»), por id de colaborador y cliente — identidades gobernadas, nunca nombres.
+    `clients`: proyecto → cliente de TODOS los proyectos de Staffing, para resolver la cuenta del proyecto elegido en el formulario. El
+    cruce con la selección vigente lo hace el navegador (sin nuevas consultas al cambiar proyecto o colaborador)."""
+    day = date.fromisoformat(str(today)[:10])
+    active = {}
+    for r in rows or ():
+        if (getattr(r, "status", "") or "").strip() != "Activo" or not r.consultant_id or not r.client_id:
+            continue
+        if (r.start_date and r.start_date > day) or (r.end_date and r.end_date < day):
+            continue
+        per_client = active.setdefault(str(r.consultant_id), {"name": r.consultant_name, "clients": {}})["clients"]
+        entry = per_client.setdefault(str(r.client_id), {"client": r.client_name or "", "hours": 0.0, "count": 0})
+        entry["hours"] = round(entry["hours"] + hours_if_effective(r, day), 2)
+        entry["count"] += 1
+    clients = {str(pid): str(cid) for pid, (cid, _name) in (project_clients or {}).items() if cid}
+    return {"active": active, "clients": clients}
