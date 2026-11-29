@@ -428,6 +428,7 @@ class StaffingService:
         # ese atributo (varios existen en tests/webapp/test_staffing_routes.py)
         # no debe romper get_overview.
         self.last_diagnostics = getattr(self._repository, "last_diagnostics", {})
+        self.last_project_clients = getattr(self._repository, "last_project_clients", {})   # passthrough, mismo criterio que diagnostics
         rows = [self._to_row(record) for record in records]
         # Orden estable por consultor luego proyecto — determinístico para
         # que el mismo dato fuente siempre rinda el mismo orden en pantalla.

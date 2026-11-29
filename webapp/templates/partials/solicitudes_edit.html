@@ -48,6 +48,55 @@
     <input id="sol-title{{ _sfx }}" type="text" name="Title" value="{{ values.get('Title', '') }}" placeholder="Ej.: Integración SAP Ariba ➜ SAP Datasphere" required{% if title_max_length %} maxlength="{{ title_max_length }}"{% endif %}>
   </div></section>
   {% endif %}
+  {% if not is_new and not reclass_scope and can_edit_architecture %}
+  {#- «Posible redundancia con un servicio activo»: enriquecimiento PROGRESIVO (mismo patrón diferido que las ausencias de Operaciones →
+      Asignaciones): la edición se renderiza y opera como siempre; DESPUÉS se piden, en segundo plano, las asignaciones Activas vigentes hoy
+      (instantánea compartida con el panel Asignaciones) y el cruce colaborador × cliente (ids gobernados) se evalúa en el navegador sobre la
+      selección VIGENTE del formulario, también al cambiar proyecto o colaborador (sin nuevas consultas ni respuestas desactualizadas). Sin
+      coincidencia, sin datos o ante una falla: ningún elemento visible (sin preloader ni espacio reservado). Solo informativo. -#}
+  <div class="solicitudes-overlap-slot"
+       x-data="{lines: [], data: null, initial: {{ (values[fields.ASSIGNEES] or []) | list | tojson | forceescape }},
+                init() {
+                  const form = this.$el.closest('form');
+                  if (form) form.addEventListener('change', () => this.$nextTick(() => this.evaluate()));
+                  this.load();
+                },
+                async load() {
+                  try {
+                    const token = window.dwGraphToken ? await window.dwGraphToken() : '';
+                    if (!token) return;
+                    const response = await fetch('/operaciones/solicitudes/{{ item_id }}/superposicion', {method: 'POST', body: new URLSearchParams({graph_token: token})});
+                    if (!response.ok) return;
+                    const data = await response.json();
+                    if (data.state === 'ok') { this.data = data; this.evaluate(); }
+                  } catch (e) {}
+                },
+                evaluate() {
+                  if (!this.data) return;
+                  const form = this.$el.closest('form');
+                  const project = form?.querySelector('input[name={{ fields.PROJECT }}]')?.value || '';
+                  const picker = form?.querySelector('input[name={{ fields.ASSIGNEES }}]');
+                  const people = picker ? (picker.value ? [picker.value] : []) : this.initial.map(String);
+                  const client = this.data.clients[project];
+                  const hours = h => Number(h).toLocaleString('es-AR', {maximumFractionDigits: 2});
+                  const lines = !client ? [] : people.flatMap(id => {
+                    const person = this.data.active[id], entry = person && person.clients[client];
+                    return entry ? [person.name + ' ya cuenta con ' + (entry.count > 1 ? 'asignaciones vigentes por ' : 'una asignación vigente de ') + hours(entry.hours) + ' h/mes en ' + entry.client + '.'] : [];
+                  });
+                  // Render directo (sin depender de efectos reactivos dentro del formulario): texto vigente o ningún elemento visible.
+                  this.lines = lines;
+                  this.$refs.text.textContent = lines.length ? lines.join(' ') + ' Evaluá si corresponde cerrar esta solicitud por redundancia o si su alcance justifica mantenerla abierta.' : '';
+                  this.$refs.box.style.display = lines.length ? '' : 'none';
+                }}">
+    <div class="callout callout--punch callout--feedback hc-notice--dismissible solicitudes-overlap" role="status" data-advisory-kind="staffing_overlap" data-hc-dismissible x-ref="box" style="display: none">
+      <div class="callout__head"><span class="callout__icon">⚠️</span><span class="callout__title">Posible redundancia con un servicio activo</span></div>
+      <div class="callout__body"><p x-ref="text"></p></div>
+      {#- Cierre: MISMO mecanismo compartido de avisos del Hub (`data-hc-notice-close` / `data-hc-dismissible`, app.js) con el primitivo
+          `.panel-close` en su variante SVG (macro `panel_close`, campana de notificaciones), declarado acá para no recibir el «×» de texto. -#}
+      <button type="button" class="panel-close hc-notice-close" data-hc-notice-close aria-label="Cerrar notificación" title="Cerrar notificación"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg></button>
+    </div>
+  </div>
+  {% endif %}
   <section class="hc-profile-section"><h2>{{ 'Planificación' if is_new else 'Estado y asignación' }}</h2><div class="hc-profile-section__grid hc-profile-section__grid--fluid">
   {% if not is_new %}
   <div class="feedback-field feedback-field--medium solicitudes-field-status">

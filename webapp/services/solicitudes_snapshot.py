@@ -25,10 +25,17 @@ def _expiration(token):
 
 
 def read(actor, token, *, refresh=False):
+    return cached(actor, token, "requests", lambda: repository.read_requests(token), refresh=refresh)
+
+
+def cached(actor, token, kind, loader, *, refresh=False):
+    """MISMA instantánea corta (actor + token, TTL acotado por el vencimiento del token) para otra lectura de la edición: `kind` separa el
+    listado de Solicitudes de las asignaciones de Staffing que comparten el warning de superposición y el panel Asignaciones (una sola
+    lectura entre ambos). Un resultado None (fuente no disponible) nunca se guarda."""
     expiration = _expiration(token)
     if not actor or expiration <= time.time():
-        return repository.read_requests(token)
-    key = actor, hashlib.sha256(token.encode()).digest()
+        return loader()
+    key = actor, hashlib.sha256(token.encode()).digest(), kind
     lock, entries = _BUCKETS[hash(actor) % len(_BUCKETS)]
     with lock:
         now = time.monotonic()
@@ -39,9 +46,9 @@ def read(actor, token, *, refresh=False):
         cached = entries.get(key)
         if cached and expiration > time.time():
             return cached[1]
-        rows = repository.read_requests(token)
+        rows = loader()
         remaining = min(TTL_SECONDS, expiration - time.time())
-        if remaining > 0:
+        if rows is not None and remaining > 0:
             if len(entries) >= _BUCKET_LIMIT:
                 del entries[min(entries, key=lambda key: entries[key][0])]
             entries[key] = (time.monotonic() + remaining, rows)
