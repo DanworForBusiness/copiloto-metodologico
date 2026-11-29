@@ -356,6 +356,7 @@
   "POST /operaciones/solicitudes/data",
   "POST /operaciones/solicitudes/nueva",
   "POST /operaciones/solicitudes/nueva/datos",
+  "POST /operaciones/solicitudes/{item_id}/asignaciones",
   "POST /operaciones/solicitudes/{item_id}/detalle",
   "POST /operaciones/solicitudes/{item_id}/eliminar",
   "POST /operaciones/solicitudes/{item_id}/funnel",

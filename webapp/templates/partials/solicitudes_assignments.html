@@ -1,0 +1,184 @@
+{#- «Asignaciones» (panel derecho compartido con el Funnel): asiste la decisión humana con DOS dimensiones independientes por colaborador:
+    ocupación de Staffing (Activas vigentes hoy sobre la referencia común de 160 h/mes; barra segmentada compartida `.bar-track--segmented`)
+    y compromisos de Arquitectura (badges de estado de Solicitudes, conteos; nunca horas). Primitivos del Hub: `wizard-heading`, `.panel-close`,
+    `.bar-row/.bar-value`, `<details>`. Orden y búsqueda locales (Alpine) sin nuevas consultas. -#}
+{%- macro badge(tone, text) -%}<span class="dashboard-status-badge solicitudes-status-badge solicitudes-status-badge--{{ tone }}">{{ text }}</span>{%- endmacro -%}
+<div class="tree-tab-panel">
+<div class="wizard solicitudes-assignments"
+     x-data="{sort: '{{ 'residual' if load and load.staffing_available else 'load' }}', q: '', av: '', matches: 1,
+              hints: {residual: 'Prioriza a quienes tienen mayor margen de horas, considerando sus compromisos y dedicaciones protegidas.',
+                      load: 'Prioriza a quienes tienen menos compromisos de Arquitectura.',
+                      affinity: 'Prioriza a quienes tienen demandas vinculadas al proyecto de esta solicitud.'},
+              fold(s) { return (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim(); },
+              filter() {
+                const terms = this.fold(this.q).split(/\s+/).filter(Boolean);
+                let n = 0;
+                [...this.$refs.list.children].forEach(el => {
+                  const name = this.fold(el.dataset.name);
+                  const hit = terms.every(t => name.includes(t)) && (!this.av || el.dataset.availability === this.av);
+                  el.hidden = !hit; n += hit;
+                });
+                this.matches = n;
+              },
+              apply() {
+                const n = (el, k) => Number(el.dataset[k] || 0);
+                // Tres perspectivas (owner 2026-11-28): Capacidad = Residual, Arquitectura = Carga, Afinidad; mismos desempates de siempre.
+                const by = {
+                  residual: (a, b) => n(b, 'residual') - n(a, 'residual') || n(a, 'effective') - n(b, 'effective'),
+                  load: (a, b) => (n(a, 'effective') > 0) - (n(b, 'effective') > 0) || n(a, 'effective') - n(b, 'effective') || n(a, 'potential') - n(b, 'potential'),
+                  affinity: (a, b) => n(b, 'affinity') - n(a, 'affinity') || n(a, 'effective') - n(b, 'effective'),
+                }[this.sort];
+                [...this.$refs.list.children].sort((a, b) => by(a, b) || a.dataset.name.localeCompare(b.dataset.name, 'es')).forEach(el => this.$refs.list.appendChild(el));
+              }}" x-init="$nextTick(() => $refs.list && apply())">
+  {% if load %}
+  {#- «Filtros»: MISMO colapsable del Hub (`.dashboard-section` + `__head/__caret/__title/__count`) con los controles de filtro compartidos
+      (`.whatsnew-filters` + `.whatsnew-filter` + `.whatsnew-filter__clear`, como en Operaciones → Asignaciones). Filtrado VISUAL y local:
+      se combina con el buscador y el orden; el resumen sigue representando todo el padrón depurado. -#}
+  <details class="dashboard-section solicitudes-assignments__filters">
+    <summary class="dashboard-section__head">
+      <span class="dashboard-section__caret"></span>
+      <span class="dashboard-section__title">Filtros</span>
+      <span class="dashboard-section__count" x-show="av" style="display: none">1 filtro activo</span>
+    </summary>
+    <div class="whatsnew-filters solicitudes-assignments__filters-body">
+      <label class="whatsnew-filter">
+        <span>Disponibilidad de asignación</span>
+        <select x-model="av" @change="filter()">
+          <option value="">Todos</option>
+          {% for opt in load.availability_options %}<option value="{{ opt }}">{{ opt }}</option>{% endfor %}
+        </select>
+      </label>
+      <button type="button" class="whatsnew-filter__clear" x-show="av" style="display: none" @click="av = ''; filter()">✕ Limpiar</button>
+    </div>
+  </details>
+  {% endif %}
+  <div class="wizard-heading"><div><span class="eyebrow">Asignaciones</span><h2>Arquitectura e Innovación</h2></div>
+    <div class="wizard-heading__tools"><button type="button" class="panel-close" aria-label="Cerrar" title="Cerrar" @click="$dispatch('dw-funnel-close')">&times;</button></div></div>
+  {% if error %}
+  <div class="callout callout--warn callout--feedback"><div class="callout__body field-hint"><p>{{ error }}</p></div></div>
+  {% else %}
+  {%- set s = load.summary %}
+  <p class="field-hint">Carga relativa de demandas de Arquitectura, sin contar esta solicitud. No representa disponibilidad ni horas de trabajo.</p>
+  <div class="solicitudes-assignments__summary" role="group" aria-label="Resumen">
+    <div class="solicitudes-assignments__kpi">
+      <span class="solicitudes-assignments__kpi-title">Solicitudes asignadas</span>
+      <strong>{{ s.requests }}</strong>
+      <span class="solicitudes-assignments__kpi-detail">{{ s.en_curso }} en curso · {{ s.planificado }} planificada{{ '' if s.planificado == 1 else 's' }} · {{ s.pendiente }} pendiente{{ '' if s.pendiente == 1 else 's' }}</span>
+    </div>
+    {#- Ayuda contextual como TOOLTIP (MISMO primitivo `(i)` del Hub: `.chart-tooltip-anchor` + `.activity-kpi__info` + `.chart-tooltip`, ver
+        Carga de Horas → Excepciones); el copy va también en `aria-label`. -#}
+    {%- set _people_help_1 = 'Por admitir: ' ~ s.potential ~ ' demanda' ~ ('' if s.potential == 1 else 's') ~ ' en el Funnel'
+        ~ ((' · ' ~ s.outside ~ ' asignada' ~ ('' if s.outside == 1 else 's') ~ ' solo a personas fuera del padrón') if s.outside else '')
+        ~ '. Sin compromisos registrados no implica disponibilidad.' %}
+    {%- set _people_help_2 = ('Staffing: horas Activas vigentes hoy sobre una referencia común de ' ~ load.reference_hours
+        ~ ' h/mes (Full Time y Part Time). El margen es referencial y no garantiza disponibilidad efectiva; las Tentativas se muestran aparte y no lo descuentan.')
+        if load.staffing_available else '' %}
+    <div class="solicitudes-assignments__kpi">
+      <span class="solicitudes-assignments__kpi-title">Colaboradores</span>
+      <span class="chart-tooltip-anchor solicitudes-assignments__kpi-help">
+        <button type="button" class="activity-kpi__info" aria-label="{{ _people_help_1 }} {{ _people_help_2 }}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.8v.2"/></svg>
+        </button>
+        <span class="chart-tooltip"><p>{{ _people_help_1 }}</p>{% if _people_help_2 %}<p>{{ _people_help_2 }}</p>{% endif %}</span>
+      </span>
+      <strong>{{ s.people }}</strong>
+      <span class="solicitudes-assignments__kpi-detail">{{ s.with_effective }} con compromisos · {{ s.without_effective }} sin</span>
+    </div>
+  </div>
+  {% if partial_sources %}
+  <div class="callout callout--warn callout--feedback"><div class="callout__body field-hint"><p>Padrón depurado parcialmente: no se pudo leer {{ partial_sources | join(', ') }}. Esas reglas no se aplicaron.</p></div></div>
+  {% endif %}
+  {% if not load.staffing_available %}
+  <div class="callout callout--warn callout--feedback"><div class="callout__body field-hint"><p>No se pudieron leer las asignaciones de Staffing: se muestran solo los compromisos de Arquitectura.</p></div></div>
+  {% endif %}
+  <div class="solicitudes-assignments__sort" role="group" aria-label="Ordenar por">
+    {% for key, label in ((('residual', 'Capacidad'),) if load.staffing_available else ()) + (('load', 'Arquitectura'), ('affinity', 'Afinidad')) %}
+    <button type="button" class="dw-action dw-action--quiet" :aria-pressed="sort === '{{ key }}'" @click="sort = '{{ key }}'; apply()">{{ label }}</button>
+    {% endfor %}
+  </div>
+  {#- Línea contextual del criterio elegido (local, sin consultas). Primer valor del servidor; Alpine la actualiza al cambiar el criterio. -#}
+  <p class="field-hint solicitudes-assignments__sort-hint" aria-live="polite" x-text="hints[sort]">{{ 'Prioriza a quienes tienen mayor margen de horas, considerando sus compromisos y dedicaciones protegidas.' if load.staffing_available else 'Prioriza a quienes tienen menos compromisos de Arquitectura.' }}</p>
+  {#- Buscador LOCAL (mismo componente que el catálogo: `.whatsnew-filters--inline` + `.whatsnew-filter--fill`): oculta filas por nombre sin
+      mayúsculas ni acentos; no consulta al servidor, no reordena ni recalcula el resumen. -#}
+  <div class="whatsnew-filters whatsnew-filters--inline solicitudes-assignments__search">
+    <div class="whatsnew-filter whatsnew-filter--fill">
+      <input type="search" x-model="q" @input="filter()" @keydown.escape="q = ''; filter()" aria-label="Buscar colaborador" placeholder="Buscar..." autocomplete="off">
+    </div>
+  </div>
+  <p class="field-hint solicitudes-assignments__empty" x-show="(q || av) && !matches" style="display: none">Sin colaboradores para la búsqueda y los filtros aplicados.</p>
+  <ul class="solicitudes-assignments__list" x-ref="list">
+    {% for p in load.people %}{% set st = p.staffing %}
+    <li data-name="{{ p.name }}" data-availability="{{ p.availability }}" data-effective="{{ p.effective }}" data-potential="{{ p.potential }}" data-encurso="{{ p.states.en_curso }}"
+        data-planificado="{{ p.states.planificado }}" data-pendiente="{{ p.states.pendiente }}" data-high="{{ p.high }}" data-affinity="{{ p.affinity }}"
+        {%- if st %} data-active="{{ st.active }}" data-residual="{{ st.residual }}"{% endif %}>
+      <details>
+        <summary class="bar-row">
+          <span class="bar-label">{{ p.name }}{% if p.assigned %} {{ badge('green', 'Asignado') }}{% endif %}</span>
+          {%- if st %}
+          <span class="bar-track bar-track--segmented solicitudes-occupancy{{ ' is-over' if st.excess }}" role="img"
+                aria-label="Staffing: {{ st.active_label }} h Activas de {{ st.reference | int }} h de referencia{% for b in st.protected %}; {{ b.label | lower }} {{ b.hours_label }} h{% endfor %}{% if st.tentative %}; {{ st.tentative_label }} h Tentativas{% endif %}{% if st.excess %}; exceso {{ st.excess_label }} h{% elif not st.protected %}; margen {{ st.residual_label }} h{% endif %}">
+            {%- if st.active_width %}<span class="bar-seg" data-seg="0" style="width: {{ st.active_width }}%" title="Activas vigentes hoy: {{ st.active_label }} h/mes"></span>{% endif -%}
+            {%- for b in st.protected %}{% if b.width %}<span class="bar-seg solicitudes-occupancy__protected" data-seg="{{ 4 + loop.index0 }}" style="width: {{ b.width }}%" title="{{ b.label }}: {{ b.hours_label }} h"></span>{% endif %}{% endfor -%}
+            {%- if st.tentative_width %}<span class="bar-seg solicitudes-occupancy__tentative" data-seg="muted" style="width: {{ st.tentative_width }}%" title="Tentativas vigentes hoy: {{ st.tentative_label }} h/mes (no descuentan el margen)"></span>{% endif -%}
+          </span>
+          <span class="bar-value" title="Activas / referencia">{{ st.active_label }} / {{ st.reference | int }} h</span>
+          {%- endif %}
+          <span class="solicitudes-assignments__signals">
+            {%- if st %}{% if st.excess %}{{ badge('red', 'Exceso ' ~ st.excess_label ~ ' h') }}{% elif not st.protected %}<span class="solicitudes-occupancy__residual">Margen {{ st.residual_label }} h</span>{% endif %}{% for b in st.protected %} {{ badge('violet' if loop.first else 'blue', b.label ~ ' ' ~ b.hours_label ~ ' h') }}{% endfor %}{% if st.tentative %} {{ badge('grey', 'Tentativas ' ~ st.tentative_label ~ ' h') }}{% endif %}{% endif %}
+            <span class="solicitudes-assignments__arch">Arquitectura:
+              {%- for b in p.badges %} {{ badge(b.tone, b.count ~ ' ' ~ b.label) }}{% else %} <span class="solicitudes-occupancy__none">sin demandas</span>{% endfor %}</span>
+            {%- if p.high %}{{ badge('red', 'Alta ' ~ p.high) }}{% endif %}
+            {%- if p.delayed %}{{ badge('amber', 'Inicio demorado ' ~ p.delayed) }}{% endif %}
+            {%- if p.affinity %}{{ badge('violet', 'Mismo proyecto ' ~ p.affinity) }}{% endif -%}
+          </span>
+        </summary>
+        {% if st %}
+        {% if st.protected %}
+        <h4 class="solicitudes-assignments__block">Modelo operativo (Funnel Operativo)</h4>
+        <ul class="solicitudes-assignments__items">
+          {% for b in st.protected %}
+          <li><strong>{{ b.label }} · {{ b.hours_label }} h/mes</strong><span>{{ b.detail }}</span></li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        {#- Con modelo operativo y sin asignaciones de Staffing, el bloque de proyectos se omite (owner 2026-11-28); el resto, sin cambios. -#}
+        {% if st.assignments or not st.protected %}
+        <h4 class="solicitudes-assignments__block">Proyectos (Staffing) · {{ p.availability }}</h4>
+        {% if st.assignments %}
+        <ul class="solicitudes-assignments__items">
+          {% for a in st.assignments %}
+          <li><strong>{{ a.project }}</strong>
+            <span>{{ badge('blue' if a.status == 'Activo' else 'grey', a.status) }} · {{ a.hours }}{% if a.start or a.end %} · {{ a.start or '¿inicio?' }} → {{ a.end or 'en curso' }}{% endif %}{% if a.kind == 'proxima' %} · {{ badge('violet', 'Próxima') }}{% elif a.kind == 'vencida' %} · {{ badge('amber', 'Vencida') }}{% endif %}</span></li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="field-hint">Sin asignaciones Activas ni Tentativas en Staffing.</p>
+        {% endif %}
+        {% endif %}
+        {% endif %}
+        <h4 class="solicitudes-assignments__block">Demandas de Arquitectura</h4>
+        {% if p.requests %}
+        <ul class="solicitudes-assignments__items">
+          {% for it in p.requests %}
+          <li><a href="/operaciones/solicitudes/{{ it.id }}/editar" target="_blank" rel="noopener">#{{ it.id }} {{ it.title }}</a>
+            <span>{{ badge(it.tone, it.label) }}{% if it.priority %} · {{ it.priority }}{% endif %}{% if it.planned %} · Inicio planificado {{ it.planned }}{% endif %}{% if it.delayed %} · {{ badge('amber', 'Inicio demorado') }}{% endif %}{% if it.affinity %} · {{ badge('violet', 'Mismo proyecto') }}{% endif %}</span></li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="field-hint">Sin solicitudes vigentes asignadas.</p>
+        {% endif %}
+      </details>
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="field-hint">Arquitectura se informa en cantidad de solicitudes por estado, nunca en horas. Una asignación compartida cuenta para cada colaborador; en el resumen, cada solicitud se cuenta una vez.</p>
+  {% if excluded %}
+  <details class="solicitudes-assignments__excluded">
+    <summary>Fuera del padrón ({{ excluded | length }})</summary>
+    <p class="field-hint">Mismas reglas que Carga de Horas (Full Time y Part Time). No se modifica el padrón fuente.</p>
+    <ul>{% for name, reason in excluded %}<li>{{ name }} <span>· {{ reason }}</span></li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% endif %}
+</div>
+</div>
