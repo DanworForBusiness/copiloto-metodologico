@@ -217,6 +217,16 @@ NOTIFICATIONS_CARTELERA_RECIPIENTS  = os.getenv("NOTIFICATIONS_CARTELERA_RECIPIE
 # del POST que originó el evento. Recomendada en producción.
 NOTIFICATIONS_HUB_BASE_URL  = os.getenv("NOTIFICATIONS_HUB_BASE_URL", "").strip().rstrip("/")
 
+# ── VanHaus Methodological Engine (Assessment Shadow, API-3.1) ─────────────────────────────────────────────────────────────────────────────────────
+# LOCAL por defecto: el motor institucional es el ÚNICO autoritativo y no se contacta VanHaus. SHADOW exige VANHAUS_ASSESSMENT_MODE=SHADOW y una
+# allowlist NO vacía de clientes (VANHAUS_SHADOW_CLIENTS, separados por coma o punto y coma); solo el camino AD_HOC. Cualquier otro valor ⇒ LOCAL.
+# Credenciales HTTP Basic del consumidor (`danwor-hub`); el destino remoto se valida en webapp/services/vanhaus_client.py (HTTPS, host autorizado).
+VANHAUS_API_BASE_URL     = os.getenv("VANHAUS_API_BASE_URL", "").strip()
+VANHAUS_CLIENT_ID        = os.getenv("VANHAUS_CLIENT_ID", "").strip()
+VANHAUS_CLIENT_SECRET    = os.getenv("VANHAUS_CLIENT_SECRET", "").strip()
+VANHAUS_ASSESSMENT_MODE  = os.getenv("VANHAUS_ASSESSMENT_MODE", "").strip().upper()
+VANHAUS_SHADOW_CLIENTS   = os.getenv("VANHAUS_SHADOW_CLIENTS", "").strip()
+
 # LLM
 MODEL        = _env("OPENAI_MODEL", "gpt-4o-mini")
 DEFAULT_EXECUTION_MODE = _env("DANWOR_EXECUTION_MODE", "API Real")
