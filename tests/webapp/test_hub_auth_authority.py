@@ -308,7 +308,7 @@ def test_the_marker_is_declarative_and_carries_no_credential():
         # global y reconciliación explícita): mismo marcador declarativo; la escritura de SharePoint usa la autoridad delegada habitual.
         "partials/solicitudes_detail_hero.html": 2,   # Funnel + Asignaciones (mismo panel, misma autorización)
         "partials/solicitudes_funnel.html": 1,
-        "partials/solicitudes_edit.html": 4,   # +2: «Solicitar actualización» en «Otras acciones» y el refresco del historial al confirmar
+        "partials/solicitudes_edit.html": 5,   # +2: «Solicitar actualización» en «Otras acciones» y el refresco del historial al confirmar; +1: warning de redundancia (carga diferida)
         "partials/solicitudes_reclassification.html": 1,
         "partials/solicitudes_reclassification_result.html": 1,
         # Shared recovery: «Autorizar con Microsoft» re-issues the same loader with the token the same hook injects after reauthentication.
