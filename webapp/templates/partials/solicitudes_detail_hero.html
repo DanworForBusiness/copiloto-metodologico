@@ -17,6 +17,11 @@
       solicitud). El hero llega sin acciones y la recibe en su refresco OOB desde el detalle; el slot de acciones del hero reserva su espacio. -#}
   {% if item_id and funnel_action is defined and funnel_action %}
   <div class="hc-profiles-hero-actions hc-profiles-hero-actions--top">
+    {#- «Asignaciones»: mismo panel derecho, preloader y autorización que el Funnel; solo lectura (asiste la decisión, nunca asigna). -#}
+    <button type="button" class="btn-secondary chart-tooltip-anchor is-tooltip-below is-tooltip-end solicitudes-assignments-btn" aria-label="Ver la carga de asignaciones"
+            data-dw-graph-token hx-post="/operaciones/solicitudes/{{ item_id }}/asignaciones" hx-target="#solicitudes-funnel" hx-swap="innerHTML"
+            hx-indicator="#solicitudes-assignments-loading" hx-sync="this:replace"
+            @click="$dispatch('dw-funnel-open')">Asignaciones<span class="chart-tooltip chart-tooltip--label" aria-hidden="true"><p>Ver la carga de asignaciones</p></span></button>
     <button type="button" class="btn-primary chart-tooltip-anchor is-tooltip-below is-tooltip-end solicitudes-funnel-btn" aria-label="Pasar por el Funnel"
             data-dw-graph-token hx-post="/operaciones/solicitudes/{{ item_id }}/funnel" hx-target="#solicitudes-funnel" hx-swap="innerHTML"
             hx-indicator="#solicitudes-funnel-loading" hx-sync="this:replace"

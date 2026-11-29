@@ -1,5 +1,6 @@
 """Authenticated Operations requests pages."""
 from urllib.error import HTTPError, URLError
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import logging
 
@@ -518,6 +519,78 @@ def solicitudes_funnel(request: Request, item_id: str, graph_token: str = Form("
                               presentation={"eyebrow": "Funnel Operativo", "title": "Arquitectura e Innovación", "close_event": "dw-funnel-close"})
             context.update(run=run, node=run.node, leaf=run.leaf)
     return templates.TemplateResponse(request=request, name="partials/solicitudes_funnel.html", context=context)
+
+
+@router.post(PATH + "/{item_id}/asignaciones", response_class=HTMLResponse, include_in_schema=False)
+def solicitudes_assignments(request: Request, item_id: str, graph_token: str = Form("")):
+    """«Asignaciones»: carga RELATIVA de demandas de Arquitectura por colaborador, para asistir la decisión de asignación (nunca asigna).
+    Misma autorización que el Funnel (criterio de edición de Arquitectura, del servidor, por ítem). Datos ya existentes: la instantánea del
+    landing (`solicitudes_snapshot`, que relee la lista si no hay caché, expiró o el token está por vencer) y el padrón del selector
+    (`lookup_options` de «Colaborador asignado»). Solo lectura: no persiste nada ni escribe en SharePoint."""
+    from datetime import datetime
+    from webapp.services.busqueda_repository import BUSINESS_TZ
+
+    user = _user(request)
+    if not user:
+        raise HTTPException(401)
+    if not item_id.isascii() or not item_id.isdecimal():
+        raise HTTPException(404)
+    context = {"item_id": item_id, "load": None, "error": ""}
+    if not graph_token:
+        context["error"] = "No pudimos obtener tu token de Microsoft para verificar tu acceso a la solicitud."
+    else:
+        try:
+            item = repository.read_item(graph_token, item_id)
+            _, architecture = repository.edit_permissions(graph_token, item, user)
+            if not architecture:
+                raise HTTPException(403)
+            today = datetime.now(BUSINESS_TZ).date()
+            with ThreadPoolExecutor(max_workers=3) as pool:                  # lecturas independientes en paralelo
+                sources = pool.submit(_roster_sources, graph_token, _roster_cache_scope(request), today)
+                roster_f = pool.submit(repository.lookup_options, graph_token, (service.ASSIGNEES,))
+                rows = solicitudes_snapshot.read(user.get("sub"), graph_token)
+                roster = roster_f.result().get(service.ASSIGNEES, {})
+                padron_ids, availability, estados, staffing = sources.result()
+        except (HTTPError, URLError, TimeoutError, ValueError, KeyError) as exc:
+            context["error"] = _edit_error(exc)
+        else:
+            from webapp.services.timenotes_service import is_non_collaborator
+            kept, excluded = service.depurate_roster(roster, padron_ids=padron_ids, availability=availability, estados=estados,
+                                                     non_collaborator=is_non_collaborator)
+            context["load"] = service.assignment_load(rows, kept, current_id=item_id, current_fields=item.get("fields") or {},
+                                                      today=today.isoformat(), staffing=staffing,
+                                                      availability=availability)
+            context["excluded"] = sorted(((roster.get(pid) or pid, reason) for pid, reason in excluded.items()),
+                                         key=lambda e: (e[1], str(e[0]).casefold()))
+            context["partial_sources"] = [label for label, src in (("Colaboradores", padron_ids), ("Disponibilidad", availability),
+                                                                   ("Asignaciones de Staffing", estados)) if src is None]
+    return templates.TemplateResponse(request=request, name="partials/solicitudes_assignments.html", context=context)
+
+
+def _roster_cache_scope(request: Request):
+    # MISMA identidad estable de sesión que Asignaciones/Carga de Horas usan para su caché de dimensiones (nunca el token).
+    user = auth_service.session_user(request) or {}
+    return str(user.get("username") or user.get("email") or user.get("sub") or "") or None
+
+
+def _roster_sources(token, cache_scope, today):
+    """(email→id de Colaboradores, id→disponibilidad, id→estados de asignación de la semana en curso, id→filas de Staffing), con las MISMAS
+    lecturas de Carga de Horas. Las filas de Staffing son las MISMAS ya leídas para los estados (sin consulta ni caché adicional) y alimentan
+    la ocupación de referencia. Cada fuente no disponible vuelve None (no excluye por esa regla). Solo lectura."""
+    from datetime import timedelta
+    from webapp.services import timenotes_service as tn
+    padron, padron_ids = tn._resolve_padron(token, None)
+    availability = tn._load_availability(token, cache_scope=cache_scope)
+    monday = today - timedelta(days=today.weekday())
+    rows = tn._load_assignments(token, include_inactive=False, cache_scope=cache_scope)
+    estados = tn.estados_por_consultor(rows, monday, monday + timedelta(days=4)) if rows is not None else None
+    staffing = None
+    if rows is not None:
+        staffing = {}
+        for r in rows:
+            if getattr(r, "consultant_id", None):
+                staffing.setdefault(str(r.consultant_id), []).append(r)
+    return (padron_ids if padron else None), availability, estados, staffing
 
 
 @router.post(PATH + "/{item_id}/historial", response_class=HTMLResponse, include_in_schema=False)

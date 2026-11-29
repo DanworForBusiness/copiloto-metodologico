@@ -159,3 +159,46 @@ table.solicitudes-history-table td:last-child { white-space: normal; overflow-wr
 /* Con el panel derecho abierto (Funnel) el contenido se angosta: la tabla del historial usa el ancho disponible (columnas en % y texto que
    ajusta) en vez de su ancho mínimo de lectura, para no generar scroll horizontal. */
 .app-shell:not(.no-copilot) table.solicitudes-history-table { min-width: 0; }
+
+/* «Asignaciones» (panel derecho compartido con el Funnel): ocupación de Staffing con la barra segmentada compartida (`.bar-track--segmented`,
+   tools.css; escala común = 160 h de referencia) y compromisos de Arquitectura como badges de estado de Solicitudes. Solo composición propia. */
+.solicitudes-occupancy { position: relative; }
+.solicitudes-occupancy__tentative { background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.45) 0 3px, transparent 3px 6px); opacity: .75; }
+.solicitudes-occupancy__protected { background-image: repeating-linear-gradient(45deg, rgba(255,255,255,.35) 0 2px, transparent 2px 5px); }
+.solicitudes-assignments__filters { margin: -32px 0 10px; }   /* absorbe el padding superior del `.wizard`: queda justo bajo la cruz */
+.solicitudes-assignments__filters .dashboard-section__head { padding: 9px 12px; font-size: .82rem; }
+.solicitudes-assignments__filters-body { padding: 4px 12px 12px; }
+.solicitudes-occupancy.is-over::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 4px; background: #c0392b; }
+.solicitudes-occupancy__residual, .solicitudes-occupancy__none { font-size: .7rem; color: var(--soft); align-self: center; }
+.solicitudes-assignments__arch { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: .7rem; color: var(--soft); }
+.solicitudes-assignments__block { margin: 4px 0 6px; font-size: .68rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--soft); }
+.solicitudes-assignments__items strong { font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.solicitudes-assignments__summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin: 10px 0 4px; }
+.solicitudes-assignments__kpi { position: relative; display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.solicitudes-assignments__kpi-help { position: absolute; top: 8px; right: 8px; line-height: 0; }
+.solicitudes-assignments__kpi-help > .chart-tooltip { left: auto; right: 0; bottom: auto; top: calc(100% + 6px); transform: none; min-width: 220px; max-width: min(300px, 80vw); }
+.solicitudes-assignments__kpi-help > .chart-tooltip p + p { margin-top: 6px; }
+.solicitudes-assignments__kpi-title { font-size: .66rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--soft); }
+.solicitudes-assignments__kpi strong { font-size: 1.15rem; line-height: 1.2; color: var(--ink); font-variant-numeric: tabular-nums; }
+.solicitudes-assignments__kpi-detail { font-size: .7rem; color: var(--soft); font-variant-numeric: tabular-nums; }
+.solicitudes-assignments__excluded { margin-top: 10px; font-size: .7rem; color: var(--soft); }
+.solicitudes-assignments__excluded summary { cursor: pointer; }
+.solicitudes-assignments__excluded ul { margin: 4px 0 0; padding-left: 16px; display: grid; gap: 2px; }
+.solicitudes-assignments__excluded li { color: var(--ink); }
+.solicitudes-assignments__excluded li span { color: var(--soft); }
+.solicitudes-assignments__sort { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 6px; }
+.solicitudes-assignments__sort .dw-action[aria-pressed="true"] { border-color: color-mix(in srgb, var(--gold) 55%, var(--dw-action-line)); background: color-mix(in srgb, var(--gold) 9%, transparent); }
+.solicitudes-assignments__list { margin: 0; padding: 0; list-style: none; }
+.solicitudes-assignments__list > li { border-bottom: 1px solid var(--line); }
+.solicitudes-assignments__list summary.bar-row { flex-wrap: wrap; gap: 4px 10px; margin: 0; padding: 8px 0; cursor: pointer; list-style: none; }
+.solicitudes-assignments__list summary.bar-row::-webkit-details-marker { display: none; }
+.solicitudes-assignments__list .bar-label { width: 100%; white-space: normal; }
+.solicitudes-assignments__list .bar-value { width: auto; min-width: 40px; }
+.solicitudes-assignments__signals { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; width: 100%; }
+.solicitudes-assignments__items { margin: 0 0 10px; padding: 0 0 0 12px; display: grid; gap: 6px; font-size: .72rem; }
+.solicitudes-assignments__items a { color: var(--ink); overflow-wrap: anywhere; }
+.solicitudes-assignments__items span { display: block; color: var(--soft); }
+.solicitudes-assignments__search { margin: 0 0 8px; }
+.solicitudes-assignments__sort-hint { margin: 0 0 8px; font-size: .7rem; }
+.solicitudes-assignments__list > li[hidden] { display: none; }
+.solicitudes-assignments__empty { margin: 4px 0 8px; }

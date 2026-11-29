@@ -3,6 +3,8 @@ from html import escape
 from html.parser import HTMLParser
 from datetime import date
 
+from webapp.services.staffing_service import REFERENCE_MONTHLY_HOURS, _allocation_label, hours_if_effective
+
 CREATION_DATE = "Fecha_x0020_de_x0020_creaci_x00f"
 DESCRIPTION = "Descripci_x00f3_n_x0020_de_x0020"
 STATUS = "Status_x0020_Arquitectura"
@@ -351,3 +353,226 @@ def classify_rows(rows):
         if not rejected and status not in ('Pendiente', 'Planificado', 'En curso', 'Finalizado', 'Suspendido'):
             unknown_ids.append(str(row['id']))
     return groups, unknown_ids
+
+
+# ── «Asignaciones» (panel de asistencia a la decisión) ──────────────────────────────────────────────────────────────────────────────────
+# Carga RELATIVA de demandas de Arquitectura por colaborador: NO es disponibilidad ni horas (Solicitudes no registra esfuerzo ni dedicación).
+# Sin puntajes ni ponderaciones: cada indicador es un conteo explicable por el detalle de solicitudes del colaborador.
+LOAD_STATES = (
+    # (clave, rótulo, tono del badge de Solicitudes)
+    ("en_curso", "En curso", "blue"),
+    ("planificado", "Planificado", "violet"),
+    ("pendiente", "Pendiente", "grey"),
+    ("por_admitir", "Por admitir", "amber"),
+)
+_EFFECTIVE = {"En curso": "en_curso", "Planificado": "planificado", "Pendiente": "pendiente"}
+
+
+def load_state(row):
+    """Compromiso que representa una solicitud, o None si no suma carga. Vigencia con el MISMO criterio del landing (`classify_rows`):
+    rechazadas, derivadas, finalizadas y suspendidas no cuentan. «Solicitado» (Funnel) = potencial «Por admitir»; el resto según su estado
+    de Arquitectura. Un estado desconocido no se adivina."""
+    groups, _ = classify_rows([row])
+    if not groups["vigentes"]:
+        return None
+    fields = row.get("fields", {})
+    if "Solicitado" in values(fields.get(FUNNEL)):
+        return "por_admitir"
+    status = values(fields.get(STATUS))
+    return _EFFECTIVE.get(status[0]) if status else None
+
+
+LOAD_GROUP_ORDER = ("en_curso", "planificado", "pendiente", "por_admitir")
+
+
+def load_sort_key(person):
+    """Orden por defecto (owner 2026-11-28): primero quien tiene solicitudes En curso, luego Planificadas, Pendientes, solo Por admitir y
+    al final quien no tiene demandas asignadas. Dentro de cada grupo, la cantidad de ese estado de mayor a menor; desempate alfabético."""
+    states = person["states"]
+    group = next((i for i, key in enumerate(LOAD_GROUP_ORDER) if states[key]), len(LOAD_GROUP_ORDER))
+    count = states[LOAD_GROUP_ORDER[group]] if group < len(LOAD_GROUP_ORDER) else 0
+    return (group, -count, person["name"].casefold())
+
+
+def assignment_load(rows, roster, *, current_id, current_fields, today=None, staffing=None, availability=None):
+    """Carga por colaborador del padrón DEPURADO (`roster`: id → nombre), excluyendo la propia solicitud. Una asignación compartida cuenta
+    para cada colaborador. Los asignados fuera del padrón no generan filas ni cuentan en los indicadores: una solicitud cuenta si al menos un
+    asignado está en el padrón, y las asignadas SOLO a personas fuera del padrón se informan aparte (`outside`). Señales (conteos, nunca
+    pesos): prioridad Alta, inicio demorado (fecha planificada vencida sin inicio real, en compromisos aún no iniciados) y afinidad (mismo
+    proyecto que la solicitud actual). `staffing` (id → filas de Staffing ya leídas, o None si no se pudo leer): ocupación de referencia
+    INDEPENDIENTE de los compromisos de Arquitectura (ver `staffing_occupancy`)."""
+    today = today or date.today().isoformat()
+    labels = {key: (label, tone) for key, label, tone in LOAD_STATES}
+    project = project_lookup_id(current_fields)
+    current_assignees = set(lookup_ids(current_fields, ASSIGNEES))
+    people = {str(pid): {"id": str(pid), "name": str(name), "assigned": str(pid) in current_assignees, "requests": [],
+                         "states": {key: 0 for key, _, _ in LOAD_STATES}, "high": 0, "delayed": 0, "affinity": 0}
+              for pid, name in (roster or {}).items()}
+    by_state = {key: set() for key, _, _ in LOAD_STATES}                   # solicitudes ÚNICAS por estado (sobre el padrón depurado)
+    outside = set()
+    for row in rows or ():
+        row_id = str(row.get("id") or "")
+        if not row_id or row_id == str(current_id):
+            continue                                                       # la propia solicitud: se evalúa la carga PREVIA
+        state = load_state(row)
+        if state is None:
+            continue
+        fields = row.get("fields", {})
+        planned = date_key(fields.get(PLANNED))
+        item = {"id": row_id, "title": str(fields.get("Title") or ""), "state": state, "label": labels[state][0], "tone": labels[state][1],
+                "priority": str(fields.get("Prioridad") or ""), "planned": display_date(planned) if planned else "",
+                "high": str(fields.get("Prioridad") or "") == "Alta",
+                "delayed": bool(planned) and planned < today and not date_key(fields.get(ACTUAL)) and state != "en_curso",
+                "affinity": bool(project) and project_lookup_id(fields) == project}
+        assignees = [str(pid) for pid in lookup_ids(fields, ASSIGNEES)]
+        inside = [pid for pid in assignees if pid in people]
+        if assignees and not inside:
+            outside.add(row_id)
+        for pid in inside:
+            person = people[pid]
+            person["requests"].append(item)
+            person["states"][state] += 1
+            person["high"] += item["high"]
+            person["delayed"] += item["delayed"]
+            person["affinity"] += item["affinity"]
+            by_state[state].add(row_id)
+    for person in people.values():
+        person["potential"] = person["states"]["por_admitir"]
+        person["effective"] = sum(person["states"].values()) - person["potential"]
+        person["total"] = person["effective"] + person["potential"]
+        person["requests"].sort(key=lambda it: ([k for k, _, _ in LOAD_STATES].index(it["state"]), it["id"]))
+    staffing_ok = staffing is not None
+    for person in people.values():
+        person["badges"] = [{"key": key, "label": label, "tone": tone, "count": person["states"][key]}
+                            for key, label, tone in LOAD_STATES if person["states"][key]]
+        person["availability"] = (availability or {}).get(person["id"]) or AVAILABILITY_NO_DATA
+        person["staffing"] = (staffing_occupancy((staffing or {}).get(person["id"], ()), today, protected=PROTECTED_DEDICATION.get(person["id"], ()))
+                              if staffing_ok else None)
+    if staffing_ok:                                                        # por defecto: Residual (mayor margen) → menos compromisos efectivos
+        ordered = sorted(people.values(), key=lambda p: (-p["staffing"]["residual"], p["effective"], p["name"].casefold()))
+    else:                                                                  # sin Staffing: orden por estado de Arquitectura
+        ordered = sorted(people.values(), key=load_sort_key)
+    effective = set().union(*(by_state[key] for key in _EFFECTIVE.values()))
+    with_effective = sum(1 for p in ordered if p["effective"])
+    return {"people": ordered, "states": LOAD_STATES, "staffing_available": staffing_ok, "reference_hours": REFERENCE_MONTHLY_HOURS,
+            "availability_options": AVAILABILITY_OPTIONS + (AVAILABILITY_NO_DATA,),
+            "summary": {"requests": len(effective), "en_curso": len(by_state["en_curso"]), "planificado": len(by_state["planificado"]),
+                        "pendiente": len(by_state["pendiente"]), "potential": len(by_state["por_admitir"]), "people": len(ordered),
+                        "with_effective": with_effective, "without_effective": len(ordered) - with_effective,
+                        "outside": len(outside)}}
+
+
+def _hours_label(value):
+    value = round(float(value), 2)
+    return f"{value:g}"
+
+
+def staffing_occupancy(rows, today, *, protected=()):
+    """Ocupación de Staffing de UN colaborador sobre la referencia común (`REFERENCE_MONTHLY_HOURS`). Horas comprometidas = asignaciones
+    ACTIVAS vigentes hoy, con el MISMO criterio que «Asignación hoy» de Operaciones → Asignaciones (`hours_if_effective`). Tentativas
+    vigentes: aparte, sin descontar el margen. Futuras y Activas vencidas solo se listan en el detalle. Nunca se mezcla con Arquitectura."""
+    day = date.fromisoformat(str(today)[:10])
+    ref = float(REFERENCE_MONTHLY_HOURS)
+    active = tentative = 0.0
+    items = []
+    for r in rows or ():
+        status = (getattr(r, "status", "") or "").strip()
+        hours = hours_if_effective(r, day)
+        start, end = r.start_date, r.end_date
+        if status == "Activo":
+            active += hours
+        elif status == "Tentativo":
+            tentative += hours
+        kind = "proxima" if start and start > day else "vencida" if end and end < day else "vigente"
+        items.append({"project": f"{r.client_name} - {r.project_name}" if r.client_name else r.project_name, "status": status or "Sin estado",
+                      "hours": _allocation_label(r), "kind": kind,
+                      "start": start.strftime("%d/%m/%Y") if start else "", "end": end.strftime("%d/%m/%Y") if end else ""})
+    order = {"vigente": 0, "proxima": 1, "vencida": 2}
+    items.sort(key=lambda it: (order[it["kind"]], it["status"] != "Activo", it["project"].casefold()))
+    active, tentative = round(active, 2), round(tentative, 2)
+    # Dedicación protegida (reserva sobre la referencia, ver `PROTECTED_DEDICATION`): descuenta el MARGEN de referencia, nunca se suma a las
+    # horas reales de Staffing (`active` sigue siendo exactamente «Asignación hoy»).
+    blocks, offset = [], min(active, ref)
+    for key, label, detail, fraction in protected or ():
+        hours = round(ref * fraction, 2)
+        width = max(0.0, min(hours, ref - offset)) / ref * 100
+        blocks.append({"key": key, "label": label, "detail": detail, "hours": hours, "hours_label": _hours_label(hours), "width": round(width, 3)})
+        offset = min(ref, offset + hours)
+    protected_hours = round(sum(b["hours"] for b in blocks), 2)
+    residual = round(max(0.0, ref - active - protected_hours), 2)
+    excess = round(max(0.0, active + protected_hours - ref), 2)
+    active_w = min(active, ref) / ref * 100
+    tentative_w = min(tentative, residual) / ref * 100                     # se dibuja dentro del margen, sin descontarlo
+    return {"active": active, "tentative": tentative, "residual": residual, "excess": excess, "reference": ref,
+            "active_label": _hours_label(active), "tentative_label": _hours_label(tentative), "residual_label": _hours_label(residual),
+            "excess_label": _hours_label(excess), "pct": round(100 * active / ref),
+            "active_width": round(active_w, 3), "tentative_width": round(tentative_w, 3), "assignments": items,
+            "protected": blocks, "protected_hours": protected_hours, "protected_label": _hours_label(protected_hours)}
+
+
+# Dedicación PROTEGIDA del Head de Arquitectura e Innovación (owner 2026-11-28), gobernada por el Funnel Operativo de Arquitectura e Innovación.
+# No existe una fuente reutilizable con este reparto (el árbol del Funnel no lo declara; «El Faro» lo describe solo como «canal protegido»):
+# definición declarativa MÍNIMA, por id del ítem de Colaboradores (nunca por nombre), como FRACCIÓN de la referencia común
+# (`REFERENCE_MONTHLY_HOURS`). No es una asignación de Staffing ni una capacidad individual: solo reserva el margen de referencia.
+_HEAD_ARCHITECTURE = (
+    ("protegido", "Canal protegido",
+     "Capacidad reservada para brainstorming, metodología y conocimiento.", 0.5),
+    ("competitivo", "Canal competitivo",
+     "Capacidad disponible para atender demandas, cuya admisión, priorización y asignación se gobiernan mediante el Funnel Operativo: "
+     "el Funnel determina si la demanda la asume el Head de Arquitectura u otro colaborador, conforme al modelo de ownership distribuido.", 0.5),
+)
+PROTECTED_DEDICATION = {"109": _HEAD_ARCHITECTURE}   # José O'Connor
+
+
+# Padrón de Asignaciones: MISMAS reglas de exclusión que Operaciones → Asignaciones → Carga de Horas (`timenotes_service`), con una diferencia
+# funcional: entran Full Time, Part Time y colaboradores válidos SIN modalidad informada (owner 2026-11-28). Exclusiones puntuales por id.
+AVAILABILITY_OPTIONS = ("Full Time", "Part Time")
+AVAILABILITY_NO_DATA = "Sin dato"                                          # mismo rótulo que Operaciones → Asignaciones
+ROSTER_AVAILABILITY = AVAILABILITY_OPTIONS + ("",)
+_PM_CP = "Perfil de Project Management / Client Partner"
+# Exclusiones EXPRESAS de Asignaciones de Arquitectura: id del ítem de Colaboradores → motivo (nunca por nombre). Ids resueltos del padrón.
+ROSTER_EXCLUDED = {
+    "136": "Exclusión expresa",
+    "161": "Exclusión expresa",
+    # PM / Client Partner (owner 2026-11-28); ids resueltos del lookup «Colaborador asignado».
+    "126": _PM_CP,   # Diego Nuñez
+    "9": _PM_CP,     # Josefina Ataide
+    "168": _PM_CP,   # Leonardo Somoza
+    "56": _PM_CP,    # Marisa Mendez
+    "156": _PM_CP,   # Roberto Seminara
+    "148": _PM_CP,   # Soledad Otero
+    "129": _PM_CP,   # Yanina Catalfamo
+}
+# Inclusiones EXPRESAS: personas de Arquitectura que las reglas de Carga de Horas excluyen pero sí son candidatas (solo en este panel; no
+# cambia Carga de Horas). José O'Connor (owner 2026-11-28).
+ROSTER_INCLUDED_IDS = frozenset({"109"})   # José O'Connor
+
+
+def depurate_roster(roster, *, padron_ids=None, availability=None, estados=None, non_collaborator=lambda email: False):
+    """(padrón depurado id→nombre, excluidos id→motivo). Pura. Reglas de Carga de Horas aplicadas por id del ítem de Colaboradores:
+    1) persona resoluble con email en el padrón (`padron_ids` email→id); 2) fuera de la lista de no-colaboradores; 3) con asignación de Staffing
+    en estado Activo vigente (`estados` id→estados); 4) disponibilidad Full Time o Part Time. Luego, las excepciones expresas por id:
+    `ROSTER_INCLUDED_IDS` omite esas reglas y `ROSTER_EXCLUDED` excluye siempre (su motivo indica además si una regla ya la excluía). Una fuente
+    no disponible (None) NO excluye por esa regla: se informa aparte; nunca se inventa una exclusión. Nada se borra del padrón fuente."""
+    email_by_id = {str(i): str(e) for e, i in (padron_ids or {}).items()}
+    kept, excluded = {}, {}
+    for pid, name in (roster or {}).items():
+        pid = str(pid)
+        natural = None
+        if pid in ROSTER_INCLUDED_IDS:
+            natural = None
+        elif padron_ids is not None and pid not in email_by_id:
+            natural = "Sin persona resoluble en Colaboradores"
+        elif padron_ids is not None and non_collaborator(email_by_id[pid]):
+            natural = "No colaborador (Carga de Horas)"
+        elif estados is not None and "Activo" not in estados.get(pid, ()):
+            natural = "Sin asignación Activa vigente"
+        elif availability is not None and availability.get(pid, "") not in ROSTER_AVAILABILITY:
+            natural = "Disponibilidad no reconocida"
+        if pid in ROSTER_EXCLUDED:
+            excluded[pid] = ROSTER_EXCLUDED[pid] + (f" (también: {natural[0].lower() + natural[1:]})" if natural else "")
+        elif natural:
+            excluded[pid] = natural
+        else:
+            kept[pid] = name
+    return kept, excluded

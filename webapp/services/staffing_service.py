@@ -66,6 +66,21 @@ from webapp.services.staffing_repository import (
 FT_MONTHLY_CAPACITY_HOURS_HISTORICAL = 160
 KNOWN_HISTORICAL_STATUSES = {"Active", "Inactive", "Tentative", "Vaca"}
 
+# Referencia COMÚN de ocupación mensual (owner 2026-11-28, ratificada para Solicitudes → Asignaciones de Arquitectura): 160 h/mes para Full
+# Time y Part Time por igual (un Part Time puede llegar a 160 h/mes). Es una ESCALA de referencia, no una capacidad individual gobernada: el
+# margen resultante no garantiza disponibilidad efectiva. Punto ÚNICO de la constante (sin variables de entorno ni campos nuevos en SharePoint).
+REFERENCE_MONTHLY_HOURS = FT_MONTHLY_CAPACITY_HOURS_HISTORICAL
+
+
+def hours_if_effective(row, day: date) -> float:
+    """h/mes de una asignación si está vigente en `day`, si no 0. Espejo EXACTO de `_isEffectiveOn`/`_hoursIfEffective` de app.js («Asignación
+    hoy» de Operaciones → Asignaciones): sin inicio = abierta hacia atrás, sin fin = abierta hacia adelante; solo unidad hours_per_month."""
+    start, end = getattr(row, "start_date", None), getattr(row, "end_date", None)
+    if (start is not None and start > day) or (end is not None and end < day):
+        return 0.0
+    value = getattr(row, "allocation_value", None)
+    return float(value) if getattr(row, "allocation_unit", "") == "hours_per_month" and value is not None else 0.0
+
 _UNRESOLVED_LABEL = "(sin resolver)"
 _SIN_DATO = "Sin dato"
 
