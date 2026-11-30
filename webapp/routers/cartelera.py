@@ -674,7 +674,7 @@ def _social_context(user: dict | None, ctx: dict, *, social_on: bool) -> dict:
     # vez en el servidor. La aprobación previa depende solo de la categoría.
     out = {"social_on": social_on, "social": {}, "can_publish_official": social.can_publish_official(user), "social_reactions": social.REACTIONS, "social_when": social.fmt_when,
            "me": social.uid(user or {}), "me_name": social.uname(user or {}), "notif_unseen": 0, "social_names": {},
-           "community_count": sum(1 for p in social.list_posts() if social.post_state(p) == "published"),
+           "community_count": sum(1 for p in social.list_posts() if social.post_state(p) == "published") + len(social.greeting_projections()),
            "social_categories": social.CATEGORIES, "social_categories_by_id": social.CATEGORY_BY_ID, "social_post_state": social.post_state,
            "social_post_json": social.post_json, "social_render": social.render_text, "social_rules": social.RULES,
            "social_wall_types": social.WALL_TYPES, "social_poll": lambda p: social.poll_state(p, user, False)}
@@ -685,7 +685,7 @@ def _social_context(user: dict | None, ctx: dict, *, social_on: bool) -> dict:
     targets = sorted(social.item_targets(ctx.get("edition"))) if ctx.get("page") == "novedades" else []
     if ctx.get("greeting"):
         targets.append(f"greeting:{ctx['greeting']['id']}")
-    targets += [f"post:{p['id']}" for p in ctx.get("posts") or []]
+    targets += [p.get("target") or f"post:{p['id']}" for p in ctx.get("posts") or []]   # saludos proyectados: su propia conversación
     out["social"] = social.snapshot(targets, user, False, names)
     out["notif_unseen"] = hub_inbox.unread_count(user)                         # contador COMPARTIDO con la campana del Hub
     out["social_names"] = names

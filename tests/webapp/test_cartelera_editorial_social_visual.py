@@ -205,3 +205,51 @@ def test_visual_links_are_managed_from_the_quick_links_tab_with_human_capital_on
     assert session_client(OPS_A).post("/cchh/cartelera/accesos/visuales", headers=ORIGIN, follow_redirects=False,
                                       data={"revision": str(svc.site_revision()), "image": [], "url": [], "alt": []}).status_code in (302, 303, 403)
     assert [v["alt"] for v in svc.site_visual_links()] == ["A", "B"]                      # sin Capital Humano no se modifica
+
+
+# ── B.2 saludos de cumpleaños en Comunidad (proyección, una sola conversación) ──────────────────────────────────────────────────
+@pytest.fixture
+def ana_greeting(editions, monkeypatch):
+    from webapp.services import cartelera_birthdays_source as bd_source
+    monkeypatch.setattr(bd_source, "ENABLED", False)
+    today = svc.date.today()
+    b = svc.save_birthday(None, None, first_name="Ana", last_name="Ejemplo", day=today.day, month=today.month, authorized=True, actor="t")
+    year = svc.next_birthday(b).year
+    g = svc.save_greeting(b["id"], year, None, {"title": "¡Feliz cumpleaños, Ana!", "body": "Que lo disfrutes mucho."}, "t")
+    g = svc.greeting_state(b["id"], year, g["revision"], "publish", "", "t")
+    return b, year, g
+
+
+def test_published_greetings_are_projected_in_the_community_wall_with_counts_filters_and_search(ana_greeting):
+    b, year, g = ana_greeting
+    a, _ = _users()
+    social.save_post(a, {"category": "reconocimientos", "title": "Otra"})
+    posts, counts = social.wall(a, False)
+    proj = next(p for p in posts if p.get("kind") == "greeting")
+    assert proj["target"] == f"greeting:{g['id']}" and proj["category"] == "celebraciones" and proj["official"] and proj["url"] == f"/cartelera/saludos/{g['id']}"
+    assert counts["celebraciones"] == 1 and counts["all"] == 2
+    assert [p["id"] for p in social.wall(a, False, cat="celebraciones")[0]] == [g["id"]]
+    assert g["id"] in [p["id"] for p in social.wall(a, False, kind="oficial")[0]]
+    assert g["id"] not in [p["id"] for p in social.wall(a, False, kind="colab")[0]]
+    assert [p["id"] for p in social.wall(a, False, q="disfrutes")[0]] == [g["id"]]
+    assert g["id"] not in [p["id"] for p in social.wall_posts()]                         # no es una publicación (moderación de posts intacta)
+    svc.greeting_state(b["id"], year, repo.get("greetings", g["id"])["revision"], "withdraw", "", "t")
+    assert all(p.get("kind") != "greeting" for p in social.wall(a, False)[0])           # retirado: deja de verse, como en su página
+
+
+def test_the_greeting_card_shares_the_same_conversation_without_management_actions(ana_greeting, monkeypatch):
+    from webapp.routers import cartelera as router
+    monkeypatch.setattr(router, "PORTAL_LAUNCHED", True)
+    b, year, g = ana_greeting
+    target = f"greeting:{g['id']}"
+    c = session_client(CCHH_EMAIL)
+    sent = c.post("/cartelera/social/comentarios", headers=ORIGIN, json={"target": target, "body": "¡Feliz cumple, Ana!"}).json()
+    assert c.post("/cartelera/social/reaccion", headers=ORIGIN, json={"target": f"comment:{sent['id']}", "r": "celebrate"}).json()["mine"] == "celebrate"
+    wall = c.get("/cartelera/comunidad?cat=celebraciones").text
+    card = wall[wall.index(f'id="saludo-{g["id"]}"'):]
+    card = card[:card.index("</article>")]
+    assert f'data-social="{target}"' in card and "¡Feliz cumple, Ana!" in card and f'data-rx-target="comment:{sent["id"]}"' in card
+    assert f'href="/cartelera/saludos/{g["id"]}"' in card and "Capital Humano" in card and ">Oficial<" in card
+    assert 'data-sx="editpost"' not in card and 'data-sx="delpost"' not in card and 'data-kind="post"' not in card
+    page = c.get(f"/cartelera/saludos/{g['id']}").text
+    assert "¡Feliz cumple, Ana!" in page and f'data-rx-target="comment:{sent["id"]}"' in page   # la MISMA conversación en su página

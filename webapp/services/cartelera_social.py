@@ -792,8 +792,25 @@ def wall_posts() -> list[dict]:
     return sorted(rows, key=lambda p: (bool(p.get("pinned")), post_when(p)), reverse=True)
 
 
+def greeting_projections() -> list[dict]:
+    """Saludos de cumpleaños PUBLICADOS proyectados en el muro (no son publicaciones: no se crean, no se copian, no se sincronizan).
+    La fuente sigue siendo el saludo de Capital Humano (módulo Cumpleaños): mismas reglas de publicación, programación, retiro y
+    autorización (`greeting_visible`). La conversación es la del saludo (`greeting:<id>`): la misma desde el Inicio, su página y Comunidad.
+    Se muestran como publicación oficial de «Cumpleaños y celebraciones», por su fecha efectiva de publicación, sin acciones de gestión."""
+    out = []
+    for g in repo.list_all("greetings"):
+        if not svc.greeting_visible(g):
+            continue
+        out.append({"id": g["id"], "kind": "greeting", "target": f"greeting:{g['id']}", "category": "celebraciones", "official": True,
+                    "author": "", "title": g.get("title") or "", "body": g.get("body") or "", "link": g.get("link") or "",
+                    "link_label": g.get("link_label") or "", "publish_at": g.get("publish_at") or g.get("published_at") or g.get("created_at"),
+                    "created_at": g.get("created_at") or "", "pinned": False, "url": f"/cartelera/saludos/{g['id']}"})
+    return out
+
+
 def wall(user: dict | None, mod: bool, *, cat: str = "all", kind: str = "all", q: str = "", since: str = "") -> tuple[list[dict], dict]:
-    posts = wall_posts()
+    # Publicaciones de Comunidad + saludos publicados (proyección). Las fijadas primero; después, por fecha efectiva de publicación.
+    posts = sorted(wall_posts() + greeting_projections(), key=lambda p: (bool(p.get("pinned")), post_when(p)), reverse=True)
     counts: dict[str, int] = {}
     for p in posts:
         counts[p["category"]] = counts.get(p["category"], 0) + 1

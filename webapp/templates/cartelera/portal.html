@@ -363,12 +363,16 @@
     gestionan en Gestión de cartelera › Comunidad); acá solo se dibuja. Acciones de PARTICIPACIÓN, iguales para cualquier permiso administrativo: lo propio se
     edita o elimina y lo ajeno se reporta. La moderación (retirar, eliminar y fijar lo ajeno) vive en Gestión de cartelera › Comunidad. -#}
 {% macro post_card(p) -%}
+  {#- Saludo de cumpleaños proyectado (`p.kind == 'greeting'`): MISMA tarjeta; contenido institucional de Capital Humano (se gestiona en
+      Cumpleaños): sin Editar, Eliminar ni Reportar la publicación. Su conversación es la del saludo (`greeting:<id>`), con las mismas
+      respuestas, reacciones y moderación de comentarios que cualquier otra. -#}
+  {%- set greeting = p.kind == 'greeting' -%}
   {%- set cat = social_categories_by_id.get(p.category, {'name': p.category, 'icon': 'wall'}) -%}
   {%- set st = social_post_state(p) -%}
-  {%- set mine = p.author == me -%}
+  {%- set mine = p.author == me and not greeting -%}
   {%- set live = st != 'removed' -%}
   {%- set author = 'Capital Humano' if p.official else social_names.get(p.author, p.author_name or 'Colaborador/a') -%}
-  <article class="card post{{ ' pinned' if p.pinned and st == 'published' else '' }}{{ ' removed' if st == 'removed' else '' }}" id="post-{{ p.id }}" data-post="{{ p.id }}">
+  <article class="card post{{ ' pinned' if p.pinned and st == 'published' else '' }}{{ ' removed' if st == 'removed' else '' }}" {% if greeting %}id="saludo-{{ p.id }}" data-greeting-post="{{ p.id }}"{% else %}id="post-{{ p.id }}" data-post="{{ p.id }}"{% endif %}>
     <div class="post-h">
       {#- Avatar transversal del Hub: foto efectiva del autor (personalizada → corporativa) o iniciales; las oficiales muestran «CH». -#}
       {% set av = '' if p.official else avatar_url(p.author) %}<span class="avatar{{ ' ch' if p.official else '' }}" aria-hidden="true">{% if av %}<img src="{{ av }}" alt="">{% else %}{{ 'CH' if p.official else ((author.split() | map('first') | list)[:2] | join('') | upper) }}{% endif %}</span>
@@ -376,7 +380,7 @@
       <div class="row" style="gap:2px">
         {% if mine and live %}<button type="button" class="icon-btn" data-sx="editpost" data-id="{{ p.id }}" data-post-json="{{ social_post_json(p) }}" aria-label="Editar" title="Editar">{{ ic('edit') }}</button>
         <button type="button" class="icon-btn" data-sx="delpost" data-id="{{ p.id }}" aria-label="Eliminar" title="Eliminar">{{ ic('trash') }}</button>{% endif %}
-        {% if not mine and st == 'published' %}<button type="button" class="icon-btn" data-sx="report" data-kind="post" data-id="{{ p.id }}" aria-label="Reportar" title="Reportar contenido">{{ ic('flag') }}</button>{% endif %}
+        {% if not mine and not greeting and st == 'published' %}<button type="button" class="icon-btn" data-sx="report" data-kind="post" data-id="{{ p.id }}" aria-label="Reportar" title="Reportar contenido">{{ ic('flag') }}</button>{% endif %}
       </div>
     </div>
     <div class="row" style="gap:6px">
@@ -391,14 +395,15 @@
     {% if p.body %}<div class="post-body">{{ social_render(p.body, social_names) }}</div>{% endif %}
     {% if p.image and st != 'removed' %}<figure class="post-fig"><img src="/cartelera/media/{{ p.image }}/display" alt="{{ p.title or 'Imagen de la publicación' }}" loading="lazy"></figure>{% endif %}
     {% if p.link %}<a class="linkcard" href="{{ p.link }}" target="_blank" rel="noopener">{{ ic('link') }}<span>{{ p.link_label or p.link }}</span></a>{% endif %}
-    {% set poll = social_poll(p) %}
+    {% if greeting %}<a class="linkcard" href="{{ p.url }}">{{ ic('cake') }}<span>Ver el saludo</span></a>{% endif %}
+    {% set poll = none if greeting else social_poll(p) %}
     {% if poll %}
     <div class="poll"><div class="row" style="justify-content:space-between"><span class="eyebrow">{{ ic('poll') }} Encuesta</span><span class="muted" style="font-size:12px">{{ poll.total }} {{ 'voto' if poll.total == 1 else 'votos' }}{% if p.poll.closes_at %} · {{ 'cerrada' if poll.closed else 'cierra el ' ~ p.poll.closes_at[8:10] ~ '/' ~ p.poll.closes_at[5:7] }}{% endif %}</span></div>
       {% for o in p.poll.options %}<button type="button" class="popt{{ ' mine' if poll.mine == loop.index0 else '' }}" data-sx="vote" data-id="{{ p.id }}" data-i="{{ loop.index0 }}"{% if poll.closed or st != 'published' %} disabled{% endif %} aria-pressed="{{ 'true' if poll.mine == loop.index0 else 'false' }}">{% if poll.show %}<span class="bar" style="width:{{ poll.pct[loop.index0] }}%"></span>{% endif %}<span>{{ o }}{{ ' · tu voto' if poll.mine == loop.index0 else '' }}</span>{% if poll.show %}<b style="font-variant-numeric:tabular-nums">{{ poll.pct[loop.index0] }}%</b>{% endif %}</button>{% endfor %}
       {% if not poll.show %}<span class="muted" style="font-size:12px">{{ 'Los resultados se muestran al cierre.' if p.poll.results == 'after_close' else 'Votá para ver los resultados.' }}</span>{% endif %}
     </div>
     {% endif %}
-    {% if st == 'published' %}{{ social_block('post:' ~ p.id) }}{% endif %}
+    {% if st == 'published' %}{{ social_block(p.target or ('post:' ~ p.id)) }}{% endif %}
   </article>
 {%- endmacro %}
 <div class="stack" data-community>
