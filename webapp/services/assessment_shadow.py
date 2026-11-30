@@ -1,7 +1,7 @@
 """VanHaus Assessment SHADOW (API-3.1): comparación EXCLUSIVAMENTE comparativa del camino AD_HOC con el motor autónomo VanHaus.
 
 Principios (GO API-3.1): LOCAL es autoritativo y por defecto; SHADOW solo compara y JAMÁS altera el resultado, la persistencia, la limpieza ni la
-experiencia del Hub; REMOTE no está autorizado; GOVERNED no se implementa.
+experiencia del Hub; REMOTE no está autorizado. GOVERNED (HCA-3.1): ver la sección «SHADOW GOVERNED» al final del módulo.
 
 * Modo: ``VANHAUS_ASSESSMENT_MODE=SHADOW`` + allowlist NO vacía ``VANHAUS_SHADOW_CLIENTS``. La allowlist es un control de SELECCIÓN TÉCNICA de casos
   para comparar: NO constituye ni se interpreta como autorización de transferencia de datos reales (esa autorización es institucional y explícita).
@@ -27,12 +27,13 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
 import logging
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import config
 
@@ -40,6 +41,7 @@ log = logging.getLogger(__name__)
 
 MODE_SHADOW = "SHADOW"
 PATH_AD_HOC = "AD_HOC"
+PATH_GOVERNED = "GOVERNED"
 PARITY_MODE = "BASELINE_PARITY"
 DOMAIN = "General"
 CONEXIONES_DIR, CONN_GLOB = "Conexiones", "conn_space_*.json"
@@ -107,10 +109,11 @@ def _b64_len(n: int) -> int:
     return 4 * ((n + 2) // 3)
 
 
-def pool_files(pool: Path, client_dir: str) -> tuple[list[Path], list[Path]]:
-    """(archivos metodológicos del grupo que selecciona el motor del Hub, fichas de conexión del cliente). Solo listados (sin leer contenido)."""
+def pool_files(pool: Path, client_dir: str, domain: str = DOMAIN) -> tuple[list[Path], list[Path]]:
+    """(archivos metodológicos del grupo que selecciona el motor del Hub, fichas de conexión del cliente). Solo listados (sin leer contenido).
+    ``domain``: ``General`` en AD_HOC; el ``domain_dir`` de la resolución en GOVERNED."""
     from tools.catalog.modeling_assessment import shadow as ma_shadow
-    _key, group = ma_shadow.select_pool(pool, client_dir, DOMAIN)
+    _key, group = ma_shadow.select_pool(pool, client_dir, domain)
     files = sorted({*group["jsons"], *group["txts"]}, key=lambda p: p.relative_to(pool).as_posix())
     conn_base = pool / client_dir / CONEXIONES_DIR
     conns = sorted(conn_base.glob(CONN_GLOB)) if conn_base.is_dir() else []
@@ -121,6 +124,23 @@ def build_request(pool: Path, client_dir: str, *, root_object: str, root_type: s
                   client_ref: str | None = None) -> tuple[bytes, dict]:
     """(cuerpo JSON ``assessment-request/v1``, tamaños). Límites: pre-chequeo por ``stat`` ANTES de leer; post-chequeo del cuerpo serializado. Lanza ``_Limit``."""
     files, conns = pool_files(pool, client_dir)
+    entries, sizes = _encode_files(pool, files, conns)
+    pool_doc: dict[str, Any] = {"client": client_dir, "domain": DOMAIN, "root_object": root_object, "generic_root": True, "files": entries}
+    if root_type is not None:
+        pool_doc["root_type"] = root_type
+    if evidence_scope:
+        pool_doc["evidence_scope"] = evidence_scope
+    req: dict[str, Any] = {"contract": "assessment-request/v1", "mode": PARITY_MODE, "path": PATH_AD_HOC, "ruleset": ruleset, "pool": pool_doc}
+    if client_ref:
+        req["client_ref"] = client_ref
+    body = json.dumps(req, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    if len(body) > MAX_BODY_BYTES:
+        raise _Limit("BODY_TOO_LARGE")
+    return body, {**sizes, "body_bytes": len(body)}
+
+
+def _encode_files(pool: Path, files: list[Path], conns: list[Path]) -> tuple[list[dict], dict]:
+    """(entradas ``{path, content_b64}``, tamaños). Bytes EXACTOS del grupo + fichas en proyección mínima (API-D07). Lanza ``_Limit`` antes de leer."""
     if len(files) + len(conns) > MAX_FILES:
         raise _Limit("TOO_MANY_FILES")
     sizes = [p.stat().st_size for p in files]
@@ -140,18 +160,7 @@ def build_request(pool: Path, client_dir: str, *, root_object: str, root_type: s
         raw = project_connection_file(p.read_bytes())               # solo el transporte se minimiza; el archivo del workspace no se toca
         entries.append({"path": p.relative_to(pool).as_posix(), "content_b64": base64.b64encode(raw).decode("ascii")})
         file_bytes += len(raw)
-    pool_doc: dict[str, Any] = {"client": client_dir, "domain": DOMAIN, "root_object": root_object, "generic_root": True, "files": entries}
-    if root_type is not None:
-        pool_doc["root_type"] = root_type
-    if evidence_scope:
-        pool_doc["evidence_scope"] = evidence_scope
-    req: dict[str, Any] = {"contract": "assessment-request/v1", "mode": PARITY_MODE, "path": PATH_AD_HOC, "ruleset": ruleset, "pool": pool_doc}
-    if client_ref:
-        req["client_ref"] = client_ref
-    body = json.dumps(req, ensure_ascii=True, separators=(",", ":")).encode("ascii")
-    if len(body) > MAX_BODY_BYTES:
-        raise _Limit("BODY_TOO_LARGE")
-    return body, {"files": len(files), "connection_files": len(conns), "file_bytes": file_bytes, "body_bytes": len(body)}
+    return entries, {"files": len(files), "connection_files": len(conns), "file_bytes": file_bytes}
 
 
 # ─────────────────────────── comparación ───────────────────────────
@@ -290,3 +299,274 @@ def after_adhoc(*, pool: Path, client_dir: str, client_display: str, root_object
         rec["durations_s"]["total"] = round(time.perf_counter() - t0, 3)
         _record(rec)
         log.info("vanhaus_shadow op=%s comparison=%s code=%s", operation_id, rec.get("comparison"), rec.get("error_code"))
+
+
+# ═══════════════════════════ SHADOW GOVERNED (HCA-3.1) ═══════════════════════════
+# Decisiones ratificadas (GO HCA-3.1):
+#  · HCA-D10 (A3): ``ratified_contracts`` = ``judgment_decisions.consumed(<Juicio LOCAL persistido>)``: el registro de ENTRADA de la única resolución que hizo el
+#    Hub en esta operación (``decision_inputs``), reinyectado SIN PÉRDIDA. Nunca se relee el registro de decisiones ni se resuelve nada de nuevo. Antes de enviar se
+#    verifica la idempotencia (``decision_inputs(consumed(j)) == j.decision_inputs``); si no se cumple: NOT_EVALUABLE sin tráfico.
+#  · HCA-D11: hook POSTERIOR a la persistencia del sobre; ejecución SINCRÓNICA en el hilo del llamador, con el single-flight ya liberado y sin ningún lock de
+#    escritura retenido (si el hilo retiene el ``writer_lock`` del Catálogo: NOT_EVALUABLE:WRITE_LOCK_HELD sin tráfico). Sin worker, sin cola, sin reintentos.
+#  · HCA-D12: ``governed_names`` = los EFECTIVOS que recibió el motor LOCAL (``_engine_assess(inputs_out=…)``), no una segunda resolución.
+#  · HCA-D13: cubre todo llamador de ``assessment_service.generate`` (A: Catálogo; E: backfill reassess; B: regeneración masiva, que invoca la MISMA función con
+#    los mismos argumentos). Fuera de alcance: publicación (``prepare_regeneration``), actualización gobernada y vista previa (``_regenerate_core``) y toda
+#    reconstrucción con ``connection_spaces`` fijado.
+#  · HCA-D14: U3-D08 con alcance ESTRICTO (``_u3d08``).
+#  · HCA-D15: homologación solo con evidencia sintética y transporte simulado.
+# El sidecar estructural NO viaja: VanHaus lo reconstruye y se compara contra el sidecar persistido por LOCAL.
+RATIFIED_GOVERNED = "U3-D08"
+WRITE_LOCK_HELD, PUBLICATION_IN_PROGRESS, POOL_DRIFT = "WRITE_LOCK_HELD", "PUBLICATION_IN_PROGRESS", "POOL_DRIFT"
+CONTEXT_EXCLUDED, RATIFIED_REPLAY_NOT_LOSSLESS = "CONTEXT_EXCLUDED", "RATIFIED_REPLAY_NOT_LOSSLESS"
+CONNECTION_CONTEXT_DRIFT, CONNECTION_CONTEXT_UNVERIFIABLE = "CONNECTION_CONTEXT_DRIFT", "CONNECTION_CONTEXT_UNVERIFIABLE"
+LOCAL_STRUCTURAL_EVIDENCE_ERROR, REMOTE_STRUCTURAL_REPORT_INVALID = "LOCAL_STRUCTURAL_EVIDENCE_ERROR", "REMOTE_STRUCTURAL_REPORT_INVALID"
+_STRUCTURAL_STAGE, _STRUCTURAL_ERROR = "STRUCTURAL_EVIDENCE", "STRUCTURAL_EVIDENCE_ERROR"
+
+
+def governed_requested() -> bool:
+    from webapp.services import vanhaus_adoption as adoption
+    return adoption.assessment_path_shadow(PATH_GOVERNED) and bool(_allowlist())
+
+
+def _projected_digest(pairs: Iterable[tuple[str, bytes]]) -> str:
+    h = hashlib.sha256()
+    for rel, projected in sorted(pairs):
+        h.update(rel.encode("utf-8") + b"\0" + hashlib.sha256(projected).hexdigest().encode("ascii") + b"\n")
+    return h.hexdigest()
+
+
+def connection_context_digest(pool: Path, client_dir: str) -> str:
+    """Digest INTERNO (no público, no persistido, no transmitido) del contexto de conexiones que consume el Assessment: ruta + proyección API-D07
+    (``name``/``typeId`` y forma del documento) de CADA ficha ``Conexiones/conn_space_*.json`` del cliente. Lo mismo que lee ``connection_types``."""
+    conn_base = pool / client_dir / CONEXIONES_DIR
+    conns = sorted(conn_base.glob(CONN_GLOB)) if conn_base.is_dir() else []
+    return _projected_digest((p.relative_to(pool).as_posix(), project_connection_file(p.read_bytes())) for p in conns)
+
+
+def governed_probe(client: str, client_dir: str, *, connection_spaces: Any = None, pool_root: Path | None = None) -> dict | None:
+    """Contenedor de captura si SHADOW GOVERNED aplica a (cliente) en este contexto; ``None`` en LOCAL (sin I/O). Con ``connection_spaces`` fijado
+    (actualización gobernada D) no aplica: fuera de alcance (HCA-D13). Solo si aplica (HCA-3.1a): lee el contexto de conexiones ANTES de que corra el
+    motor LOCAL, para verificar después que el request transporta EXACTAMENTE ese contexto (las fichas no entran en ``pool_signature``)."""
+    if not governed_requested() or not selected(client_dir, client) or connection_spaces is not None:
+        return None
+    probe: dict[str, Any] = {"engine": {}, "structural": {}, "client": client, "connections": {"digest": None, "error": None}}
+    try:
+        probe["connections"]["digest"] = connection_context_digest(Path(pool_root), client_dir) if pool_root is not None else None
+    except Exception as exc:  # noqa: BLE001 — no verificable ⇒ la sombra no se envía (nunca afecta a LOCAL)
+        probe["connections"]["error"] = type(exc).__name__
+    return probe
+
+
+def ratified_for(judgment: dict | None) -> tuple[list[dict], bool]:
+    """(``ratified_contracts`` a enviar, ¿replay sin pérdida verificado?). HCA-D10: proyección de ``decision_inputs`` del Juicio LOCAL; sin
+    ``decision_inputs`` (ruleset < v3) la entrada LOCAL fue vacía."""
+    from tools.catalog.methodological_judgment.engine import decision_inputs
+    from webapp.services import judgment_decisions as jd
+    ratified = jd.consumed(judgment)
+    di = (judgment or {}).get("decision_inputs")
+    if di is None:
+        return ratified, not ratified
+    return ratified, decision_inputs(ratified) == di
+
+
+def build_request_governed(pool: Path, client_dir: str, domain_dir: str, *, terminal_am: str, ruleset: str, ratified: list[dict],
+                           governed_names: dict | None, client_ref: str | None = None) -> tuple[bytes, dict, list[Path], str]:
+    """(cuerpo ``assessment-request/v1`` GOVERNED, tamaños, archivos metodológicos, digest del contexto de conexiones EFECTIVAMENTE codificado). AM terminal:
+    sin ``generic_root``/``root_type``/``evidence_scope``; sin ``connection_spaces`` (fuera de alcance) y SIN sidecar (lo reconstruye VanHaus). Lanza ``_Limit``."""
+    files, conns = pool_files(pool, client_dir, domain_dir)
+    entries, sizes = _encode_files(pool, files, conns)
+    conn_rels = {p.relative_to(pool).as_posix() for p in conns}
+    sent_digest = _projected_digest((e["path"], base64.b64decode(e["content_b64"])) for e in entries if e["path"] in conn_rels)
+    pool_doc: dict[str, Any] = {"client": client_dir, "domain": domain_dir, "root_object": terminal_am, "files": entries}
+    if governed_names:
+        pool_doc["governed_names"] = governed_names
+    req: dict[str, Any] = {"contract": "assessment-request/v1", "mode": PARITY_MODE, "path": PATH_GOVERNED, "ruleset": ruleset,
+                           "ratified_contracts": ratified, "pool": pool_doc}
+    if client_ref:
+        req["client_ref"] = client_ref
+    body = json.dumps(req, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    if len(body) > MAX_BODY_BYTES:
+        raise _Limit("BODY_TOO_LARGE")
+    return body, {**sizes, "body_bytes": len(body)}, files, sent_digest
+
+
+def _remote_parts(operation: dict) -> tuple[dict | None, dict, dict, dict | None, dict | None]:
+    assessed = operation.get("assessment") or {}
+    r_meta = assessed.get("meta") or {}
+    jo = operation.get("judgment") or {}
+    r_judgment = jo.get("judgment") if (jo.get("execution") or {}).get("status") == "SUCCEEDED" else None
+    r_sidecar = (operation.get("structural_evidence") or {}).get("sidecar")
+    return assessed.get("assessment"), r_meta, r_meta.get("evidence_extensions") or {}, r_judgment, r_sidecar
+
+
+def _u3d08(local_structural_error: str | None, ex: dict, diffs_assessment: list) -> bool:
+    """U3-D08 con alcance ESTRICTO (HCA-D14): solo si LOCAL registró una EXCEPCIÓN al construir el sidecar (no una ausencia legítima) Y el remoto respondió
+    exactamente FAILED / STRUCTURAL_EVIDENCE / STRUCTURAL_EVIDENCE_ERROR Y la evaluación (perfil, extensiones, pool) es idéntica. Cualquier otra combinación no lo es."""
+    return (bool(local_structural_error) and ex.get("status") == "FAILED" and ex.get("stage") == _STRUCTURAL_STAGE
+            and ex.get("error_code") == _STRUCTURAL_ERROR and not diffs_assessment)
+
+
+def _structural_report_coherent(report: Any) -> bool:
+    """Reporte estructural remoto de un GOVERNED SUCCEEDED (``operation._governed_structural``): ``BUILT`` con sidecar o ``NOT_BUILT`` sin él."""
+    if not isinstance(report, dict):
+        return False
+    status, sidecar = report.get("status"), report.get("sidecar")
+    return (status == "BUILT" and isinstance(sidecar, dict)) or (status == "NOT_BUILT" and sidecar is None)
+
+
+def compare_governed(*, local_profile: dict, local_extensions: dict, local_pool_signature: str | None, local_sidecar: dict | None,
+                     local_structural_error: str | None, local_judgment: dict | None, operation: dict) -> dict:
+    """Clases: MATCH · MISMATCH · ADDITIVE_DIFFERENCE · RATIFIED_TECHNICAL_DIVERGENCE (solo U3-D08 estricto) · NOT_EVALUABLE. Rutas sin valores.
+
+    Semántica estructural (HCA-3.1a):
+      A. ausencia legítima en ambos lados (LOCAL sin excepción + remoto ``NOT_BUILT``) ⇒ parte del MATCH;
+      B. sidecars válidos y equivalentes ⇒ parte del MATCH;
+      C. sidecar presente en un solo lado (sin fallo técnico) ⇒ MISMATCH (``structural_sidecar…``);
+      D. fallo técnico no ratificado (excepción LOCAL con remoto SUCCEEDED; remoto FAILED en otra etapa/código; reporte remoto incoherente) ⇒ NOT_EVALUABLE;
+      E. U3-D08 (excepción LOCAL + remoto FAILED/STRUCTURAL_EVIDENCE/STRUCTURAL_EVIDENCE_ERROR + evaluación idéntica) ⇒ RATIFIED_TECHNICAL_DIVERGENCE."""
+    from webapp.services import assessment_service as asvc
+    out: dict[str, Any] = {"signatures": {}, "diff_paths": []}
+    ex = operation.get("execution") or {}
+    if operation.get("path") != PATH_GOVERNED:
+        return {**out, "comparison": NOT_EVALUABLE, "error_code": "REMOTE_PATH_MISMATCH"}
+    r_profile, r_meta, r_ext, r_judgment, r_sidecar = _remote_parts(operation)
+    sig = out["signatures"]
+    sig["pool_signature"] = {"local": local_pool_signature, "remote": r_meta.get("pool_signature")}
+    sig["artifact_signature"] = {"local": asvc._artifact_signature(local_profile),
+                                 "remote": asvc._artifact_signature(r_profile) if isinstance(r_profile, dict) else None}
+    assessment_diffs = [(f"profile{p}", k) for p, k in _diff_paths(local_profile, r_profile)]
+    assessment_diffs += [(f"evidence_extensions{p}", k) for p, k in _diff_paths(local_extensions or {}, r_ext)]
+    if sig["pool_signature"]["local"] != sig["pool_signature"]["remote"]:
+        assessment_diffs.append(("pool_signature", "changed"))
+    if ex.get("status") != "SUCCEEDED":
+        if _u3d08(local_structural_error, ex, assessment_diffs):
+            return {**out, "comparison": RATIFIED_TECHNICAL_DIVERGENCE, "error_code": RATIFIED_GOVERNED}
+        return {**out, "comparison": NOT_EVALUABLE, "error_code": f"REMOTE_{ex.get('status') or 'UNKNOWN'}:{ex.get('stage')}:{ex.get('error_code')}"}
+    # HCA-3.1a — semántica estructural: una excepción LOCAL al construir el sidecar es un FALLO TÉCNICO, no una ausencia legítima. Fuera de U3-D08 (arriba)
+    # nunca se compara como si el sidecar «faltara en ambos lados»: no es evaluable. Y la ausencia remota solo es legítima con un reporte coherente (NOT_BUILT).
+    if local_structural_error:                                          # las diferencias de evaluación (si las hay) quedan como diagnóstico, sin clasificar
+        return {**out, "comparison": NOT_EVALUABLE, "error_code": f"{LOCAL_STRUCTURAL_EVIDENCE_ERROR}:{local_structural_error}",
+                "diff_paths": [f"{p}:{k}" for p, k in assessment_diffs][:100]}
+    if not assessment_diffs and not _structural_report_coherent(operation.get("structural_evidence")):
+        return {**out, "comparison": NOT_EVALUABLE, "error_code": REMOTE_STRUCTURAL_REPORT_INVALID}
+    lj, rj = local_judgment or {}, r_judgment or {}
+    sig["output_signature"] = {"local": lj.get("output_signature"), "remote": rj.get("output_signature")}
+    sig["decision_inputs_signature"] = {"local": (lj.get("decision_inputs") or {}).get("signature"), "remote": (rj.get("decision_inputs") or {}).get("signature")}
+    sig["structural_evidence_digest"] = {"local": (lj.get("structural_evidence") or {}).get("digest"), "remote": (rj.get("structural_evidence") or {}).get("digest")}
+    diffs = list(assessment_diffs)
+    diffs += [(f"structural_sidecar{p}", k) for p, k in _diff_paths(local_sidecar, r_sidecar)]
+    diffs += [(f"judgment{p}", k) for p, k in _diff_paths(local_judgment, r_judgment)]
+    if (local_judgment is None) != (r_judgment is None):
+        diffs.append(("judgment_presence", "changed"))
+    out["diff_paths"] = [f"{p}:{k}" for p, k in diffs][:100]
+    if not diffs:
+        out["comparison"] = MATCH
+    elif all(k == "added" for _p, k in diffs):
+        out["comparison"] = ADDITIVE_DIFFERENCE
+    else:
+        out["comparison"] = MISMATCH
+    return out
+
+
+def _write_lock_held() -> bool:
+    from tools.catalog import publication_txn
+    return getattr(publication_txn._state, "depth", 0) > 0
+
+
+def after_governed(capture: dict, transport: Any = None) -> dict | None:
+    """Compara el Assessment GOVERNED LOCAL (YA persistido) con VanHaus. NUNCA lanza ni modifica LOCAL; registra en ``governed.jsonl`` (v2) y devuelve el registro."""
+    import uuid
+    t0 = time.perf_counter()
+    rec: dict[str, Any] = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "path": PATH_GOVERNED, "client_ref": uuid.uuid4().hex,
+                           "case": {"client_dir": capture.get("client_dir"), "terminal_am": capture.get("terminal_am"), "generated_at": capture.get("generated_at")},
+                           "ruleset": None, "execution_id": None, "comparison": None, "error_code": None, "error": None,
+                           "signatures": {}, "diff_paths": [], "durations_s": {}, "sizes": {}}
+    try:
+        judgment = capture.get("judgment")
+        rs = (judgment or {}).get("ruleset_version")
+        rec["ruleset"] = rs
+        if _write_lock_held():                                          # HCA-D11: jamás con un lock de escritura retenido
+            rec.update(comparison=NOT_EVALUABLE, error_code=WRITE_LOCK_HELD)
+            return rec
+        if (capture.get("engine") or {}).get("connection_spaces") is not None:
+            rec.update(comparison=NOT_EVALUABLE, error_code=CONTEXT_EXCLUDED)
+            return rec
+        if not rs:
+            rec.update(comparison=NOT_EVALUABLE, error_code="LOCAL_JUDGMENT_ABSENT")
+            return rec
+        ratified, lossless = ratified_for(judgment)
+        rec["sizes"]["ratified_contracts"] = len(ratified)
+        if not lossless:
+            rec.update(comparison=NOT_EVALUABLE, error_code=RATIFIED_REPLAY_NOT_LOSSLESS)
+            return rec
+        from core import publication_gate
+        from tools.catalog.modeling_assessment import shadow as ma_shadow
+        from webapp.services import assessment_service as asvc
+        from webapp.services import vanhaus_client as vh
+        settings, why = vh.settings_from_config()
+        if settings is None:
+            rec.update(comparison=INTEGRATION_FAILURE, error_code=f"{CONFIG_INVALID}:{why}")
+            return rec
+        pool = Path(capture["pool_root"])
+        governed_names = (capture.get("engine") or {}).get("governed_names")
+        rec["sizes"]["governed_names"] = len(governed_names or {})
+        try:
+            publication_gate.check(asvc.catalog_dir(), wait=0)          # una publicación en activación: no se lee el pool (sin espera)
+        except Exception as exc:  # noqa: BLE001
+            rec.update(comparison=NOT_EVALUABLE, error_code=f"{PUBLICATION_IN_PROGRESS}:{type(exc).__name__}")
+            return rec
+        try:
+            tb = time.perf_counter()
+            body, sizes, files, sent_conn_digest = build_request_governed(pool, capture["client_dir"], capture["domain_dir"], terminal_am=capture["terminal_am"],
+                                                                          ruleset=rs, ratified=ratified, governed_names=governed_names, client_ref=rec["client_ref"])
+            read_sig = ma_shadow.pool_signature(pool, files)
+            rec["sizes"].update(sizes)
+            rec["durations_s"]["build"] = round(time.perf_counter() - tb, 3)
+        except _Limit as exc:
+            rec.update(comparison=NOT_EVALUABLE, error_code=f"{LIMIT_EXCEEDED}:{exc.reason}")
+            return rec
+        except Exception as exc:  # noqa: BLE001 — pool no seleccionable/legible ⇒ no evaluable, nunca ND
+            rec.update(comparison=NOT_EVALUABLE, error_code=f"{POOL_UNAVAILABLE}:{type(exc).__name__}")
+            return rec
+        if read_sig != capture.get("pool_signature"):                   # el pool canónico cambió después de LOCAL: otra operación, no se compara
+            rec.update(comparison=NOT_EVALUABLE, error_code=POOL_DRIFT)
+            return rec
+        conn_ctx = capture.get("connections") or {}                     # HCA-3.1a: el contexto de conexiones enviado debe ser EXACTAMENTE el leído antes de LOCAL
+        if conn_ctx.get("digest") is None:
+            rec.update(comparison=NOT_EVALUABLE, error_code=f"{CONNECTION_CONTEXT_UNVERIFIABLE}:{conn_ctx.get('error') or 'ABSENT'}")
+            return rec
+        if sent_conn_digest != conn_ctx["digest"]:
+            rec.update(comparison=NOT_EVALUABLE, error_code=CONNECTION_CONTEXT_DRIFT)
+            return rec
+        try:
+            resp = vh.VanHausClient(settings, transport=transport).assess(body)
+        except vh.VanHausError as exc:
+            rec.update(comparison=INTEGRATION_FAILURE, error_code=exc.code if exc.http_status is None else f"{exc.code}:{exc.http_status}",
+                       error=exc.as_record(), execution_id=getattr(exc, "execution_id", None))
+            return rec
+        rec["execution_id"] = resp.execution_id or (resp.body.get("execution_id") if isinstance(resp.body, dict) else None)
+        rec["durations_s"]["rtt"] = round(resp.rtt_s, 3)
+        rec["sizes"]["response_bytes"] = resp.response_bytes
+        tc = time.perf_counter()
+        try:
+            cmp = compare_governed(local_profile=capture["profile"], local_extensions=capture.get("extensions") or {},
+                                   local_pool_signature=capture.get("pool_signature"), local_sidecar=capture.get("sidecar"),
+                                   local_structural_error=(capture.get("structural") or {}).get("error"), local_judgment=judgment,
+                                   operation=resp.body.get("operation") or {})
+        except Exception as exc:  # noqa: BLE001
+            rec.update(comparison=INTEGRATION_FAILURE, error_code=f"{COMPARISON_ERROR}:{type(exc).__name__}")
+            return rec
+        rec["durations_s"]["compare"] = round(time.perf_counter() - tc, 3)
+        rec.update(comparison=cmp["comparison"], error_code=cmp.get("error_code"), signatures=cmp["signatures"], diff_paths=cmp["diff_paths"])
+        return rec
+    except Exception as exc:  # noqa: BLE001 — aislamiento total respecto de LOCAL
+        rec.update(comparison=INTEGRATION_FAILURE, error_code=f"SHADOW_ERROR:{type(exc).__name__}")
+        return rec
+    finally:
+        rec["durations_s"]["total"] = round(time.perf_counter() - t0, 3)
+        try:
+            from webapp.services import vanhaus_telemetry as telemetry
+            telemetry.write("assessment", PATH_GOVERNED, rec)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("vanhaus_shadow registro omitido: %s", type(exc).__name__)
+        log.info("vanhaus_shadow governed ref=%s comparison=%s code=%s", rec.get("client_ref"), rec.get("comparison"), rec.get("error_code"))

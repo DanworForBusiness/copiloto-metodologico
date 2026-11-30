@@ -3,7 +3,7 @@
 Archivos bajo ``<ASSESSMENT_CACHE_DIR>/vanhaus_shadow/`` (``assessment_service.cache_dir()``; si es None no se registra):
   * ``ad_hoc.jsonl``   — Assessment AD_HOC (API-3.1). Esquema ``vanhaus-shadow-record/v1`` CONGELADO (compatibilidad con registros anteriores):
                          la capacidad queda implícita por archivo y ``path``.
-  * ``governed.jsonl`` — Assessment GOVERNED (reservado; sin hook en HCA-1).
+  * ``governed.jsonl`` — Assessment GOVERNED (HCA-3.1; esquema v2).
   * ``catalog.jsonl``  — Catalog (reservado; sin hook en HCA-1).
 Los registros de capacidades NUEVAS usan ``vanhaus-shadow-record/v2`` = v1 + ``capability`` + ``client_ref`` + ``error`` (metadatos de
 ``VanHausError.as_record``). ``sanitize`` admite SOLO claves de nivel superior conocidas y descarta el resto: nunca credenciales, headers

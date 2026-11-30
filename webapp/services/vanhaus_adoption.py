@@ -7,7 +7,7 @@ Capacidades y modos:
   ``SHADOW``: ``REMOTE`` y cualquier valor inválido resuelven a ``LOCAL`` (sin tráfico remoto) con un WARNING explícito, UNA vez por valor: comportamiento
   seguro y nunca silencioso. Activación independiente por capacidad (rollback por capacidad, sin despliegue).
   ``VANHAUS_ASSESSMENT_PATHS`` vacío = ``AD_HOC`` (compatibilidad API-3.1). Un valor inválido deja Assessment en LOCAL (sin tráfico) con WARNING.
-  ``GOVERNED`` se LEE y se informa, pero en HCA-1 no existe hook GOVERNED (ni de Catalog): declararlo no produce tráfico.
+  ``GOVERNED`` activa el hook SHADOW GOVERNED de ``assessment_service.generate`` (HCA-3.1); el Catalog no tiene hook en esta capacidad.
 
 Selección técnica ≠ autorización de datos: ``VANHAUS_SHADOW_CLIENTS`` es una SELECCIÓN TÉCNICA de casos sintéticos/controlados para comparar. NO es
 autorización de transferencia de datos reales; esa autorización es institucional, explícita y está DIFERIDA (no existe todavía en configuración).
@@ -117,4 +117,4 @@ def describe() -> dict:
                            "paths": sorted(paths) if paths else None, "paths_problem": pproblem},
             "catalog": {"declared": c.declared, "effective": c.effective, "problem": c.problem},
             "technical_selection_size": len(technical_selection()),
-            "hooks": {"assessment_ad_hoc": True, "assessment_governed": False, "catalog": False}}
+            "hooks": {"assessment_ad_hoc": True, "assessment_governed": True, "catalog": False}}

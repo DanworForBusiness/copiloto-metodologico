@@ -284,7 +284,7 @@ def test_local_is_the_default_for_every_capability(monkeypatch):
     _cfg(monkeypatch)
     d = AD.describe()
     assert (d["assessment"]["effective"], d["catalog"]["effective"]) == ("LOCAL", "LOCAL")
-    assert d["assessment"]["paths"] == ["AD_HOC"] and d["hooks"] == {"assessment_ad_hoc": True, "assessment_governed": False, "catalog": False}
+    assert d["assessment"]["paths"] == ["AD_HOC"] and d["hooks"] == {"assessment_ad_hoc": True, "assessment_governed": True, "catalog": False}
     assert not AD.assessment_path_shadow("AD_HOC")
 
 
