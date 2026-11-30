@@ -221,6 +221,12 @@ label.f span.h{font-weight:400;color:var(--muted);font-size:12px}
 .item{display:grid;gap:8px;padding:16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r)}
 .item img{border-radius:8px;width:100%;max-height:220px;object-fit:cover}
 .item p{margin:0;white-space:pre-wrap}
+/* Cuerpo con formato básico (`body_rich`): solo párrafos, listas, negrita/cursiva/subrayado y alineación; tipografía, tamaño y color del portal */
+.item-rt{display:block;min-width:0}
+.item-rt p,.item-rt li{margin:0;white-space:pre-wrap}
+.item-rt ul,.item-rt ol{margin:0;padding-left:1.4em}
+.item-rt strong{font-weight:700}
+.rt-center{text-align:center}.rt-right{text-align:right}.rt-justify{text-align:justify}
 .cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
 .cal .dow{font-size:11px;font-weight:700;color:var(--muted);text-align:center;padding:4px 0}
 .cal .d{min-height:74px;border:1px solid var(--line);border-radius:8px;padding:6px;background:var(--surface);display:grid;align-content:start;gap:3px;min-width:0}
@@ -244,6 +250,14 @@ label.f span.h{font-weight:400;color:var(--muted);font-size:12px}
 .reacts.mini .rbtn{padding:4px 8px}
 .item .comments{padding-top:10px}
 .proj-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
+/* Distribución editorial de proyectos (`layout`): fija en 2 o 3 columnas, o equilibrada sobre 6 columnas (cada tile ocupa 6 / tiles de su
+   fila: todo el ancho). Con menos ancho, 3 → 2 por fila; en celular, uno por fila (como siempre). */
+.proj-grid.lay-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.proj-grid.lay-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.proj-grid.lay-balanced{grid-template-columns:repeat(6,minmax(0,1fr))}
+.proj-grid.lay-balanced>.span-2{grid-column:span 2}.proj-grid.lay-balanced>.span-3{grid-column:span 3}.proj-grid.lay-balanced>.span-6{grid-column:span 6}
+@media (max-width:900px){.proj-grid.lay-3{grid-template-columns:repeat(2,minmax(0,1fr))}.proj-grid.lay-balanced>.span-2{grid-column:span 3}}
+@media (max-width:760px){.proj-grid.lay-2,.proj-grid.lay-3,.proj-grid.lay-balanced{grid-template-columns:minmax(0,1fr)}.proj-grid.lay-balanced>*{grid-column:1/-1!important}}
 .proj{align-content:start;gap:10px}
 .pmeta{display:grid;gap:3px}
 .pmeta p{margin:0}
@@ -252,6 +266,13 @@ label.f span.h{font-weight:400;color:var(--muted);font-size:12px}
 .links{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
 .lnk{display:flex;gap:10px;align-items:center;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--surface);text-decoration:none;color:var(--text);font-weight:600;font-size:13px;min-width:0}
 .lnk:hover{border-color:var(--gold)}
+/* Accesos visuales: flyers en grilla de 3 (2 y 1 en pantallas chicas), mismo tamaño, imagen completa sin recorte ni textos encima. */
+.vlinks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
+.vlink{display:block;border-radius:var(--r);overflow:hidden;border:1px solid var(--line);background:var(--surface);transition:border-color .15s,transform .15s}
+.vlink:hover,.vlink:focus-visible{border-color:var(--gold);transform:translateY(-2px)}
+.vlink img{display:block;width:100%;height:auto;aspect-ratio:1/1;object-fit:contain}
+@media (max-width:900px){.vlinks{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:560px){.vlinks{grid-template-columns:minmax(0,1fr)}}
 .lnk small{display:block;font-weight:500;color:var(--muted);font-size:11px}
 .lnk .ic{width:30px;height:30px;border-radius:8px;background:var(--surface-2);display:grid;place-items:center;flex:none}
 /* Accesos rápidos de Inicio (cartelera_quicklinks.js). Con JS (`.qlinks--fit`) la tarjeta NO aporta altura a la fila: `contain:size` la hace
@@ -317,8 +338,8 @@ label.f span.h{font-weight:400;color:var(--muted);font-size:12px}
 .cmt .bub b{font-size:13px}
 .cmt .bub .t{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
 .cmt .acts{display:flex;gap:10px;font-size:11px;color:var(--muted);margin-top:2px;padding-left:12px;flex-wrap:wrap}
-.cmt .acts button{background:none;border:0;padding:0;color:var(--muted);cursor:pointer;font-weight:600;font-size:11px}
-.cmt .acts button:hover{color:var(--text)}
+.cmt .acts>button,.cmt .acts .ct-rx--cmt>.ct-rx-main{background:none;border:0;padding:0;color:var(--muted);cursor:pointer;font-weight:600;font-size:11px}
+.cmt .acts>button:hover,.cmt .acts .ct-rx--cmt>.ct-rx-main:hover{color:var(--text)}
 .replies{margin-left:36px;display:grid;gap:8px}
 .cinput{display:flex;gap:8px;align-items:flex-start}
 .cinput textarea{min-height:40px;border-radius:18px;padding:9px 14px}
@@ -416,6 +437,10 @@ a.chip{text-decoration:none}
 /* Imágenes del servicio multimedia (Novedades): proporción original, sin recortes; el ancho lo da el tile. */
 .item-fig{margin:0;border-radius:8px;overflow:hidden;background:var(--surface-2)}
 .item .item-fig .item-img{display:block;width:auto;max-width:100%;height:auto;max-height:520px;margin:0 auto;object-fit:contain}  /* un flyer vertical se ve completo, centrado */
+/* Tamaño de presentación (`image_scale`): el CONTENEDOR mide exactamente la imagen escalada (sin bandas): su ancho es la escala aplicada al
+   tamaño de siempre = mín(ancho de la columna, ancho de la imagen, 520 px de alto × proporción). Proporción intacta, sin recorte, responsive. */
+.item-fig.is-scaled{width:min(calc(var(--s) * 100%),calc(var(--s) * var(--nw) * 1px),calc(var(--s) * 520px * var(--ar)));max-width:100%;margin-inline:auto;background:none}
+.item .item-fig.is-scaled .item-img{width:100%;max-width:none;height:auto;max-height:none}
 /* Imagen o flyer de Comunidad: proporción original (un flyer vertical se ve completo), sin recortes. */
 .post-fig,.cp-img{margin:0;border-radius:10px;overflow:hidden;background:var(--surface-2);display:grid;gap:8px;justify-items:center}
 .post-fig img{display:block;width:100%;height:auto;max-height:640px;object-fit:contain}

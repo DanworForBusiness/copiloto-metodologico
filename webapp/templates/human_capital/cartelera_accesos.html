@@ -5,11 +5,12 @@
 {% block cartelera_body %}
 {#- Accesos directos: tabla del Hub (reordenar, redimensionar y ordenar) + alta/edición en el MISMO diálogo `dw-confirm` que Cumpleaños y
     eliminación con la confirmación del Hub. Se guarda la lista completa con la revisión vigente (mismo endpoint de siempre). -#}
-{% macro ico(name) -%}<svg viewBox="0 0 24 24" aria-hidden="true">{% if name == 'edit' %}<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>{% elif name == 'out' %}<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v6H4V6h6"/>{% elif name == 'trash' %}<path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>{% endif %}</svg>{%- endmacro %}
+{% macro ico(name) -%}<svg viewBox="0 0 24 24" aria-hidden="true">{% if name == 'edit' %}<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>{% elif name == 'out' %}<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v6H4V6h6"/>{% elif name == 'up' %}<path d="M12 19V5M5 12l7-7 7 7"/>{% elif name == 'down' %}<path d="M12 5v14M19 12l-7 7-7-7"/>{% elif name == 'trash' %}<path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>{% endif %}</svg>{%- endmacro %}
 {% macro help_tip(text) -%}
 <span class="chart-tooltip-anchor"><button type="button" class="activity-kpi__info" aria-label="{{ text }}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.8v.2"/></svg></button><span class="chart-tooltip"><p>{{ text }}</p></span></span>
 {%- endmacro %}
 <script type="application/json" id="ct-links">{{ links | tojson | replace("</", "<\\/") }}</script>
+<script type="application/json" id="ct-vlinks">{{ visual_links | tojson | replace("</", "<\\/") }}</script>
 <div class="dashboard-sections" data-dashboard-key="cchh-cartelera-accesos">
   <details class="dashboard-section" data-section-id="accesos" data-persist-collapse open>
     <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Accesos directos</span>
@@ -36,10 +37,55 @@
       {% endif %}
     </div>
   </details>
+  {#- Accesos visuales (flyers clickeables): MISMA pestaña, tabla, diálogo y confirmaciones; la imagen pasa por el servicio multimedia de
+      Cartelera (original guardado, representación WebP para mostrar). Se ven en Novedades debajo de los accesos directos, en todas las ediciones. -#}
+  <details class="dashboard-section" data-section-id="accesos-visuales" data-persist-collapse open>
+    <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Accesos visuales</span>
+      {{ help_tip("Flyers clickeables (por ejemplo Carga de horas, Referidos o Licencias). Se muestran en Novedades debajo de los accesos directos, en una grilla de tres, sin textos encima: la imagen completa es el enlace.") }}
+      <span class="dashboard-section__count">{{ visual_links | length }} acceso{{ '' if visual_links | length == 1 else 's' }} visual{{ '' if visual_links | length == 1 else 'es' }}</span>
+      <button type="button" class="btn-secondary btn-sm ct-vl-new" data-vl-new>+ Nuevo acceso visual</button></summary>
+    <div class="dashboard-section__body">
+      {% if visual_links %}
+      {% call dw_table('accesos-visuales', [{'key': 'imagen', 'label': 'Imagen', 'width': '96px'}, {'key': 'alt', 'label': 'Texto alternativo', 'width': '34%'}, {'key': 'enlace', 'label': 'Enlace', 'width': '40%'}], actions_width='190px') %}
+        {% for v in visual_links %}
+        <tr>
+          <td class="center" data-column-key="imagen"><img class="ct-vl-thumb" src="/cartelera/media/{{ v.image }}/thumb" alt=""></td>
+          <td class="left row-label" data-column-key="alt" title="{{ v.alt }}"><strong>{{ v.alt }}</strong></td>
+          <td class="left row-label" data-column-key="enlace" title="{{ v.url }}">{{ v.url }}</td>
+          <td class="center"><div class="dw-row-actions">
+            <button type="button" class="table-action-btn chart-tooltip-anchor" data-vl-move="{{ loop.index0 }}" data-dir="-1" aria-label="Subir {{ v.alt }}"{% if loop.first %} disabled{% endif %}>{{ ico('up') }}<span class="chart-tooltip" aria-hidden="true"><p>Subir</p></span></button>
+            <button type="button" class="table-action-btn chart-tooltip-anchor" data-vl-move="{{ loop.index0 }}" data-dir="1" aria-label="Bajar {{ v.alt }}"{% if loop.last %} disabled{% endif %}>{{ ico('down') }}<span class="chart-tooltip" aria-hidden="true"><p>Bajar</p></span></button>
+            <a href="{{ v.url }}" target="_blank" rel="noopener" class="table-action-btn chart-tooltip-anchor" aria-label="Abrir enlace">{{ ico('out') }}<span class="chart-tooltip" aria-hidden="true"><p>Abrir enlace</p></span></a>
+            <button type="button" class="table-action-btn chart-tooltip-anchor" data-vl-edit="{{ loop.index0 }}" aria-label="Editar {{ v.alt }}">{{ ico('edit') }}<span class="chart-tooltip" aria-hidden="true"><p>Editar</p></span></button>
+            <button type="button" class="table-action-btn table-action-btn--danger chart-tooltip-anchor" data-vl-del="{{ loop.index0 }}" aria-label="Eliminar {{ v.alt }}">{{ ico('trash') }}<span class="chart-tooltip" aria-hidden="true"><p>Eliminar</p></span></button>
+          </div></td>
+        </tr>
+        {% endfor %}
+      {% endcall %}
+      {% else %}
+      <div class="dashboard-empty" data-empty-kind="dataset_empty"><span class="dashboard-empty__label">Sin accesos visuales</span><p>Agregá el primero con «+ Nuevo acceso visual».</p></div>
+      {% endif %}
+    </div>
+  </details>
 </div>
 
 {# Guardado: el MISMO formulario de siempre (listas title/group/url + revisión), armado con la lista completa. #}
 <form method="post" action="/cchh/cartelera/accesos" id="ln-save" hidden><input type="hidden" name="revision" value="{{ links_revision or '' }}"></form>
+<form method="post" action="/cchh/cartelera/accesos/visuales" id="vl-save" hidden><input type="hidden" name="revision" value="{{ links_revision or '' }}"></form>
+<dialog class="dw-confirm" id="vl-dialog" aria-labelledby="vl-dialog-title">
+  <form class="tree-feedback-form" method="dialog">
+    <div class="dw-confirm__body">
+      <h2 class="dw-confirm__title" id="vl-dialog-title">Nuevo acceso visual</h2>
+      <div class="feedback-field"><label for="vl-file">Imagen</label>
+        <div class="ct-vl-pick"><img class="ct-vl-preview" data-vl-preview alt="" hidden><input id="vl-file" type="file" accept="image/jpeg,image/png,image/webp"><span class="field-hint" data-vl-status></span></div>
+        <p class="field-hint">Se usa la imagen tal cual (sin recortes ni textos agregados). Recomendado: la misma proporción para todos los accesos.</p></div>
+      <div class="feedback-field"><label for="vl-url">Enlace</label><input id="vl-url" type="url" required placeholder="https://…"></div>
+      <div class="feedback-field"><label for="vl-alt">Texto alternativo</label><input id="vl-alt" type="text" maxlength="160" required placeholder="Qué abre el acceso (lo leen los lectores de pantalla)"></div>
+      <p class="field-hint" data-vl-error hidden></p>
+    </div>
+    <div class="dw-confirm__actions"><button type="button" class="btn-secondary" data-vl-cancel>Cancelar</button><button type="submit" class="btn-primary" data-vl-ok>Agregar</button></div>
+  </form>
+</dialog>
 <dialog class="dw-confirm" id="ln-dialog" aria-labelledby="ln-dialog-title">
   <form class="tree-feedback-form" method="dialog">
     <div class="dw-confirm__body">
@@ -86,5 +132,71 @@
     save(list);
   });
 })();
+// Accesos visuales: mismo patrón (lista completa + revisión). La imagen se sube al servicio multimedia de Cartelera al elegirla (mismo
+// camino que Novedades y Galería); el acceso guarda solo su referencia.
+(() => {
+  const items = JSON.parse(document.getElementById("ct-vlinks").textContent || "[]");
+  const dlg = document.getElementById("vl-dialog"), f = dlg.querySelector("form");
+  const prev = dlg.querySelector("[data-vl-preview]"), status = dlg.querySelector("[data-vl-status]"), err = dlg.querySelector("[data-vl-error]");
+  let editing = null, image = "", uploading = false;
+  const save = list => {
+    const form = document.getElementById("vl-save");
+    list.forEach(v => ["image", "url", "alt"].forEach(k => { const i = document.createElement("input"); i.type = "hidden"; i.name = k; i.value = v[k] || ""; form.appendChild(i); }));
+    form.submit();
+  };
+  const showErr = msg => { err.textContent = msg || ""; err.hidden = !msg; };
+  const open = idx => {
+    editing = idx; const v = idx == null ? {} : items[idx];
+    f.reset(); image = v.image || ""; showErr(""); status.textContent = "";
+    prev.hidden = !image; if (image) prev.src = `/cartelera/media/${image}/thumb`; else prev.removeAttribute("src");
+    f.querySelector("#vl-url").value = v.url || ""; f.querySelector("#vl-alt").value = v.alt || "";
+    dlg.querySelector("#vl-dialog-title").textContent = idx == null ? "Nuevo acceso visual" : "Editar acceso visual";
+    dlg.querySelector("[data-vl-ok]").textContent = idx == null ? "Agregar" : "Guardar cambios";
+    dlg.showModal();
+  };
+  f.querySelector("#vl-file").addEventListener("change", async e => {
+    const file = e.target.files[0]; if (!file) return;
+    uploading = true; showErr(""); status.textContent = "Subiendo…"; dlg.querySelector("[data-vl-ok]").disabled = true;
+    try {
+      const token = window.dwCarteleraWriteToken ? (await window.dwCarteleraWriteToken({ interactive: true })) || "" : "";
+      const fd = new FormData(); fd.append("file", file); fd.append("scope", "novedades"); fd.append("write_token", token);
+      const r = await fetch("/cchh/cartelera/media", { method: "POST", body: fd, credentials: "same-origin" });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.id) throw new Error(j.error || "No se pudo subir la imagen.");
+      image = j.id; prev.src = `/cartelera/media/${image}/thumb`; prev.hidden = false; status.textContent = "Imagen lista.";
+    } catch (ex) { status.textContent = ""; showErr(ex.message); e.target.value = ""; }
+    uploading = false; dlg.querySelector("[data-vl-ok]").disabled = false;
+  });
+  document.addEventListener("click", e => {
+    const b = e.target.closest("[data-vl-new],[data-vl-edit],[data-vl-del],[data-vl-cancel],[data-vl-move]"); if (!b) return;
+    if (b.matches("[data-vl-new]")) { e.preventDefault(); open(null); }
+    else if (b.matches("[data-vl-edit]")) open(+b.dataset.vlEdit);
+    else if (b.matches("[data-vl-cancel]")) dlg.close();
+    else if (b.matches("[data-vl-move]")) {
+      const i = +b.dataset.vlMove, j = i + +b.dataset.dir, list = items.slice();
+      if (j < 0 || j >= list.length) return;
+      [list[i], list[j]] = [list[j], list[i]]; save(list);
+    } else {
+      const v = items[+b.dataset.vlDel];
+      dwConfirm({ title: "Eliminar acceso visual", message: `¿Eliminar «${v.alt}»? Deja de verse en la Cartelera (la imagen no se borra).`, confirmLabel: "Eliminar" })
+        .then(ok => { if (ok) save(items.filter((_, i) => i !== +b.dataset.vlDel)); });
+    }
+  });
+  f.addEventListener("submit", e => {
+    e.preventDefault();
+    if (uploading) return;
+    if (!image) { showErr("Elegí una imagen."); return; }
+    const row = { image, url: f.querySelector("#vl-url").value.trim(), alt: f.querySelector("#vl-alt").value.trim() };
+    if (!/^https:\/\//.test(row.url)) { showErr("El enlace tiene que empezar con https://"); return; }
+    const list = items.slice(); if (editing == null) list.push(row); else list[editing] = row;
+    save(list);
+  });
+})();
 </script>
+<style>
+  .ct-vl-new { margin-left: auto; }
+  .ct-vl-thumb { display: block; width: 56px; height: 56px; object-fit: contain; border-radius: 6px; border: 1px solid var(--border, #ddd); background: var(--surface, #fff); }
+  .ct-vl-pick { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .ct-vl-preview { width: 72px; height: 72px; object-fit: contain; border-radius: 8px; border: 1px solid var(--border, #ddd); }
+</style>
 {% endblock %}

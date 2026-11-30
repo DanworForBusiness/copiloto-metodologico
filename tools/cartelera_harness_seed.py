@@ -129,8 +129,30 @@ def seed() -> None:
     svc.save_links(None, [{"title": "Política de licencias", "group": "Políticas", "url": "https://www.danwor.com/"},
                           {"title": "Solicitud de vacaciones", "group": "Formularios", "url": "https://www.danwor.com/"},
                           {"title": "Beneficios corporativos", "group": "Beneficios", "url": "https://www.danwor.com/"}], actor)
+    seed_visual_links(actor)
     seed_social()
     print("[harness] Cartelera Virtual sembrada: 3 ediciones (publicada, anterior y programada), 7 cumpleaños (3 saludos: publicado, programado y borrador), institucional y accesos directos")
+
+
+# Accesos visuales: los flyers ORIGINALES de Capital Humano y sus enlaces NO viven en el repositorio. Si existe (fuera de git) la carpeta
+# `_handoffs/cartelera_accesos_visuales/` del directorio de lanzamiento con un `accesos.json` ([{"file", "url", "alt"}, …]) junto a las
+# imágenes, el arnés los carga por el MISMO servicio multimedia y la MISMA configuración global que usa la pestaña Accesos directos.
+# Sin esa carpeta la sección simplemente no se muestra.
+def seed_visual_links(actor: str) -> None:
+    import json
+    from pathlib import Path
+    from webapp.services import cartelera_media as media, cartelera_service as svc
+    folder = next((d for d in (Path.cwd() / "_handoffs" / "cartelera_accesos_visuales",
+                               Path(__file__).resolve().parent.parent / "_handoffs" / "cartelera_accesos_visuales") if (d / "accesos.json").is_file()), None)
+    items = []
+    for row in json.loads((folder / "accesos.json").read_text(encoding="utf-8")) if folder else []:
+        f = folder / str(row.get("file") or "")
+        if f.is_file():
+            rec = media.ingest(f.read_bytes(), scope="novedades", actor=actor, filename=f.name)
+            items.append({"image": rec["id"], "url": row.get("url", ""), "alt": row.get("alt", "")})
+    if items:
+        svc.save_visual_links(svc.site_revision(), items, actor)
+    print(f"[harness] accesos visuales: {len(items)} desde {folder or '(sin _handoffs/cartelera_accesos_visuales/accesos.json)'}")
 
 
 def seed_social() -> None:

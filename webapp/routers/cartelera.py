@@ -589,7 +589,7 @@ def links_page(request: Request):
     if redirect:
         return redirect
     return templates.TemplateResponse(request=request, name="human_capital/cartelera_accesos.html", headers=_NO_STORE, context=_shell(
-        request, user, "accesos", links=svc.site_links(), links_revision=svc.site_revision()))
+        request, user, "accesos", links=svc.site_links(), visual_links=svc.site_visual_links(), links_revision=svc.site_revision()))
 
 
 @router.post(f"{BASE}/accesos", include_in_schema=False)
@@ -604,6 +604,21 @@ async def links_save(request: Request):
     except _ERRORS as exc:
         return _back(f"{BASE}/accesos", error=str(exc) if isinstance(exc, svc.CarteleraValidationError) else _storage_message(exc))
     return _back(f"{BASE}/accesos", ok="Accesos directos guardados.")
+
+
+@router.post(f"{BASE}/accesos/visuales", include_in_schema=False)
+async def visual_links_save(request: Request):
+    """Accesos visuales: misma pestaña, misma guarda, mismo patrón (lista completa + revisión del documento del sitio)."""
+    user = _admin_write(request)
+    form = await request.form()
+    images, urls, alts = form.getlist("image"), form.getlist("url"), form.getlist("alt")
+    revision = form.get("revision")
+    items = [{"image": i, "url": u, "alt": a} for i, u, a in zip(images, urls, alts)]
+    try:
+        svc.save_visual_links(int(revision) if revision else None, items, _actor(user))
+    except _ERRORS as exc:
+        return _back(f"{BASE}/accesos", error=str(exc) if isinstance(exc, svc.CarteleraValidationError) else _storage_message(exc))
+    return _back(f"{BASE}/accesos", ok="Accesos visuales guardados.")
 
 
 # ── portal de consumo (standalone) ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -659,7 +674,7 @@ def _social_context(user: dict | None, ctx: dict, *, social_on: bool) -> dict:
     # vez en el servidor. La aprobación previa depende solo de la categoría.
     out = {"social_on": social_on, "social": {}, "can_publish_official": social.can_publish_official(user), "social_reactions": social.REACTIONS, "social_when": social.fmt_when,
            "me": social.uid(user or {}), "me_name": social.uname(user or {}), "notif_unseen": 0, "social_names": {},
-           "community_count": sum(1 for p in social.list_posts() if social.post_state(p) == "published"),
+           "community_count": sum(1 for p in social.list_posts() if social.post_state(p) == "published") + len(social.greeting_projections()),
            "social_categories": social.CATEGORIES, "social_categories_by_id": social.CATEGORY_BY_ID, "social_post_state": social.post_state,
            "social_post_json": social.post_json, "social_render": social.render_text, "social_rules": social.RULES,
            "social_wall_types": social.WALL_TYPES, "social_poll": lambda p: social.poll_state(p, user, False)}
@@ -670,7 +685,7 @@ def _social_context(user: dict | None, ctx: dict, *, social_on: bool) -> dict:
     targets = sorted(social.item_targets(ctx.get("edition"))) if ctx.get("page") == "novedades" else []
     if ctx.get("greeting"):
         targets.append(f"greeting:{ctx['greeting']['id']}")
-    targets += [f"post:{p['id']}" for p in ctx.get("posts") or []]
+    targets += [p.get("target") or f"post:{p['id']}" for p in ctx.get("posts") or []]   # saludos proyectados: su propia conversación
     out["social"] = social.snapshot(targets, user, False, names)
     out["notif_unseen"] = hub_inbox.unread_count(user)                         # contador COMPARTIDO con la campana del Hub
     out["social_names"] = names
@@ -686,7 +701,7 @@ def _render_portal(request: Request, page: str, *, edition: dict | None = None, 
            "urls": _portal_urls(edition, "general" if edit_mode else context),
            # Vista del colaborador del editor: experiencia limpia, sin ningún control administrativo.
            "clean_view": clean_view,
-           "edition": edition, "links": svc.site_links(), "brand_logo_url": BRAND_LOGO_URL,
+           "edition": edition, "links": svc.site_links(), "visual_links": svc.site_visual_links(), "brand_logo_url": BRAND_LOGO_URL,
            "editions": svc.visible_editions(), "inst": svc.institutional(), "org_tree": svc.org_tree, "today_month": svc.month_key(),
            # Nosotros de ESTA edición (herencia institucional + personalizaciones); sin edición en contexto, la vigente.
            "about": svc.about_view(edition if edition is not None else svc.current_edition()),

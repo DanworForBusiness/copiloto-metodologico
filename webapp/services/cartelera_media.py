@@ -73,6 +73,19 @@ def meta(media_id: str) -> dict | None:
         return None
 
 
+def display_dims(media_id: str) -> tuple[int, int] | None:
+    """Ancho × alto de la representación `display` (la que muestra el portal): el original acotado a DISPLAY_MAX, misma proporción."""
+    rec = meta(media_id) if valid_id(media_id or "") else None
+    try:
+        w, h = int(rec["width"]), int(rec["height"])
+    except (TypeError, KeyError, ValueError):
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    k = min(1.0, DISPLAY_MAX / max(w, h))
+    return max(1, round(w * k)), max(1, round(h * k))
+
+
 def variant_bytes(media_id: str, variant: str) -> tuple[bytes, str] | None:
     """Bytes de una representación de consumo (`display`/`thumb`, WebP). Nunca el original (no se distribuye)."""
     if variant not in ("display", "thumb") or not valid_id(media_id):

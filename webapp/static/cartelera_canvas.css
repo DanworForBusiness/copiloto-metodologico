@@ -114,3 +114,27 @@ button.ct-kind:hover { filter: brightness(.95); outline: 1px dashed var(--gold);
 .ct-img-tools .btn { background: var(--surface); }
 .cart-banner img.is-uploading { opacity: .45; }
 .ct-banner-tools [hidden] { display: none; }
+
+/* Cuerpo con formato básico (`cartelera_rich.js`): placeholder aunque el editor deje un renglón vacío, y UNA barra flotante sobre el texto
+   que se está editando (posición absoluta: no ocupa lugar ni mueve la grilla). Mismo lenguaje que `.ct-item-tools`. */
+.item-rt.ct-edit { position: relative; }
+.item-rt.ct-edit.is-empty::before { content: attr(data-ph); position: absolute; left: 0; top: 0; color: var(--muted); font-weight: 400; font-style: italic; pointer-events: none; }
+.ct-layout .item > .item-rt.ct-ro:empty { display: none; }
+.ct-rtbar { position: absolute; z-index: 20; display: flex; align-items: center; gap: 2px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); box-shadow: 0 4px 14px rgba(0,0,0,.12); }
+.ct-rtbar[hidden] { display: none; }
+.ct-rtbar .icon-btn { width: 28px; height: 28px; }
+.ct-rtbar__sep { width: 1px; height: 18px; margin: 0 3px; background: var(--line); }
+
+/* Tamaño de la imagen: slider en la MISMA barra de Cambiar / Quitar; la barra se centra sobre la imagen (una imagen chica no la recorta). */
+.ct-img.item-fig { overflow: visible; }
+.ct-img .item-img { border-radius: 8px; }
+.ct-img-tools { left: 50%; right: auto; transform: translateX(-50%); white-space: nowrap; align-items: center; }
+.ct-img-scale { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 4px 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 12px; font-weight: 600; }
+.ct-img-scale input[type=range] { width: 110px; accent-color: var(--gold); cursor: pointer; }
+.ct-img-scale output { min-width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
+.ct-img-scale .icon-btn { width: 24px; height: 24px; }
+.ct-img-scale .icon-btn svg { width: 14px; height: 14px; }
+/* Distribución de proyectos: selector compacto en la cabecera de la sección (edición y Ordenar). */
+.ct-lay { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.ct-lay select { font: inherit; font-weight: 600; color: var(--text); padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); cursor: pointer; }
+.ct-lay select:hover, .ct-lay select:focus { border-color: var(--gold); }

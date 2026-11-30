@@ -91,3 +91,17 @@
 
 /* Saludo de cumpleaños: el campo para saludar va arriba y siempre a la vista; la acción no se parte en dos líneas */
 .ct-greet .cinput .btn { white-space: nowrap; }
+
+/* Reacciones sobre comentarios y respuestas: el MISMO selector, como acción de texto en la línea de acciones; la propia, en su color. */
+.ct-rx--cmt { vertical-align: middle; }
+.cmt .acts .ct-rx--cmt > .ct-rx-main[aria-pressed="true"] { color: var(--rx-c); }
+.ct-rx--cmt .ct-rx-picker { gap: 4px; padding: 5px 7px; }
+.ct-rx--cmt .ct-rx-opt { width: 32px; height: 32px; }
+.ct-rx-sum--cmt { margin-left: 0; gap: 4px; font-size: 11px; color: var(--muted); }
+.ct-rx-sum--cmt .ct-rx-ic { width: 16px; height: 16px; }
+.ct-rx-sum--cmt .ct-rx-ic svg { width: 9px; height: 9px; }
+/* Respuesta en el lugar: el campo queda debajo de la conversación respondida, con la sangría de las respuestas. */
+[data-sx-composer].is-reply { margin-left: 36px; }
+/* Comentario retirado o eliminado que conserva respuestas: marcador sin texto. */
+.ct-cmt-gone .bub { background: transparent; border: 1px dashed var(--line); color: var(--muted); font-style: italic; }
+.ct-cmt-gone .avatar { background: var(--surface-2); }

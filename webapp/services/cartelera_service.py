@@ -21,7 +21,7 @@ import re
 import uuid
 from datetime import date, datetime, timezone
 
-from webapp.services import cartelera_media as media, cartelera_repository as repo
+from webapp.services import cartelera_media as media, cartelera_repository as repo, cartelera_rich as rich
 from webapp.services.busqueda_repository import BUSINESS_TZ
 
 MONTHS = ("Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre")
@@ -29,7 +29,7 @@ MONTHS = ("Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agost
 # Secciones de cada edición (orden por defecto). `kind`: general (ítems con título, texto y enlace) · projects (proyectos del mes) ·
 # birthdays (calendario automático, sin ítems) · links (ítems + accesos directos globales, siempre al final).
 SECTIONS = (
-    {"key": "comunicados", "title": "Comunicados", "kind": "general"},
+    {"key": "comunicados", "title": "Nota principal", "kind": "general"},          # clave histórica: solo cambia el título visible
     {"key": "proyectos", "title": "Novedades de proyectos", "kind": "projects"},
     {"key": "bienestar", "title": "Bienestar y calidad de vida", "kind": "general"},
     {"key": "aprendizaje", "title": "Aprendizaje e innovación", "kind": "general"},
@@ -41,6 +41,7 @@ SECTION_BY_KEY = {s["key"]: s for s in SECTIONS}
 
 STATE_LABELS = {"draft": "Borrador", "scheduled": "Programada", "published": "Publicada", "withdrawn": "Retirada"}
 GENERAL_FIELDS = ("title", "body", "link", "link_label", "image")          # image = id del servicio multimedia (opcional)
+# + `body_rich` (opcional): cuerpo con formato básico como bloques constreñidos (`cartelera_rich`); `body` se DERIVA de él en el servidor.
 # Distribución horizontal: un contenido general puede llevar `"beside": True` = «a la derecha del anterior». Es preferencia de composición:
 # solo aplica en secciones SIN ancho completo (ahí la sección pasa a ocupar la fila y sus contenidos van en dos columnas); con ancho completo
 # se ignora pero se conserva. Efectiva solo si hay un anterior que no esté ya a la derecha (`beside_layout`).
@@ -52,6 +53,55 @@ def beside_layout(items: list[dict]) -> list[str]:
     for i, it in enumerate(items or []):
         eff.append(bool(it.get("beside")) and i > 0 and not eff[i - 1])
     return ["right" if e else ("left" if i + 1 < len(eff) and eff[i + 1] else "full") for i, e in enumerate(eff)]
+# Tamaño de PRESENTACIÓN de la imagen de un contenido general (`image_scale`, % del tamaño de siempre): solo se guarda si es menor a 100.
+# El archivo nunca cambia: la escala es una preferencia visual que el portal aplica con CSS (mismas reglas en edición, vista previa y portal).
+IMAGE_SCALE_MIN, IMAGE_SCALE_STEP = 30, 5
+IMAGE_MAX_HEIGHT = 520                                                     # alto máximo de siempre de `.item-img` (cartelera_portal.css)
+# Distribución de la sección de proyectos (`layout`): ausente = automática (la de siempre); "balanced" = filas parejas de hasta 3 tiles
+# que ocupan todo el ancho; "2" / "3" = columnas fijas. En pantallas chicas siempre se apila.
+PROJECT_LAYOUTS = {"balanced": "Equilibrada", "2": "2 por fila", "3": "3 por fila"}
+
+
+def image_scale(value) -> int:
+    """Escala válida (30–100, de a 5); cualquier otro valor → 100 (tamaño de siempre)."""
+    try:
+        v = int(round(float(value) / IMAGE_SCALE_STEP) * IMAGE_SCALE_STEP)
+    except (TypeError, ValueError):
+        return 100
+    return v if IMAGE_SCALE_MIN <= v <= 100 else 100
+
+
+def _image_scale_field(row: dict, image: str) -> dict:
+    v = image_scale(row.get("image_scale")) if image else 100
+    return {"image_scale": v} if v < 100 else {}
+
+
+def image_figure(item: dict) -> dict:
+    """Presentación de la imagen de un contenido: escala y dimensiones de la representación `display` (para que el contenedor mida lo mismo
+    que la imagen escalada, sin bandas vacías). Sin escala (o sin metadatos) → presentación de siempre."""
+    s = image_scale(item.get("image_scale")) if item.get("image") else 100
+    dims = media.display_dims(item["image"]) if item.get("image") else None
+    if s >= 100 or not dims:
+        return {"scale": 100, "style": ""}
+    w, h = dims
+    return {"scale": s, "style": f"--s:{s / 100:.2f};--ar:{w / h:.4f};--nw:{w}"}
+
+
+def project_layout(value) -> str:
+    return value if value in PROJECT_LAYOUTS else ""
+
+
+def balanced_spans(n: int) -> list[int]:
+    """Equilibrada: filas parejas de hasta 3 (4 → 2+2, 5 → 3+2, 7 → 3+2+2, 8 → 3+3+2) sobre una grilla de 6 columnas: cada tile ocupa
+    6 / (tiles de su fila), así ocupan todo el ancho. Espejo de `balancedSpans` en `cartelera_canvas.js`."""
+    if n <= 0:
+        return []
+    rows = -(-n // 3)
+    base, extra = divmod(n, rows)
+    sizes = [base + 1] * extra + [base] * (rows - extra)
+    return [6 // k for k in sizes for _ in range(k)]
+
+
 PROJECT_FIELDS = ("project_id", "project_name", "client_name", "kind", "service", "tech", "body", "team", "thanks", "link")
 _MONTH = re.compile(r"^(20\d{2})-(0[1-9]|1[0-2])$")
 _URL = re.compile(r"^https://[^\s<>\"]+$")
@@ -156,7 +206,8 @@ def normalize_sections(sections) -> list[dict]:
         key = (sec or {}).get("key")
         if key in SECTION_BY_KEY and key not in seen:
             seen.add(key)
-            out.append({"key": key, "items": list(sec.get("items") or []), "wide": bool(sec.get("wide"))})
+            out.append({"key": key, "items": list(sec.get("items") or []), "wide": bool(sec.get("wide")),
+                        **({"layout": sec["layout"]} if project_layout(sec.get("layout")) else {})})
     for s in SECTIONS:
         if s["key"] not in seen:
             out.append({"key": s["key"], "items": [], "wide": False})
@@ -313,7 +364,7 @@ def copy_edition(source_month: str, month: str, actor: str) -> dict:
         raise repo.CarteleraNotFoundError(source_month)
     if repo.get("editions", month):
         raise CarteleraValidationError(f"Ya existe la edición de {month_label(month)}.")
-    sections = [{"key": s["key"], "wide": bool(s.get("wide")),
+    sections = [{"key": s["key"], "wide": bool(s.get("wide")), **({"layout": s["layout"]} if project_layout(s.get("layout")) else {}),
                  "items": [{**{k: v for k, v in it.items() if k != "id"}, "id": uuid.uuid4().hex[:12]} for it in s.get("items") or []]}
                 for s in source["sections"]]
     fields = {"month": month, "title": source.get("title", ""), "subtitle": source.get("subtitle", ""), "state": "draft",
@@ -344,9 +395,10 @@ def _items_from_form(kind: str, rows: list[dict]) -> list[dict]:
             if not (item["project_id"] and item["project_name"]):
                 raise CarteleraValidationError("Cada proyecto del mes tiene que elegirse desde Operaciones.")
         else:
-            item = {"title": _text(row.get("title"), limit=200), "body": _text(row.get("body")),
+            item = {"title": _text(row.get("title"), limit=200), **_general_body(row),
                     "link": _url(row.get("link")), "link_label": _text(row.get("link_label"), limit=120),
                     "image": media_ref(row.get("image"))}
+            item.update(_image_scale_field(row, item["image"]))
             if not (item["title"] or item["body"]):
                 continue                                                  # fila vacía: se descarta, no es un error
             if row.get("beside") is True:                                 # «a la derecha del anterior» (solo se guarda si está activo)
@@ -354,6 +406,36 @@ def _items_from_form(kind: str, rows: list[dict]) -> list[dict]:
         item["id"] = str(row.get("id") or uuid.uuid4().hex[:12])[:24]
         items.append(item)
     return items
+
+
+def _layout_field(meta: dict, sec: dict) -> dict:
+    """Distribución elegida para la sección de proyectos (solo si no es la automática)."""
+    v = project_layout(sec.get("layout")) if meta["kind"] == "projects" else ""
+    return {"layout": v} if v else {}
+
+
+def _general_body(row: dict) -> dict:
+    """Cuerpo de un contenido general. Con `body_rich` (lista), el texto plano se DERIVA de ese mismo contenido (el `body` recibido se ignora:
+    una sola fuente de verdad); sin formato efectivo se guarda solo `body`, igual que un artículo histórico. Sin `body_rich`, como siempre."""
+    if not isinstance(row.get("body_rich"), list):
+        return {"body": _text(row.get("body"))}
+    try:
+        blocks = rich.clean(row["body_rich"])
+    except rich.RichLimitError as exc:
+        raise CarteleraValidationError(str(exc)) from exc
+    if rich.text_length(blocks) > MAX_TEXT:
+        raise CarteleraValidationError(f"Un texto supera el máximo de {MAX_TEXT} caracteres.")
+    body = rich.plain(blocks)
+    return {"body": body} if rich.is_plain(blocks) else {"body": body, "body_rich": blocks}
+
+
+def _draft_general_body(row: dict, clip) -> dict:
+    """`_general_body` sin validar (borradores recuperados): recorta en lugar de rechazar."""
+    blocks = rich.clean(row.get("body_rich"), strict=False)
+    if blocks is None:
+        return {"body": clip(row.get("body"))}
+    body = clip(rich.plain(blocks))
+    return {"body": body} if rich.is_plain(blocks) else {"body": body, "body_rich": blocks}
 
 
 def save_content(month: str, revision: int, *, title: str, subtitle: str, sections: list[dict], actor: str, home: dict | None = None,
@@ -374,7 +456,8 @@ def _clean_content(title: str, subtitle: str, sections: list[dict], home: dict |
         if not meta:
             continue
         items = [] if meta["kind"] == "birthdays" else _items_from_form(meta["kind"], sec.get("items") or [])
-        clean.append({"key": meta["key"], "wide": bool(sec.get("wide")) and meta["kind"] == "general", "items": items})
+        clean.append({"key": meta["key"], "wide": bool(sec.get("wide")) and meta["kind"] == "general", "items": items,
+                      **_layout_field(meta, sec)})
     out = {"title": _text(title, limit=160), "subtitle": _text(subtitle, limit=300), "sections": normalize_sections(clean)}
     if home is not None:                                                    # sin `home` (p. ej. modo Ordenar) se conserva el guardado
         out["home"] = {**((edition or {}).get("home") or {}), **_clean_home(home)}
@@ -401,9 +484,12 @@ def draft_edition(month: str, *, title: str, subtitle: str, sections: list[dict]
         fields = PROJECT_FIELDS if meta["kind"] == "projects" else GENERAL_FIELDS
         items = [] if meta["kind"] == "birthdays" else [
             {**{k: clip(row.get(k)) for k in fields}, "id": clip(row.get("id"), 24) or uuid.uuid4().hex[:12],
+             **(_draft_general_body(row, clip) if meta["kind"] != "projects" else {}),
+             **(_image_scale_field(row, clip(row.get("image"))) if meta["kind"] != "projects" else {}),
              **({"beside": True} if meta["kind"] != "projects" and row.get("beside") is True else {})}
             for row in (sec.get("items") or []) if isinstance(row, dict)]
-        clean.append({"key": meta["key"], "wide": bool(sec.get("wide")) and meta["kind"] == "general", "items": items})
+        clean.append({"key": meta["key"], "wide": bool(sec.get("wide")) and meta["kind"] == "general", "items": items,
+                      **_layout_field(meta, sec)})
     draft = {**edition, "title": clip(title, 160), "subtitle": clip(subtitle, 300), "sections": normalize_sections(clean)}
     if home is not None:
         draft["home"] = {**(edition.get("home") or {}), **_clean_home(home, lambda v: clip(v, HOME_LIMIT))}
@@ -1086,6 +1172,32 @@ def site_links() -> list[dict]:
 def site_revision() -> int | None:
     doc = repo.get("settings", "site")
     return int(doc["revision"]) if doc else None
+
+
+MAX_VISUAL_LINKS = 12
+
+
+def site_visual_links() -> list[dict]:
+    """Accesos VISUALES (flyers clickeables): configuración global, como los accesos directos (no dependen de la edición). Solo los que
+    conservan una imagen válida del servicio multimedia."""
+    return [v for v in (repo.get("settings", "site") or {}).get("visual_links") or [] if media_ref(v.get("image"))]
+
+
+def save_visual_links(revision: int | None, items: list[dict], actor: str) -> dict:
+    """Guarda la lista completa (orden incluido) con la revisión vigente del documento del sitio. Cada acceso: imagen + enlace https + texto
+    alternativo. No toca los accesos directos (`links`): el repositorio fusiona los campos."""
+    clean = []
+    for v in items:
+        image, url, alt = media_ref(v.get("image")), _url(v.get("url")), _text(v.get("alt"), limit=160)
+        if not (image or url or alt):
+            continue
+        if not (image and url and alt):
+            raise CarteleraValidationError("Cada acceso visual necesita imagen, enlace y texto alternativo.")
+        clean.append({"image": image, "url": url, "alt": alt})
+    if len(clean) > MAX_VISUAL_LINKS:
+        raise CarteleraValidationError(f"Se admiten hasta {MAX_VISUAL_LINKS} accesos visuales.")
+    current = repo.get("settings", "site")
+    return repo.save("settings", "site", {"visual_links": clean, "updated_by": actor}, expected_revision=revision if current else None)
 
 
 def save_links(revision: int | None, links: list[dict], actor: str) -> dict:
