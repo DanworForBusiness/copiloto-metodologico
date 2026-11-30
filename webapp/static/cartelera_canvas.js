@@ -2,6 +2,8 @@
  *
  * El lienzo es la MISMA plantilla del portal (`cartelera/portal.html`); acá se edita sobre ella, como en Presentaciones/Estrategia:
  *   - textos: hojas `contenteditable="plaintext-only"` marcadas con `data-ct-f` (texto plano; Enter solo en las de varias líneas);
+ *     el cuerpo de los contenidos generales (`data-ct-rich`) admite formato básico: lo maneja `cartelera_rich.js` y viaja como `body_rich`
+ *     (bloques constreñidos, nunca HTML; el servidor deriva `body`);
  *   - estructura: herramientas `contenteditable=false` (`.ct-ed`) con los controles de la app original (`.btn sm`, `.icon-btn`, `.grip`) y su
  *     «modo ordenar» llevado al lienzo: arrastrar secciones y contenidos (también entre secciones compatibles) con `.dragging` / `.dropover`;
  *   - el MODELO que se guarda se lee del DOM en `serialize()` (nunca se guarda HTML).
@@ -19,7 +21,16 @@
 
   // ── modelo ←→ DOM ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
   const text = el => (el ? el.innerText.replace(/ /g, " ").replace(/\n{3,}/g, "\n\n").trim() : "");
-  const field = (item, f) => text($('[data-ct-f="' + f + '"]', item));
+  const Rich = () => window.CtRich;
+  // Cuerpo con formato: su texto plano es el MISMO que deriva el servidor (Destacado, vacío). El resto, texto plano como siempre.
+  const field = (item, f) => {
+    const el = $('[data-ct-f="' + f + '"]', item);
+    return el && el.hasAttribute("data-ct-rich") && Rich() ? Rich().plain(Rich().read(el)) : text(el);
+  };
+  function richOf(item) {
+    const el = $('[data-ct-f="body"][data-ct-rich]', item);
+    return el && Rich() ? { body_rich: Rich().read(el) } : {};
+  }
   function readItem(item, kind) {
     const link = (item.dataset.link || "").trim();
     if (kind === "projects") {
@@ -28,8 +39,9 @@
                service: field(item, "service"), tech: field(item, "tech"), body: field(item, "body"), team: field(item, "team"),
                thanks: field(item, "thanks"), link };
     }
-    return { id: item.dataset.id, title: field(item, "title"), body: field(item, "body"), link, link_label: link ? field(item, "link_label") : "",
+    return { id: item.dataset.id, title: field(item, "title"), body: field(item, "body"), ...richOf(item), link, link_label: link ? field(item, "link_label") : "",
              image: item.dataset.image || "",
+             ...(item.dataset.image && +item.dataset.imageScale < 100 ? { image_scale: +item.dataset.imageScale } : {}),
              ...(besideFlags(item.closest("[data-ct-items]")).get(item) ? { beside: true } : {}) };
   }
   function sections() { return $$("[data-ct-sec]", canvas); }
@@ -63,6 +75,7 @@
       ...(homeEls.length ? { home } : {}),
       ...(aboutEls.length ? { about } : {}),
       sections: sections().map(sec => ({ key: sec.dataset.ctSec, wide: sec.dataset.ctKind === "general" && sec.classList.contains("wide"),
+        ...(sec.dataset.ctKind === "projects" && sec.dataset.layout ? { layout: sec.dataset.layout } : {}),
         items: $$("[data-ct-item]", sec).map(it => readItem(it, sec.dataset.ctKind)) })),
     };
   }
@@ -97,8 +110,38 @@
     });
   }
 
+  // Equilibrada: filas parejas de hasta 3 sobre 6 columnas. Espejo de `cartelera_service.balanced_spans`.
+  function balancedSpans(n) {
+    if (n <= 0) return [];
+    const rows = Math.ceil(n / 3), base = Math.floor(n / rows), extra = n % rows, out = [];
+    for (let r = 0; r < rows; r++) { const k = base + (r < extra ? 1 : 0); for (let i = 0; i < k; i++) out.push(6 / k); }
+    return out;
+  }
+  function layoutProjects() {
+    sections().filter(sec => sec.dataset.ctKind === "projects").forEach(sec => {
+      const grid = $("[data-ct-items]", sec), lay = sec.dataset.layout || "";
+      if (!grid) return;
+      ["balanced", "2", "3"].forEach(k => grid.classList.toggle("lay-" + k, lay === k));
+      const items = $$("[data-ct-item]", grid), spans = lay === "balanced" ? balancedSpans(items.length) : [];
+      items.forEach((it, i) => { [2, 3, 6].forEach(n => it.classList.toggle("span-" + n, spans[i] === n)); });
+      const sel = $("[data-ct-layout]", sec); if (sel && sel.value !== lay) sel.value = lay;
+    });
+  }
+  // Tamaño de presentación de la imagen: escala + dimensiones de la imagen mostrada (el contenedor mide lo mismo que la imagen escalada).
+  function paintScale(item, value) {
+    const fig = $("[data-ct-img]", item); if (!fig) return;
+    const v = Math.min(100, Math.max(30, Math.round((+value || 100) / 5) * 5)), img = $("img", fig);
+    if (img && img.naturalWidth) { fig.style.setProperty("--ar", (img.naturalWidth / img.naturalHeight).toFixed(4)); fig.style.setProperty("--nw", img.naturalWidth); }
+    fig.style.setProperty("--s", (v / 100).toFixed(2));
+    fig.classList.toggle("is-scaled", v < 100);
+    if (v < 100) item.dataset.imageScale = v; else delete item.dataset.imageScale;
+    const r = $("[data-ct-scale]", fig), out = $("[data-ct-scale-out]", fig);
+    if (r && +r.value !== v) r.value = v;
+    if (out) out.textContent = v + "%";
+  }
   function refresh() {
     layoutBeside();
+    layoutProjects();
     let n = 0;
     const secs = sections();
     secs.forEach((sec, si) => {
@@ -202,6 +245,11 @@
     $$("[data-ct-f], [data-ct-mirror], [data-ct-home], [data-ct-about]", root).forEach(el => {
       if (el.dataset.ctWired) return;
       el.dataset.ctWired = "1";
+      if (el.hasAttribute("data-ct-rich")) {                                          // cuerpo con formato: pegado, soltar y barra en CtRich
+        if (el.isContentEditable && Rich()) Rich().attach(el, { onChange: changed, isInternalDrag: () => !!drag });
+        el.addEventListener("keydown", ev => { if (ev.key === "Escape") el.blur(); });
+        return;
+      }
       el.addEventListener("keydown", ev => {
         if (ev.key === "Enter" && !el.hasAttribute("data-multi")) { ev.preventDefault(); el.blur(); }
         if (ev.key === "Escape") el.blur();
@@ -272,7 +320,9 @@
         const res = await H2.uploadImage(file);
         fig.classList.remove("is-uploading"); URL.revokeObjectURL(local);
         if (!res || !res.id) { img.setAttribute("src", prev.src || ""); fig.hidden = prev.hidden; return; }      // nada confirmado
-        item.dataset.image = res.id; img.src = res.display; changed();
+        item.dataset.image = res.id; img.src = res.display;
+        img.addEventListener("load", () => paintScale(item, item.dataset.imageScale || 100), { once: true });
+        changed();
       });
       input.click(); return;
     }
@@ -301,7 +351,7 @@
     }
     if (a === "unimage") {
       const fig = $("[data-ct-img]", item);
-      delete item.dataset.image; if (fig) { fig.hidden = true; $("img", fig).setAttribute("src", ""); }
+      delete item.dataset.image; if (fig) { fig.hidden = true; $("img", fig).setAttribute("src", ""); paintScale(item, 100); }
       changed(); return;
     }
     if (a === "about-reset") {                                                      // Nosotros: vuelve al institucional (deja de personalizarse)
@@ -309,6 +359,7 @@
       if (el) { el.textContent = instText(el); aboutMark(el); changed(); }
       return;
     }
+    if (a === "scale-reset") { paintScale(item, 100); changed(); return; }
     if (a === "wide") { sec.classList.toggle("wide"); changed(); return; }
     if (a === "beside" || a === "unbeside") {                                       // distribución horizontal del contenido
       if (a === "beside") item.dataset.beside = "1"; else delete item.dataset.beside;
@@ -429,7 +480,15 @@
         else if (hash) { const t = document.getElementById(hash); if (t) t.scrollIntoView({ behavior: "smooth", block: "start" }); }
       }
     });
-    $$("select").forEach(s => { s.disabled = true; });
+    $$("select:not([data-ct-layout])").forEach(s => { s.disabled = true; });
+    document.addEventListener("input", ev => {
+      const r = ev.target.closest && ev.target.closest("[data-ct-scale]");
+      if (r) { paintScale(r.closest("[data-ct-item]"), r.value); changed(); }
+    });
+    document.addEventListener("change", ev => {
+      const sel = ev.target.closest && ev.target.closest("[data-ct-layout]");
+      if (sel) { sel.closest("[data-ct-sec]").dataset.layout = sel.value; changed(); }
+    });
     const vis = $("[data-ct-page]:not([hidden])"); if (vis) current = vis.dataset.ctPage;
     refresh();
     window.ctCanvas = {

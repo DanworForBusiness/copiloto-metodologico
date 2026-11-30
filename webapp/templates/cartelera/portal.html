@@ -20,6 +20,7 @@
   'x': 'M6 6l12 12M18 6L6 18', 'undo': 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11', 'search': 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4', 'clock': 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2'} -%}
 {%- set SECTION_ICON = {'comunicados': 'megaphone', 'proyectos': 'rocket', 'bienestar': 'heart', 'aprendizaje': 'bulb', 'cumpleanos': 'cake', 'otros': 'star', 'beneficios': 'gift'} -%}
 {%- from 'cartelera/_social.html' import social_block with context -%}
+{%- from 'partials/dw_icons.html' import DW_ICONS -%}
 {%- macro ic(name, cls='') -%}<svg class="svg {{ cls }}" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ ICONS.get(name, ICONS['star']) }}"/></svg>{%- endmacro -%}
 <!doctype html>
 {#- Identidad visual CLARA homologada, siempre: el portal NO hereda la preferencia de contenido del Hub (cookie `dw-content-theme`, que solo
@@ -39,7 +40,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap">
 <link rel="stylesheet" href="{{ url_for('static', path='cartelera_portal.css') }}?v={{ static_version }}">
 {% if social_on %}<link rel="stylesheet" href="{{ url_for('static', path='cartelera_social.css') }}?v={{ static_version }}"><script defer src="{{ url_for('static', path='cartelera_social.js') }}?v={{ static_version }}"></script>{% endif %}
-{% if edit_mode %}<link rel="stylesheet" href="{{ url_for('static', path='cartelera_canvas.css') }}?v={{ static_version }}"><script defer src="{{ url_for('static', path='cartelera_canvas.js') }}?v={{ static_version }}"></script>{% endif %}
+{% if edit_mode %}<link rel="stylesheet" href="{{ url_for('static', path='cartelera_canvas.css') }}?v={{ static_version }}"><script defer src="{{ url_for('static', path='cartelera_rich.js') }}?v={{ static_version }}"></script><script defer src="{{ url_for('static', path='cartelera_canvas.js') }}?v={{ static_version }}"></script>{% endif %}
 </head>
 <body{% if social_on %} data-social-me="{{ me }}"{% endif %}{% if edit_mode %} class="ct-editing{{ ' ct-layout' if layout_mode else '' }}"{% endif %}>
 <header class="top">
@@ -67,9 +68,10 @@
 <main class="wrap" id="content">
 {% macro item_html(it, pos='') -%}
   <article class="item{{ ' pos-' ~ pos if pos else '' }}"{% if it.id %} id="it-{{ it.id }}"{% endif %}>
-    {% if it.image %}<figure class="item-fig"><img class="item-img" src="/cartelera/media/{{ it.image }}/display" alt="{{ it.title or '' }}" loading="lazy"></figure>{% endif %}
+    {% if it.image %}{% set fg = svc.image_figure(it) %}<figure class="item-fig{{ ' is-scaled' if fg.style }}"{% if fg.style %} style="{{ fg.style }}"{% endif %}><img class="item-img" src="/cartelera/media/{{ it.image }}/display" alt="{{ it.title or '' }}" loading="lazy"></figure>{% endif %}
     {% if it.title %}<h3>{{ it.title }}</h3>{% endif %}
-    {% if it.body %}<p>{{ it.body }}</p>{% endif %}
+    {#- Cuerpo: con formato (`body_rich`, bloques autorizados → etiquetas y clases fijas, texto escapado) o texto plano como siempre. -#}
+    {% if it.body_rich %}<div class="item-rt">{{ svc.rich.render(it.body_rich) }}</div>{% elif it.body %}<p>{{ it.body }}</p>{% endif %}
     {% if it.link %}<a class="linkcard" href="{{ it.link }}" target="_blank" rel="noopener">{{ ic('out') }}<span>{{ it.link_label or it.link }}</span></a>{% endif %}
     {% if social_on and it.id %}{{ social_block('item:' ~ it.id, True) }}{% endif %}
   </article>
@@ -103,6 +105,25 @@
   {%- elif edit_mode -%}<{{ tag }} class="ct-edit {{ cls }}" contenteditable="plaintext-only" spellcheck="true" data-ct-f="{{ field }}" data-ph="{{ ph }}"{% if multi %} data-multi{% endif %}>{{ value or '' }}</{{ tag }}>
   {%- elif value -%}<{{ tag }}{% if cls %} class="{{ cls }}"{% endif %}>{{ value }}</{{ tag }}>{%- endif -%}
 {%- endmacro %}
+{#- Cuerpo de un contenido GENERAL en el lienzo: editable con formato básico (`cartelera_rich.js` + la barra `rich_bar`). Los artículos
+    históricos (solo `body`) se abren como párrafos; en modo Ordenar se ve con su formato y no se edita. Proyectos y saludos siguen en texto plano. -#}
+{% macro ed_rich(it) -%}
+  {%- if layout_mode -%}<div class="ct-ro item-rt" data-ct-f="body" data-ct-rich data-ph="Texto del contenido">{{ svc.rich.editor_html(it) }}</div>
+  {%- else -%}<div class="ct-edit item-rt" contenteditable="true" spellcheck="true" data-ct-f="body" data-ct-rich data-multi data-ph="Texto del contenido" role="textbox" aria-multiline="true" aria-label="Texto del contenido">{{ svc.rich.editor_html(it) }}</div>{%- endif -%}
+{%- endmacro %}
+{#- Barra de formato: UNA sola, flotante sobre el cuerpo que se está editando (no ocupa lugar en la grilla). Mismos `.icon-btn ct-ed-btn`
+    con `title`/`aria-label` que el resto de las herramientas del lienzo; íconos `fmt-*` de la fuente transversal `dw_icons`. -#}
+{% macro rich_bar() -%}
+  {%- set groups = [[('bold', 'fmt-bold', 'Negrita (Ctrl+B)'), ('italic', 'fmt-italic', 'Cursiva (Ctrl+I)'), ('underline', 'fmt-underline', 'Subrayado (Ctrl+U)')],
+                    [('left', 'fmt-align-left', 'Alinear a la izquierda'), ('center', 'fmt-align-center', 'Centrar'), ('right', 'fmt-align-right', 'Alinear a la derecha'), ('justify', 'fmt-align-justify', 'Justificar')],
+                    [('ul', 'fmt-list-ul', 'Lista con viñetas'), ('ol', 'fmt-list-ol', 'Lista numerada')],
+                    [('clear', 'fmt-clear', 'Quitar formato')]] -%}
+  <div class="ct-ed ct-rtbar" contenteditable="false" role="toolbar" aria-label="Formato del texto" data-ct-rtbar hidden>
+    {%- for g in groups -%}{% if not loop.first %}<span class="ct-rtbar__sep" aria-hidden="true"></span>{% endif %}
+      {%- for cmd, icon, label in g -%}<button type="button" class="icon-btn ct-ed-btn" data-rt-cmd="{{ cmd }}" title="{{ label }}" aria-label="{{ label }}"{% if cmd != 'clear' %} aria-pressed="false"{% endif %} tabindex="-1"><svg class="svg" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ DW_ICONS[icon] }}"/></svg></button>{%- endfor -%}
+    {%- endfor -%}
+  </div>
+{%- endmacro %}
 {% macro item_tools(kind) -%}
   <div class="ct-ed ct-item-tools" contenteditable="false">
     <span class="grip" draggable="true" data-ct-grip="item" title="Arrastrar para ordenar (también a otra sección)">{{ ic('move') }}</span>
@@ -124,20 +145,23 @@
 {% endif %}{%- endmacro %}
 {% macro general_item(it, pos='') -%}
   {% if edit_mode %}
-  <article class="item{{ ' pos-' ~ pos if pos else '' }}" data-ct-item data-id="{{ it.id }}" data-link="{{ it.link or '' }}"{% if it.beside %} data-beside="1"{% endif %}{% if it.image %} data-image="{{ it.image }}"{% endif %}>
+  {%- set fg = svc.image_figure(it) %}
+  <article class="item{{ ' pos-' ~ pos if pos else '' }}" data-ct-item data-id="{{ it.id }}" data-link="{{ it.link or '' }}"{% if it.beside %} data-beside="1"{% endif %}{% if it.image %} data-image="{{ it.image }}"{% endif %}{% if fg.scale < 100 %} data-image-scale="{{ fg.scale }}"{% endif %}>
     {{ item_tools('general') }}
     {#- Imagen del contenido: misma presentación que el portal; «Cambiar» / «Quitar» son herramientas del lienzo (no se guardan como HTML). -#}
-    <figure class="item-fig ct-img" data-ct-img{% if not it.image %} hidden{% endif %}><img class="item-img" src="{{ '/cartelera/media/' ~ it.image ~ '/display' if it.image else '' }}" alt="">
-      {% if not layout_mode %}<span class="ct-ed ct-img-tools" contenteditable="false"><button type="button" class="btn sm" data-ct-act="image">{{ ic('image') }}Cambiar</button><button type="button" class="btn sm" data-ct-act="unimage">{{ ic('trash') }}Quitar</button></span>{% endif %}</figure>
+    {#- Tamaño de presentación: slider contextual junto a Cambiar / Quitar (30–100 %, de a 5); el archivo no cambia. -#}
+    <figure class="item-fig ct-img{{ ' is-scaled' if fg.style }}" data-ct-img{% if fg.style %} style="{{ fg.style }}"{% endif %}{% if not it.image %} hidden{% endif %}><img class="item-img" src="{{ '/cartelera/media/' ~ it.image ~ '/display' if it.image else '' }}" alt="">
+      {% if not layout_mode %}<span class="ct-ed ct-img-tools" contenteditable="false"><button type="button" class="btn sm" data-ct-act="image">{{ ic('image') }}Cambiar</button><button type="button" class="btn sm" data-ct-act="unimage">{{ ic('trash') }}Quitar</button>
+        <span class="ct-img-scale" title="Tamaño de la imagen (no modifica el archivo)"><input type="range" min="30" max="100" step="5" value="{{ fg.scale }}" data-ct-scale aria-label="Tamaño de la imagen"><output data-ct-scale-out>{{ fg.scale }}%</output>{{ ed_btn('scale-reset', 'undo', 'Restablecer el tamaño original') }}</span></span>{% endif %}</figure>
     {{ ed_text('title', it.title, 'h3', 'Título') }}
-    {{ ed_text('body', it.body, 'p', 'Texto del contenido', True) }}
+    {{ ed_rich(it) }}
     <a class="linkcard" data-ct-linkcard{% if not it.link %} hidden{% endif %}>{{ ic('out') }}{{ ed_text('link_label', it.link_label, 'span', it.link or 'Ver más') }}</a>
     {{ link_panel(it) }}
   </article>
   {% else %}{{ item_html(it, pos) }}{% endif %}
 {%- endmacro %}
-{% macro project_item(it) -%}
-  <article class="item proj"{% if not edit_mode and it.id %} id="it-{{ it.id }}"{% endif %}{% if edit_mode %}  data-ct-item data-id="{{ it.id }}" data-link="{{ it.link or '' }}" data-project-id="{{ it.project_id }}" data-kind="{{ 'fin' if it.kind == 'fin' else 'inicio' }}"{% endif %}>
+{% macro project_item(it, span=0) -%}
+  <article class="item proj{{ ' span-' ~ span if span else '' }}"{% if not edit_mode and it.id %} id="it-{{ it.id }}"{% endif %}{% if edit_mode %}  data-ct-item data-id="{{ it.id }}" data-link="{{ it.link or '' }}" data-project-id="{{ it.project_id }}" data-kind="{{ 'fin' if it.kind == 'fin' else 'inicio' }}"{% endif %}>
     {% if edit_mode %}{{ item_tools('projects') }}{% endif %}
     <div class="row" style="gap:6px">{% if edit_mode and not layout_mode %}<button type="button" class="tag {{ 'done' if it.kind == 'fin' else 'off' }} ct-ed ct-kind" contenteditable="false" data-ct-act="kind" title="Cambiar entre nuevo y finalizado">{{ ic('check' if it.kind == 'fin' else 'rocket') }}<span>{{ 'Proyecto finalizado' if it.kind == 'fin' else 'Nuevo proyecto' }}</span></button>{% else %}<span class="tag {{ 'done' if it.kind == 'fin' else 'off' }}">{{ ic('check' if it.kind == 'fin' else 'rocket') }}{{ 'Proyecto finalizado' if it.kind == 'fin' else 'Nuevo proyecto' }}</span>{% endif %}</div>
     <div class="pmeta"><span class="eyebrow">Cliente</span><h3{% if edit_mode %} data-ct-ro="client_name"{% endif %}>{{ it.client_name or '—' }}</h3></div>
@@ -253,12 +277,14 @@
       {#- Distribución horizontal: en una sección general SIN ancho completo, si algún contenido va «a la derecha del anterior», la sección
           ocupa la fila (la siguiente baja, en orden: nunca se solapan) y sus contenidos van en dos columnas (`.duo`, pos-left/right/full). -#}
       {% set pos_list = svc.beside_layout(sec['items']) if meta.kind == 'general' and not sec.wide else [] %}{% set duo = 'right' in pos_list %}
-      <section class="cat-sec{{ ' wide' if sec.wide or meta.kind in ('birthdays', 'links', 'projects') else '' }}{{ ' duo' if duo else '' }}" id="sec-{{ sec.key }}"{% if E %} data-ct-sec="{{ sec.key }}" data-ct-kind="{{ meta.kind }}"{% endif %}>
+      <section class="cat-sec{{ ' wide' if sec.wide or meta.kind in ('birthdays', 'links', 'projects') else '' }}{{ ' duo' if duo else '' }}" id="sec-{{ sec.key }}"{% if E %} data-ct-sec="{{ sec.key }}" data-ct-kind="{{ meta.kind }}"{% if meta.kind == 'projects' %} data-layout="{{ svc.project_layout(sec.layout) }}"{% endif %}{% endif %}>
         <div class="cat-head">{% if E and meta.kind != 'links' %}<span class="grip ct-ed" contenteditable="false" draggable="true" data-ct-grip="sec" title="Arrastrar sección">{{ ic('move') }}</span>{% endif %}<span class="ic">{{ ic(SECTION_ICON.get(sec.key, 'star')) }}</span><h2>{{ meta.title }}</h2>
           {% if E %}<div class="arr-tools ct-ed" contenteditable="false">
             <span class="tag cat ct-hidden-tag" hidden>No se muestra: sin contenidos</span>
             {% if meta.kind == 'general' %}<button type="button" class="btn sm" data-ct-act="wide">{{ 'Poner al costado' if sec.wide else 'Ancho completo' }}</button>
             {% elif meta.kind == 'links' %}<span class="muted" style="font-size:12px">Siempre al final</span>
+            {% elif meta.kind == 'projects' %}<label class="ct-lay" title="Cómo se reparten los proyectos en cada fila"><span>Distribución</span><select data-ct-layout aria-label="Distribución de los proyectos">
+              <option value="">Automática</option>{% for k, label in svc.PROJECT_LAYOUTS.items() %}<option value="{{ k }}"{% if svc.project_layout(sec.layout) == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
             {% else %}<span class="muted" style="font-size:12px">Ancho completo</span>{% endif %}
             {% if meta.kind != 'links' %}{{ ed_btn('secup', 'up', 'Subir sección') }}{{ ed_btn('secdown', 'down', 'Bajar sección') }}{% endif %}
           </div>{% endif %}
@@ -274,7 +300,9 @@
           <div class="bday-list">{% for day, names in calendar.by_day | dictsort %}{% for n in names %}<div class="item" style="padding:10px 14px;display:flex;gap:10px;align-items:center"><b style="width:28px;font-variant-numeric:tabular-nums">{{ day }}</b><span style="flex:1">{{ n.name }}</span>{% if n.greeting and not edit_mode %}<a class="btn sm" href="/cartelera/saludos/{{ n.greeting }}">Saludar</a>{% endif %}</div>{% endfor %}{% else %}<p class="muted">Sin cumpleaños cargados este mes.</p>{% endfor %}</div>
           <p class="muted" style="font-size:12px;margin:10px 0 0">{{ calendar.count }} cumpleaños en {{ svc.MONTHS[edition.id[5:7] | int - 1] | lower }}.</p></div>
         {% elif meta.kind == 'projects' %}
-          <div class="proj-grid"{% if E %} data-ct-items{% endif %}>{% for it in sec['items'] %}{{ project_item(it) }}{% endfor %}</div>
+          {#- Distribución editorial (`layout`): automática (la de siempre), equilibrada (filas parejas de hasta 3 que ocupan el ancho) o fija. -#}
+          {% set lay = svc.project_layout(sec.layout) %}{% set spans = svc.balanced_spans(sec['items'] | length) if lay == 'balanced' else [] %}
+          <div class="proj-grid{{ ' lay-' ~ lay if lay else '' }}"{% if E %} data-ct-items{% endif %}>{% for it in sec['items'] %}{{ project_item(it, spans[loop.index0] if spans else 0) }}{% endfor %}</div>
           {% if E and not layout_mode %}<button type="button" class="drop-empty ct-ed ct-add" contenteditable="false" data-ct-act="addproj">{{ ic('plus') }}Agregar proyecto desde Operaciones</button>{% endif %}
         {% else %}
           {% if E %}<div class="ct-items" data-ct-items>{% endif %}{% for it in sec['items'] %}{{ general_item(it, pos_list[loop.index0] if duo else '') }}{% endfor %}{% if E %}</div>{% endif %}{% if E and not layout_mode %}
@@ -290,6 +318,7 @@
     </div>
     {% if E %}
     <template data-ct-tpl="general">{{ general_item({'id': '', 'title': '', 'body': '', 'link': '', 'link_label': ''}) }}</template>
+    {% if not layout_mode %}{{ rich_bar() }}{% endif %}
     <template data-ct-tpl="projects">{{ project_item({'id': '', 'project_id': '', 'project_name': '', 'client_name': '', 'kind': 'inicio', 'service': '', 'tech': '', 'body': '', 'team': '', 'thanks': '', 'link': ''}) }}</template>
     {% endif %}
   {% endif %}
