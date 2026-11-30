@@ -26,6 +26,10 @@
   {{ nav_welcome(user) }}
   <nav aria-label="Operaciones">
     <p class="nav-kicker sidebar-workspace-kicker">OPERACIONES</p>
+    {#- Acceso contextual (colaborador asignado sin Operaciones): solo la solicitud que abrió; nunca links que terminen en un 403. -#}
+    {% if contextual_item %}
+    <a href="/operaciones/solicitudes/{{ contextual_item }}/editar" class="module-link is-active"><span>01</span><strong>Solicitud #{{ contextual_item }}</strong></a>
+    {% else %}
     <a href="/operaciones/staffing/asignaciones" class="module-link {% if active_page == 'staffing' %}is-active{% endif %}">
       <span>01</span><strong>Asignaciones</strong>
     </a>
@@ -41,5 +45,6 @@
       <span>05</span><strong>Métricas de uso</strong>
     </a>
     {% endif %}
+  {% endif %}
   </nav>
 </aside>

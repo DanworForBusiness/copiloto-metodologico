@@ -1,6 +1,7 @@
 """Authenticated Operations requests pages."""
 from urllib.error import HTTPError, URLError
 from concurrent.futures import ThreadPoolExecutor
+import dataclasses
 import hashlib
 import logging
 
@@ -33,6 +34,47 @@ def _user(request):
     if user and not operations_access.is_operations_authorized(request):
         raise HTTPException(403, "No autorizado para Operaciones")
     return user
+
+
+# ── Acceso contextual del colaborador asignado (Etapa B) ──────────────────────────────────────────────────────────────────────────
+# Quien NO tiene Operaciones pero está admitido al Hub puede abrir, consultar, registrar avances y ver el historial de UNA solicitud SOLO si
+# es su colaborador asignado. La autorización es por RECURSO y se resuelve en el backend en cada request contra la solicitud vigente
+# (identidad de la sesión ↔ padrón de colaboradores, `repository.edit_permissions`): nunca por conocer la URL o el id, y se pierde al dejar de
+# estar asignado. No otorga Operaciones: el listado, las altas y las demás acciones siguen exigiendo `_user` (guard de la vertical).
+CONTEXTUAL_FIELDS = {service.STATUS, "new_observation", "observation_ticket"}
+CONTEXTUAL_TRANSPORT = {"etag", "graph_token", "token_diagnostic"}
+
+
+def _actor(request):
+    """(usuario, contextual). Con Operaciones → (user, False). Sin Operaciones pero con admisión base al Hub → (user, True): solo habilita
+    las rutas de UNA solicitud, que verifican la asignación. Sin admisión base → 403 (mismo criterio que el resto del Hub)."""
+    try:
+        return _user(request), False                                     # primero, SIEMPRE, el guard de la vertical
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+    user = auth_service.session_user(request)
+    if not user or not auth_service.is_authorized(str(user.get("sub") or "")):
+        raise HTTPException(403, "No autorizado")
+    return user, True
+
+
+def _is_assignee(token, item, user) -> bool:
+    """Asignación acreditada sobre el registro VIGENTE (no el creador: la creación no habilita acceso sin Operaciones)."""
+    return bool(repository.edit_permissions(token, item, user)[1])
+
+
+CONTEXTUAL_DENIED = "No tenés acceso a esta solicitud: solo puede abrirla su colaborador asignado."
+
+
+def _contextual_log(request, item_id):
+    logging.getLogger("danwor.solicitudes.audit").info(
+        "operation=contextual_access actor=%s item=%s outcome=forbidden_not_assigned", (auth_service.session_user(request) or {}).get("sub"), item_id)
+
+
+def _contextual_denied(request, item_id):
+    _contextual_log(request, item_id)
+    raise HTTPException(403, CONTEXTUAL_DENIED)
 
 
 @router.get(PATH, response_class=HTMLResponse, include_in_schema=False)
@@ -342,6 +384,17 @@ def _creation_feedback(request, state, message, **extra):
 def solicitudes_edit(request: Request, item_id: str):
     if not item_id.isascii() or not item_id.isdecimal():
         raise HTTPException(404)
+    user, contextual = _actor(request)
+    if not user:
+        return workspaces.platform_login_redirect(request)
+    if contextual:                                                       # el shell no trae datos: la asignación se verifica en `/detalle`
+        return templates.TemplateResponse(request=request, name="operations/solicitudes.html", context={
+            # Misma identidad de Operaciones, pero el inicio de la marca es la propia solicitud: ningún enlace termina en un 403.
+            "current_workspace": dataclasses.replace(workspaces.OPERATIONS, home_url=f"{PATH}/{item_id}/editar"),
+            "available_workspaces": workspaces.available_workspaces(user),
+            "pack": DEFAULT_PACK, "user": user, "active_page": "solicitudes", "item_id": item_id, "contextual_item": item_id,
+            "display_only": False, "can_hub_metrics": False,
+        })
     response = solicitudes_page(request)
     if hasattr(response, "context"):
         response.context["item_id"] = item_id
@@ -392,19 +445,26 @@ def _reclassify_max():
     return reclassification.MAX_RESULTING
 
 
-def _edit_context(request, item_id, *, item=None, options=None, error="", auth_recovery=None, permissions=(False, False), declined_available=False):
-    """(plantilla, contexto) del panel de una solicitud existente: lo usan el detalle y el contenedor «Solicitud Original» de Reclasificar."""
+def _edit_context(request, item_id, *, item=None, options=None, error="", auth_recovery=None, permissions=(False, False), declined_available=False,
+                  contextual=False):
+    """(plantilla, contexto) del panel de una solicitud existente: lo usan el detalle y el contenedor «Solicitud Original» de Reclasificar.
+    `contextual`: colaborador asignado SIN Operaciones → consulta en solo lectura + formulario acotado de avance (Status, Fecha de inicio real
+    y observación firmada); sin corrección/aclaración de la Descripción ni acciones de Arquitectura."""
     values = service.form_values(item["fields"]) if item else {}
-    user = _user(request) or {}
-    can_edit, can_edit_architecture = permissions
+    user = auth_service.session_user(request) or {}                      # identidad (la autorización ya la resolvió la ruta)
+    # Contextual (colaborador asignado sin Operaciones): LA MISMA pantalla de edición, con `can_edit_architecture=False` para que las acciones
+    # privilegiadas y sus diálogos (rechazar/derivar/reclasificar/eliminar) queden ocultos por el gate existente; la plantilla reactiva SOLO los
+    # 2 campos permitidos (Status Arquitectura y Nueva observación) vía el flag `contextual`. No es una vista nueva ni una variante.
+    can_edit, can_edit_architecture = (False, False) if contextual else permissions
     display_mode = request.query_params.get("mode") == "display"
-    template = "partials/solicitudes_display.html" if display_mode or (item and not can_edit) else "partials/solicitudes_edit.html"
+    template = "partials/solicitudes_edit.html" if contextual else (
+        "partials/solicitudes_display.html" if display_mode or (item and not can_edit) else "partials/solicitudes_edit.html")
     # Descripción evolutiva: `direct` = no tomada (corrección por reemplazo, también para cualquier usuario de Operaciones);
     # `append` = tomada y vigente (texto consolidado en solo lectura + aclaraciones firmadas); `closed` = solo lectura.
     description_mode = journal.description_mode(item["fields"], item_id) if item else "direct"
     consolidated, clarifications = journal.description_view(item["fields"].get(service.DESCRIPTION), item_id) if item else ("", [])
-    can_correct_description = bool(item) and not can_edit and not display_mode and description_mode == "direct"
-    can_add_clarification = bool(item) and not display_mode and description_mode == "append"
+    can_correct_description = bool(item) and not contextual and not can_edit and not display_mode and description_mode == "direct"
+    can_add_clarification = bool(item) and not contextual and not display_mode and description_mode == "append"
     return template, {
         "item_id": item_id, "values": values, "current": values,
         "can_edit_architecture": can_edit_architecture, "can_correct_description": can_correct_description,
@@ -422,6 +482,7 @@ def _edit_context(request, item_id, *, item=None, options=None, error="", auth_r
         "observation_ticket": journal.issue(item_id, user.get("sub")) if item else "",
         "history_rows": journal.history(item["fields"].get(service.COMMENTS), item_id, item["fields"].get(service.DESCRIPTION)) if item else [],
         "fields": service, "original_fields": item["fields"] if item else {}, **_detail_context(item),
+        "contextual": contextual,
     }
 
 
@@ -448,19 +509,23 @@ def _edit_error(exc):
 
 @router.post(PATH + "/{item_id}/detalle", response_class=HTMLResponse, include_in_schema=False)
 def solicitudes_detail(request: Request, item_id: str, graph_token: str = Form("")):
-    if not _user(request):
+    user, contextual = _actor(request)
+    if not user:
         raise HTTPException(401)
     if not item_id.isascii() or not item_id.isdecimal():
         raise HTTPException(404)
     if not graph_token:
-        return _edit_panel(request, item_id, error="No pudimos obtener tu token de Microsoft.", auth_recovery=_graph_auth_recovery(request))
+        return _edit_panel(request, item_id, contextual=contextual, error="No pudimos obtener tu token de Microsoft.", auth_recovery=_graph_auth_recovery(request))
     try:
         item = repository.read_item(graph_token, item_id)
-        permissions = repository.edit_permissions(graph_token, item, _user(request))
+        permissions = repository.edit_permissions(graph_token, item, user)
+        if contextual and not permissions[1]:                            # panel sin datos de la solicitud (htmx no muestra un 403)
+            _contextual_log(request, item_id)
+            return _edit_panel(request, item_id, contextual=contextual, error=CONTEXTUAL_DENIED)
         options = repository.lookup_options(graph_token)
     except (HTTPError, URLError, TimeoutError, ValueError, KeyError) as exc:
-        return _edit_panel(request, item_id, error=_edit_error(exc))
-    return _edit_panel(request, item_id, item=item, options=options, permissions=permissions,
+        return _edit_panel(request, item_id, contextual=contextual, error=_edit_error(exc))
+    return _edit_panel(request, item_id, item=item, options=options, permissions=permissions, contextual=contextual,
                        declined_available=admission.DECLINED in (options.get(repository.FUNNEL_CHOICES) or []))
 
 
@@ -638,10 +703,17 @@ def solicitudes_staffing_overlap(request: Request, item_id: str, graph_token: st
 
 @router.post(PATH + "/{item_id}/historial", response_class=HTMLResponse, include_in_schema=False)
 def solicitudes_history(request: Request, item_id: str, graph_token: str = Form("")):
-    if not _user(request):
+    user, contextual = _actor(request)
+    if not user:
         raise HTTPException(401)
     if not item_id.isascii() or not item_id.isdecimal():
         raise HTTPException(404)
+    if contextual:                                                       # sin token no se puede acreditar la asignación: nada se muestra
+        try:
+            if not graph_token or not _is_assignee(graph_token, repository.read_item(graph_token, item_id), user):
+                _contextual_denied(request, item_id)
+        except (HTTPError, URLError, TimeoutError, ValueError, KeyError):
+            _contextual_denied(request, item_id)
     return _history_response(request, item_id, graph_token)
 
 
@@ -729,7 +801,7 @@ async def solicitudes_save(request: Request, item_id: str, graph_token: str = Fo
 
     from webapp import same_origin_guard
 
-    user = _user(request)
+    user, contextual = _actor(request)
     if not user:
         raise HTTPException(401)
     if not same_origin_guard.is_same_origin_write(request) or not user.get("sub"):
@@ -737,6 +809,13 @@ async def solicitudes_save(request: Request, item_id: str, graph_token: str = Fo
     if not item_id.isascii() or not item_id.isdecimal():
         raise HTTPException(404)
     form = await request.form()
+    if contextual and set(form) - CONTEXTUAL_FIELDS - CONTEXTUAL_TRANSPORT:
+        # Colaborador sin Operaciones: SOLO Status Arquitectura y la observación firmada. Cualquier otro campo (asignación, prioridad, proyecto,
+        # fechas planificadas y real, título, descripción, admisión…) se rechaza antes de leer o escribir, aunque la petición esté manipulada.
+        logging.getLogger("danwor.solicitudes.audit").info(
+            "actor=%s item=%s fields=%s outcome=forbidden_contextual_fields", user.get("sub"), item_id,
+            ",".join(sorted(set(form) - CONTEXTUAL_FIELDS - CONTEXTUAL_TRANSPORT)))
+        raise HTTPException(403, "No autorizado para modificar esos campos de la solicitud")
     allowed = (set(service.EDITABLE) - {service.COMMENTS}) | {"graph_token", "token_diagnostic", "etag", "confirm_admission", "new_observation", "observation_ticket",
                                                               "new_clarification", "clarification_ticket", "Title"}
     if set(form) - allowed or any(len(form.getlist(key)) != 1 for key in form if key != service.ASSIGNEES):
@@ -758,6 +837,9 @@ async def solicitudes_save(request: Request, item_id: str, graph_token: str = Fo
     try:
         item = await run_in_threadpool(repository.read_item, graph_token, item_id)
         can_edit, can_architecture = await run_in_threadpool(repository.edit_permissions, graph_token, item, user)
+        if contextual and not can_architecture:                          # asignación verificada sobre el registro vigente (revocada → sin escritura)
+            outcome = "forbidden"
+            return _feedback(request, item_id, "error", "Ya no sos el colaborador asignado de esta solicitud: no se guardó ningún cambio.")
         # Descripción evolutiva, re-evaluada sobre el registro VIGENTE. Cualquier usuario de Operaciones puede, SIN obtener can_edit:
         # corregirla por reemplazo mientras no esté tomada, o agregar una aclaración firmada una vez tomada. Solo esos campos + ETag/token:
         # sin admisión, observaciones ni ningún otro campo; cualquier extra es 403 antes de escribir.
@@ -804,6 +886,9 @@ async def solicitudes_save(request: Request, item_id: str, graph_token: str = Fo
                     str(form.get("clarification_ticket", "")), item_id, user, columns,
                     movement=journal.CLARIFICATION, column=service.DESCRIPTION,
                 )
+            if contextual and admission.proposes_approval(item["fields"], submitted, payload):   # la admisión es de Arquitectura
+                outcome = "forbidden"
+                return _feedback(request, item_id, "invalid", "La solicitud todavía no fue admitida: su estado lo define Arquitectura e Innovación.")
             if not (correcting or clarifying) and admission.proposes_approval(item["fields"], submitted, payload):   # corregir o aclarar nunca admite la demanda
                 if columns is None:
                     columns = await run_in_threadpool(repository.read_creation_columns, graph_token)
@@ -862,7 +947,7 @@ async def solicitudes_save(request: Request, item_id: str, graph_token: str = Fo
             admission.audit_approval(user['sub'], item_id, correlation)
         return _feedback(request, item_id, "saved", "Guardado confirmado en SharePoint.",
                          history_rows=journal.history(updated["fields"].get(service.COMMENTS), item_id, updated["fields"].get(service.DESCRIPTION)),
-                         refresh_history=True, funnel_action=can_architecture, **_detail_context(updated),   # el hero conserva «Funnel» (formulario de edición)
+                         refresh_history=True, funnel_action=can_architecture and not contextual, **_detail_context(updated),   # el hero conserva «Funnel» (formulario de edición)
                          **({"refresh_clarifications": True,
                              "description_clarifications": journal.description_view(updated["fields"].get(service.DESCRIPTION), item_id)[1]}
                             if clarification_id else {}))

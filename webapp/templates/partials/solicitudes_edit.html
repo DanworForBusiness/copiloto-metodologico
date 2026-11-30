@@ -3,11 +3,15 @@
 {% if error %}
 {% if auth_recovery %}{% from "partials/graph_auth_recovery.html" import graph_auth_recovery %}{{ graph_auth_recovery(auth_recovery.post_url, auth_recovery.target) }}
 {% else %}<div class="dashboard-empty" role="alert"><span class="dashboard-empty__label">No disponible</span><p>{{ error }}</p></div>{% endif %}
-<a class="btn-secondary" href="/operaciones/solicitudes">Volver a Solicitudes</a>
+{% if not (contextual | default(false)) %}<a class="btn-secondary" href="/operaciones/solicitudes">Volver a Solicitudes</a>{% endif %}
 {% else %}
 {#- `form_scope`: sufijo de ids para varias instancias del MISMO formulario en una página (Reclasificar); `reclassify_base`: el alta nace de
     reclasificar esa solicitud (no navega al crear: los demás contenedores conservan su edición). Sin ellos, idéntico a siempre. -#}
 {%- set _sfx = form_scope | default('') %}
+{#- `_ctx` (colaborador asignado sin Operaciones): MISMA pantalla y estructura; solo quedan editables Status Arquitectura y «Nueva observación de
+    Arquitectura». El resto de los campos se muestran en solo lectura (mismo patrón `hc-field-value` que ya usan Status/Fechas/Colaborador cuando no
+    hay edición de Arquitectura). Las acciones privilegiadas ya están ocultas por `can_edit_architecture=False`. -#}
+{%- set _ctx = contextual | default(false) %}
 {% if reclass_pending and not reclass_scope %}
 {#- Operación de reclasificación INCOMPLETA (ya escribió en SharePoint): se retoma desde su registro durable; nunca se descarta. -#}
 <div class="callout callout--feedback callout--punch" role="status" data-reclass-pending>
@@ -100,8 +104,8 @@
   <section class="hc-profile-section"><h2>{{ 'Planificación' if is_new else 'Estado y asignación' }}</h2><div class="hc-profile-section__grid hc-profile-section__grid--fluid">
   {% if not is_new %}
   <div class="feedback-field feedback-field--medium solicitudes-field-status">
-    <label{% if can_edit_architecture %} for="sol-status{{ _sfx }}"{% endif %}>Status Arquitectura</label>
-    {% if not can_edit_architecture or reclass_scope %}
+    <label{% if can_edit_architecture or _ctx %} for="sol-status{{ _sfx }}"{% endif %}>Status Arquitectura</label>
+    {% if (not can_edit_architecture and not _ctx) or reclass_scope %}
     <p class="hc-field-value" data-architecture-followup="status">{{ current[fields.STATUS] or '—' }}</p>
     {% elif status_choices %}
     <select id="sol-status{{ _sfx }}" name="{{ fields.STATUS }}">
@@ -111,16 +115,18 @@
     {% else %}<span>{{ current[fields.STATUS] or '—' }}</span>{% endif %}
   </div>
   {% endif %}
-  <div class="feedback-field feedback-field--compact solicitudes-field-priority"><label for="sol-priority{{ _sfx }}">Prioridad
+  <div class="feedback-field feedback-field--compact solicitudes-field-priority"><label{% if not _ctx %} for="sol-priority{{ _sfx }}"{% endif %}>Prioridad
       <span class="chart-tooltip-anchor">{{ info_parts("Prioridad", [
         "Indicá tu prioridad de planificación, que será tenida en cuenta durante el triage operativo, pudiendo ser reclasificada luego."]) }}</span></label>
-    <select id="sol-priority{{ _sfx }}" name="Prioridad"><option value="">Sin prioridad</option>
+    {% if _ctx %}<p class="hc-field-value">{{ values.Prioridad or 'Sin prioridad' }}</p>
+    {% else %}<select id="sol-priority{{ _sfx }}" name="Prioridad"><option value="">Sin prioridad</option>
       {% for choice in ('Baja', 'Media', 'Alta') %}
       <option{% if values.Prioridad == choice %} selected{% endif %}>{{ choice }}</option>
       {% endfor %}
-    </select>
+    </select>{% endif %}
   </div>
-  {{ lookup_picker("sol-project" ~ _sfx, fields.PROJECT, "Proyecto", values[fields.PROJECT], options[fields.PROJECT], "Buscar proyecto", "Sin proyecto", "Proyectos encontrados", "No se encontraron proyectos.", "Quitar proyecto", "project", project_display) }}
+  {% if _ctx %}<div class="feedback-field feedback-field--project"><label>Proyecto</label><p class="hc-field-value">{{ project_display or 'Sin proyecto' }}</p></div>
+  {% else %}{{ lookup_picker("sol-project" ~ _sfx, fields.PROJECT, "Proyecto", values[fields.PROJECT], options[fields.PROJECT], "Buscar proyecto", "Sin proyecto", "Proyectos encontrados", "No se encontraron proyectos.", "Quitar proyecto", "project", project_display) }}{% endif %}
   {% if is_new %}
   <div class="feedback-field feedback-field--compact">
     <label for="sol-planned{{ _sfx }}">Fecha de inicio planificada</label>
@@ -156,8 +162,9 @@
   <h2>Fechas</h2>
   <div class="hc-profile-section__grid">
     <div class="feedback-field feedback-field--compact">
-      <label for="sol-planned{{ _sfx }}">Fecha de inicio planificada</label>
-      <input id="sol-planned{{ _sfx }}" type="date" name="{{ fields.PLANNED }}" value="{{ values[fields.PLANNED] }}">
+      <label{% if not _ctx %} for="sol-planned{{ _sfx }}"{% endif %}>Fecha de inicio planificada</label>
+      {% if _ctx %}<p class="hc-field-value">{{ values[fields.PLANNED] or '—' }}</p>
+      {% else %}<input id="sol-planned{{ _sfx }}" type="date" name="{{ fields.PLANNED }}" value="{{ values[fields.PLANNED] }}">{% endif %}
     </div>
     <div class="feedback-field feedback-field--compact">
       <label{% if can_edit_architecture %} for="sol-actual{{ _sfx }}"{% endif %}>Fecha de inicio Real</label>
@@ -168,15 +175,20 @@
 </section>
 {% endif %}
 <section class="hc-profile-section"><h2>Detalle</h2><div class="hc-profile-section__grid hc-profile-section__grid--fluid">
-  {% if is_new or description_mode == 'direct' %}
+  {% if (is_new or description_mode == 'direct') and not _ctx %}
   <div class="feedback-field feedback-field--wide">
     <label for="sol-description{{ _sfx }}">Descripción de la demanda
       <span class="chart-tooltip-anchor">{{ info_parts("Descripción de la demanda", [
         "Indicá cuál es el alcance concreto de tu necesidad, y los datos relevantes para acelerar la toma de decisión y asignación correspondiente."]) }}</span></label>
     <textarea id="sol-description{{ _sfx }}"{% if original_fields.get(fields.DESCRIPTION) %} data-narrative{% endif %} name="{{ fields.DESCRIPTION }}" rows="8">{{ values[fields.DESCRIPTION] }}</textarea>
   </div>
+  {% elif description_mode == 'direct' %}{#- colaborador asignado: descripción en solo lectura (no tomada) -#}
+  <div class="feedback-field feedback-field--wide">
+    <label>Descripción de la demanda</label>
+    <p class="hc-field-value">{{ values[fields.DESCRIPTION] or '—' }}</p>
+  </div>
   {% else %}{% set pair_clarification = not reclass_scope %}{% include "partials/solicitudes_description_consolidated.html" %}{% endif %}
-  {%- set _observation = not is_new and can_edit_architecture and not reclass_scope %}
+  {%- set _observation = not is_new and (can_edit_architecture or _ctx) and not reclass_scope %}
   {%- set _clarification = not is_new and description_mode != 'direct' and can_add_clarification and not reclass_scope %}
   {% if _clarification %}
   {#- Dos columnas, misma altura y tratamiento: izquierda la demanda (aclaración, autorización de quien puede aclarar), derecha Arquitectura
@@ -204,7 +216,7 @@
 </section>
 {% if is_new %}<p class="field-hint" data-architecture-after-creation>{% if reclassify_base and can_edit_architecture %}El estado y la aceptación se gestionan desde la solicitud una vez creada.{% else %}La gestión de Arquitectura se realizará después de crear la solicitud.{% endif %}</p>
 {% elif reclass_scope %}<p class="field-hint">La reclasificación conserva el Status Funnel y el Status Arquitectura de la original.</p>
-{% elif not can_edit_architecture %}<p class="field-hint">Los datos de Arquitectura se muestran como seguimiento en solo lectura.</p>{% endif %}
+{% elif not can_edit_architecture and not _ctx %}<p class="field-hint">Los datos de Arquitectura se muestran como seguimiento en solo lectura.</p>{% endif %}
   {% if not reclass_scope %}
   <div class="hc-profile-form__actions">
     <button type="submit" class="btn-primary" :disabled="saved || review"{% if not is_new and not etag %} disabled{% endif %}>{{ 'Crear solicitud' if is_new else 'Guardar' }}</button>
@@ -232,6 +244,7 @@
                                         "hx-vals": {"selected_ids": ([item_id | string] | tojson), "context": "edit"} | tojson | forceescape}}) %}{% endif %}
     {%- endif %}
     {% if _actions %}{{ reaction_picker(_actions, label="Otras acciones", align="end", icon="more") }}{% endif %}
+    {% if not _ctx %}
     <button type="button" class="table-action-btn table-action-btn--danger chart-tooltip-anchor"
             aria-label="Eliminar solicitud" :disabled="saved || review"{% if not etag %} disabled{% endif %}
             hx-post="/operaciones/solicitudes/{{ item_id }}/eliminar" hx-trigger="confirmed"
@@ -243,6 +256,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
       <span class="chart-tooltip" aria-hidden="true"><p>Eliminar solicitud</p></span>
     </button>
+    {% endif %}
     {% endif %}
     <span id="solicitudes-saving{{ _sfx }}" class="htmx-indicator section-analysis-loading" role="status">Guardando…</span>
     {% if not is_new %}<span id="solicitudes-deleting" class="htmx-indicator section-analysis-loading" role="status">Eliminando…</span>{% endif %}
