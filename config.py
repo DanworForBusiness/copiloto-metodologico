@@ -226,6 +226,10 @@ VANHAUS_CLIENT_ID        = os.getenv("VANHAUS_CLIENT_ID", "").strip()
 VANHAUS_CLIENT_SECRET    = os.getenv("VANHAUS_CLIENT_SECRET", "").strip()
 VANHAUS_ASSESSMENT_MODE  = os.getenv("VANHAUS_ASSESSMENT_MODE", "").strip().upper()
 VANHAUS_SHADOW_CLIENTS   = os.getenv("VANHAUS_SHADOW_CLIENTS", "").strip()
+# HCA-1: activación INDEPENDIENTE por capacidad (resuelta en webapp/services/vanhaus_adoption.py; REMOTE / inválido ⇒ LOCAL con WARNING único).
+# VANHAUS_ASSESSMENT_PATHS vacío = AD_HOC (compatibilidad). En HCA-1 no hay hooks de Catalog ni GOVERNED: estos valores solo se leen y validan.
+VANHAUS_ASSESSMENT_PATHS = os.getenv("VANHAUS_ASSESSMENT_PATHS", "").strip()
+VANHAUS_CATALOG_MODE     = os.getenv("VANHAUS_CATALOG_MODE", "").strip().upper()
 
 # LLM
 MODEL        = _env("OPENAI_MODEL", "gpt-4o-mini")

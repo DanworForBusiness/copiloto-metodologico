@@ -58,13 +58,15 @@ RATIFIED_AD_HOC: frozenset[str] = frozenset()
 
 # ─────────────────────────── modo y selección ───────────────────────────
 def _allowlist() -> frozenset[str]:
-    raw = config.VANHAUS_SHADOW_CLIENTS or ""
-    return frozenset(x.strip() for x in raw.replace(";", ",").split(",") if x.strip())
+    from webapp.services import vanhaus_adoption as adoption
+    return adoption.technical_selection()
 
 
 def shadow_requested() -> bool:
-    """¿SHADOW habilitado explícitamente con allowlist no vacía? Solo lee configuración en memoria (sin I/O)."""
-    return (config.VANHAUS_ASSESSMENT_MODE or "").strip().upper() == MODE_SHADOW and bool(_allowlist())
+    """¿SHADOW AD_HOC habilitado explícitamente con allowlist no vacía? Solo lee configuración en memoria (sin I/O). HCA-1: el modo se resuelve
+    por capacidad (``vanhaus_adoption``): REMOTE / inválido ⇒ LOCAL con WARNING único; ``VANHAUS_ASSESSMENT_PATHS`` vacío = AD_HOC."""
+    from webapp.services import vanhaus_adoption as adoption
+    return adoption.assessment_path_shadow(PATH_AD_HOC) and bool(_allowlist())
 
 
 def selected(*names: str) -> bool:
@@ -212,20 +214,16 @@ def compare(*, local_profile: dict, local_extensions: dict, local_pool_signature
 
 # ─────────────────────────── registro institucional ───────────────────────────
 def record_path() -> Path | None:
-    from webapp.services import assessment_service as asvc
-    base = asvc.cache_dir()
-    return None if base is None else Path(base) / "vanhaus_shadow" / "ad_hoc.jsonl"
+    from webapp.services import vanhaus_telemetry as telemetry
+    return telemetry.record_path("assessment", PATH_AD_HOC)
 
 
 def _record(rec: dict) -> None:
-    """Una línea JSONL. Un fallo del registro se reporta solo con su tipo y JAMÁS afecta a LOCAL."""
+    """Una línea JSONL (esquema v1 CONGELADO: infraestructura compartida ``vanhaus_telemetry``). Un fallo del registro se reporta solo con su tipo y
+    JAMÁS afecta a LOCAL."""
     try:
-        p = record_path()
-        if p is None:
-            return
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with open(p, "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(rec, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
+        from webapp.services import vanhaus_telemetry as telemetry
+        telemetry.append(record_path(), telemetry.sanitize(rec, version=telemetry.RECORD_V1))
     except Exception as exc:  # noqa: BLE001
         log.warning("vanhaus_shadow registro omitido: %s", type(exc).__name__)
 
