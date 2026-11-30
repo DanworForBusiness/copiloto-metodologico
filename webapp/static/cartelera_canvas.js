@@ -157,7 +157,7 @@
         if (down) down.disabled = ii === items.length - 1;
         refreshLink(it);
       });
-      const hidden = kind !== "birthdays" && !(kind === "links" && $(".links", sec)) && !items.some(it => filled(it, kind));
+      const hidden = kind !== "birthdays" && !(kind === "links" && $(".links, [data-vlinks]", sec)) && !items.some(it => filled(it, kind));
       sec.classList.toggle("ct-is-hidden", hidden);
       const tag = $(".ct-hidden-tag", sec); if (tag) tag.hidden = !hidden;
       const wide = $('[data-ct-act="wide"]', sec); if (wide) wide.textContent = sec.classList.contains("wide") ? "Poner al costado" : "Ancho completo";

@@ -1174,6 +1174,32 @@ def site_revision() -> int | None:
     return int(doc["revision"]) if doc else None
 
 
+MAX_VISUAL_LINKS = 12
+
+
+def site_visual_links() -> list[dict]:
+    """Accesos VISUALES (flyers clickeables): configuración global, como los accesos directos (no dependen de la edición). Solo los que
+    conservan una imagen válida del servicio multimedia."""
+    return [v for v in (repo.get("settings", "site") or {}).get("visual_links") or [] if media_ref(v.get("image"))]
+
+
+def save_visual_links(revision: int | None, items: list[dict], actor: str) -> dict:
+    """Guarda la lista completa (orden incluido) con la revisión vigente del documento del sitio. Cada acceso: imagen + enlace https + texto
+    alternativo. No toca los accesos directos (`links`): el repositorio fusiona los campos."""
+    clean = []
+    for v in items:
+        image, url, alt = media_ref(v.get("image")), _url(v.get("url")), _text(v.get("alt"), limit=160)
+        if not (image or url or alt):
+            continue
+        if not (image and url and alt):
+            raise CarteleraValidationError("Cada acceso visual necesita imagen, enlace y texto alternativo.")
+        clean.append({"image": image, "url": url, "alt": alt})
+    if len(clean) > MAX_VISUAL_LINKS:
+        raise CarteleraValidationError(f"Se admiten hasta {MAX_VISUAL_LINKS} accesos visuales.")
+    current = repo.get("settings", "site")
+    return repo.save("settings", "site", {"visual_links": clean, "updated_by": actor}, expected_revision=revision if current else None)
+
+
 def save_links(revision: int | None, links: list[dict], actor: str) -> dict:
     clean = []
     for link in links:

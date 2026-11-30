@@ -172,3 +172,36 @@ def test_deleting_a_comment_without_replies_still_removes_it(editions):
     c = social.add_comment(a, f"post:{post['id']}", "Solo")
     social.delete_comment(a, c["id"])
     assert repo.get("comments", c["id"]) is None
+
+
+# ── C. accesos visuales ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_visual_links_are_global_validated_and_do_not_touch_quick_links(editions):
+    cur, _, _ = editions
+    svc.save_links(None, [{"title": "Política", "group": "Políticas", "url": "https://www.danwor.com/"}], "t")
+    img = _image(1250, 1250)
+    with pytest.raises(svc.CarteleraValidationError):
+        svc.save_visual_links(svc.site_revision(), [{"image": img, "url": "http://inseguro", "alt": "x"}], "t")
+    with pytest.raises(svc.CarteleraValidationError):
+        svc.save_visual_links(svc.site_revision(), [{"image": img, "url": "https://ok", "alt": ""}], "t")
+    with pytest.raises(svc.CarteleraValidationError):
+        svc.save_visual_links(svc.site_revision(), [{"image": "noexiste", "url": "https://ok", "alt": "x"}], "t")
+    svc.save_visual_links(svc.site_revision(), [{"image": img, "url": "https://horas.example/login", "alt": "Carga de horas"}], "t")
+    assert svc.site_links()[0]["title"] == "Política" and svc.site_visual_links()[0]["alt"] == "Carga de horas"
+    svc.save_links(svc.site_revision(), [{"title": "Otra", "group": "", "url": "https://www.danwor.com/"}], "t")
+    assert len(svc.site_visual_links()) == 1                                             # guardar accesos directos no los borra
+    html = session_client(CCHH_EMAIL).get(f"/cartelera/novedades/{cur}").text
+    assert (f'<a class="vlink" href="https://horas.example/login" target="_blank" rel="noopener"><img src="/cartelera/media/{img}/display" '
+            'alt="Carga de horas" loading="lazy"></a>') in html
+
+
+def test_visual_links_are_managed_from_the_quick_links_tab_with_human_capital_only(editions):
+    img = _image(1250, 1250)
+    c = session_client(CCHH_EMAIL)
+    r = c.post("/cchh/cartelera/accesos/visuales", headers=ORIGIN, follow_redirects=False,
+               data={"revision": "", "image": [img, img], "url": ["https://a.example/", "https://b.example/"], "alt": ["A", "B"]})
+    assert r.status_code in (302, 303) and [v["alt"] for v in svc.site_visual_links()] == ["A", "B"]
+    page = c.get("/cchh/cartelera/accesos").text
+    assert "Accesos visuales" in page and 'data-vl-move="0" data-dir="1"' in page and f"/cartelera/media/{img}/thumb" in page
+    assert session_client(OPS_A).post("/cchh/cartelera/accesos/visuales", headers=ORIGIN, follow_redirects=False,
+                                      data={"revision": str(svc.site_revision()), "image": [], "url": [], "alt": []}).status_code in (302, 303, 403)
+    assert [v["alt"] for v in svc.site_visual_links()] == ["A", "B"]                      # sin Capital Humano no se modifica

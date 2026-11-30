@@ -268,7 +268,7 @@
       {% if E and not layout_mode %}<div class="ct-ed ct-banner-tools" contenteditable="false"><button type="button" class="btn sm" data-ct-act="cover">{{ ic('image') }}<span data-ct-cover-label>{{ 'Cambiar portada' if edition.cover_image else 'Imagen de portada' }}</span></button><button type="button" class="btn sm" data-ct-act="uncover"{% if not edition.cover_image %} hidden{% endif %}>{{ ic('trash') }}Quitar</button></div>{% endif %}
     </section>
     <nav class="cart-nav" aria-label="Secciones de Novedades"{% if E %} data-ct-nav{% endif %}>
-      {% for sec in edition.sections %}{% set meta = svc.SECTION_BY_KEY[sec.key] %}{% if E or sec['items'] or meta.kind == 'birthdays' or (meta.kind == 'links' and links) %}<a class="chip" href="#sec-{{ sec.key }}" title="{{ meta.title }}"{% if E %} data-ct-chip="{{ sec.key }}"{% endif %}>{{ ic(SECTION_ICON.get(sec.key, 'star')) }}<span class="chip-t">{{ meta.title }}</span></a>{% endif %}{% endfor %}
+      {% for sec in edition.sections %}{% set meta = svc.SECTION_BY_KEY[sec.key] %}{% if E or sec['items'] or meta.kind == 'birthdays' or (meta.kind == 'links' and (links or visual_links)) %}<a class="chip" href="#sec-{{ sec.key }}" title="{{ meta.title }}"{% if E %} data-ct-chip="{{ sec.key }}"{% endif %}>{{ ic(SECTION_ICON.get(sec.key, 'star')) }}<span class="chip-t">{{ meta.title }}</span></a>{% endif %}{% endfor %}
     </nav>
     <div class="cart-grid"{% if E %} data-ct-grid{% endif %}>
     {% for sec in edition.sections %}{% set meta = svc.SECTION_BY_KEY[sec.key] %}
@@ -309,6 +309,9 @@
           <button type="button" class="drop-empty ct-ed ct-add" contenteditable="false" data-ct-act="add">{{ ic('plus') }}Agregar contenido</button>{% endif %}
           {% if meta.kind == 'links' %}
             {% if links %}<div class="links">{{ links_html(links) }}</div>{% endif %}
+            {#- Accesos visuales: los flyers tal cual (sin textos ni botones encima), la imagen completa es el enlace. Globales (pestaña
+                Accesos directos); en el lienzo se ven igual pero no navegan. -#}
+            {% if visual_links %}<div class="vlinks" data-vlinks>{% for v in visual_links %}<a class="vlink" href="{{ v.url }}" target="_blank" rel="noopener"><img src="/cartelera/media/{{ v.image }}/display" alt="{{ v.alt }}" loading="lazy"></a>{% endfor %}</div>{% endif %}
             {% if E %}<p class="ct-ed ct-note" contenteditable="false">{{ ic('link') }}{{ 'Accesos directos permanentes del portal: se administran en la pestaña Accesos directos.' if links else 'Todavía no hay accesos directos permanentes (pestaña Accesos directos).' }}</p>{% endif %}
           {% endif %}
         {% endif %}

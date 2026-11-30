@@ -241,6 +241,7 @@
   "POST /cchh/candidatos/{profile_id}/editar",
   "POST /cchh/candidatos/{profile_id}/eliminar",
   "POST /cchh/cartelera/accesos",
+  "POST /cchh/cartelera/accesos/visuales",
   "POST /cchh/cartelera/comunidad/comentarios/{comment_id}/retirar",
   "POST /cchh/cartelera/comunidad/publicaciones/{post_id}/{action}",
   "POST /cchh/cartelera/comunidad/reportes/{report_id}/{action}",
