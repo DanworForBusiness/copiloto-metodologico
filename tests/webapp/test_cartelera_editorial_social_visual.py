@@ -86,3 +86,89 @@ def test_comunicados_is_shown_as_nota_principal_keeping_its_key(editions):
     html = session_client(CCHH_EMAIL).get(f"/cartelera/novedades/{cur}").text
     assert '<h2>Nota principal</h2>' in html and 'id="sec-comunicados"' in html and ">Comunicados<" not in html
     assert svc.SECTION_BY_KEY["comunicados"]["title"] == "Nota principal"
+
+
+# ── B. Comunidad ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+def _users():
+    return ({"sub": OPS_A, "email": OPS_A, "name": "Ops A"}, {"sub": CCHH_EMAIL, "email": CCHH_EMAIL, "name": "CCHH"})
+
+
+def _conversation():
+    a, b = _users()
+    post = social.save_post(a, {"category": "reconocimientos", "title": "Conversación"})
+    target = f"post:{post['id']}"
+    root = social.add_comment(a, target, "Comentario raíz")
+    reply = social.add_comment(b, target, "Respuesta de otra persona", parent_id=root["id"])
+    return a, b, target, root, reply
+
+
+def test_comments_and_replies_take_reactions_with_the_same_engine(editions):
+    a, b, target, root, reply = _conversation()
+    assert social.react(b, f"comment:{root['id']}", "celebrate") == "celebrate"
+    assert social.react(a, f"comment:{reply['id']}", "like") == "like"
+    assert social.react(b, f"comment:{root['id']}", "celebrate") is None                 # misma reacción: se retira (contrato de siempre)
+    assert social.react(b, f"comment:{root['id']}", "thanks") == "thanks"
+    with pytest.raises(social.SocialError):
+        social.react(b, f"comment:{root['id']}", "risa")                                 # mismo catálogo cerrado
+    snap = social.snapshot([target], b, False)[target]
+    thread = snap["comments"][0]
+    assert thread["rx"]["mine"] == "thanks" and thread["replies"][0]["rx"]["counts"]["like"] == 1
+    assert snap["total"] == 0                                                            # las del comentario no suman a la publicación
+    with pytest.raises(social.SocialNotFound):
+        social.react(b, "comment:noexiste", "like")
+
+
+def test_comment_reaction_bar_reuses_the_shared_picker(editions, monkeypatch):
+    from webapp.routers import cartelera as router
+    monkeypatch.setattr(router, "PORTAL_LAUNCHED", True)
+    a, b, target, root, reply = _conversation()
+    c = session_client(CCHH_EMAIL)
+    assert c.post("/cartelera/social/reaccion", headers=ORIGIN, json={"target": f"comment:{root['id']}", "r": "support"}).json()["mine"] == "support"
+    html = c.get(f"/cartelera/social/bloque?target={target}").text
+    rx = html[html.index(f'data-rx-target="comment:{root["id"]}"'):]
+    assert 'data-r="support" aria-pressed="true"' in rx and rx[:rx.index("</span>\n  </span>")].count('class="ct-rx-opt') == 6
+    assert f'data-rx-target="comment:{reply["id"]}"' in html and 'data-sx-composer' in html
+
+
+def test_deleting_a_commented_comment_keeps_the_replies_behind_a_placeholder(editions):
+    a, b, target, root, reply = _conversation()
+    social.react(b, f"comment:{root['id']}", "like")
+    social.delete_comment(a, root["id"])
+    kept = repo.get("comments", root["id"])
+    assert kept["status"] == "deleted" and kept["body"] == "" and repo.get("comments", reply["id"])     # respuesta genuina conservada
+    assert repo.get("reactions", f"comment-{root['id']}") is None
+    thread = social.snapshot([target], b, False)[target]["comments"][0]
+    assert thread["gone"] == "Comentario eliminado" and thread["html"] == "" and thread["rx"] is None and len(thread["replies"]) == 1
+    html = session_client(CCHH_EMAIL).get(f"/cartelera/social/bloque?target={target}").text
+    assert "Comentario eliminado" in html and "Comentario raíz" not in html and f'data-rx-target="comment:{root["id"]}"' not in html
+    with pytest.raises(social.SocialError):
+        social.add_comment(b, target, "otra", parent_id=root["id"])                      # sin nuevas interacciones sobre el marcador
+    with pytest.raises(social.SocialNotFound):
+        social.react(b, f"comment:{root['id']}", "like")
+    social.delete_comment(b, reply["id"])                                                # última respuesta: el marcador también se va
+    assert repo.get("comments", root["id"]) is None and social.snapshot([target], b, False)[target]["comments"] == []
+
+
+def test_moderation_removal_never_exposes_the_text_and_keeps_the_conversation(editions):
+    a, b, target, root, reply = _conversation()
+    lone = social.add_comment(b, target, "Sin respuestas")
+    mod = {"sub": "mod", "email": "mod", "name": "Mod"}
+    import webapp.services.cartelera_social as s_mod
+    orig = s_mod.is_moderator
+    s_mod.is_moderator = lambda u: (u or {}).get("sub") == "mod" or orig(u)
+    try:
+        social.remove_comment(mod, root["id"], "fuera de tema")
+        social.remove_comment(mod, lone["id"])
+    finally:
+        s_mod.is_moderator = orig
+    snap = social.snapshot([target], b, True)[target]                                    # ni siquiera con moderación en el portal
+    assert [t["gone"] for t in snap["comments"]] == ["Comentario retirado por la moderación"]
+    assert snap["comments"][0]["html"] == "" and snap["comments"][0]["replies"][0]["id"] == reply["id"] and snap["ncomments"] == 1
+
+
+def test_deleting_a_comment_without_replies_still_removes_it(editions):
+    a, b = _users()
+    post = social.save_post(a, {"category": "reconocimientos", "title": "Simple"})
+    c = social.add_comment(a, f"post:{post['id']}", "Solo")
+    social.delete_comment(a, c["id"])
+    assert repo.get("comments", c["id"]) is None

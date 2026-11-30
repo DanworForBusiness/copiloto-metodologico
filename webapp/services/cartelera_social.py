@@ -61,7 +61,14 @@ POLL_RESULTS = {"after_vote": "Después de votar", "always": "Siempre", "after_c
 WALL_TYPES = (("all", "Todo tipo"), ("oficial", "Oficiales (CH)"), ("colab", "De colaboradores"), ("encuesta", "Encuestas"),
               ("mias", "Mías y menciones"))
 DEFAULT_NOTIF = {"mentions": True, "replies": True, "official": True}
-_TARGET = re.compile(r"^(post|item|greeting):([A-Za-z0-9_-]{1,55})$")
+_TARGET = re.compile(r"^(post|item|greeting|comment):([A-Za-z0-9_-]{1,55})$")   # comment: reacciones sobre comentarios y respuestas
+# Comentario que ya no participa de la conversación: retirado por la moderación o eliminado por su autor. Si tiene respuestas de otras
+# personas queda como marcador SIN texto («Comentario eliminado» / «retirado») para que la conversación siga siendo coherente.
+GONE = ("removed", "deleted")
+
+
+def comment_gone(c: dict | None) -> bool:
+    return not c or c.get("status") in GONE
 _MENTION = re.compile(r"@\{u:([^}\s]{1,120})\}")
 _URL = re.compile(r"^https://[^\s<>\"]+$")
 
@@ -383,12 +390,18 @@ def target_visible(target: str, user: dict | None, mod: bool) -> bool:
         return post_visible(p, user, mod) and post_state(p) == "published"           # se interactúa solo con lo publicado
     if kind == "item":
         return _item_edition(ident) is not None
+    if kind == "comment":                                       # visible si el comentario sigue vigente y su conversación es visible
+        c = repo.get("comments", ident)
+        return not comment_gone(c) and target_visible(c.get("target", ""), user, mod)
     return svc.greeting_visible(svc.get_greeting(ident))
 
 
 def target_label(target: str) -> tuple[str, str, str]:
     """(tipo legible, título, URL) para los listados de moderación."""
     kind, ident = parse_target(target)
+    if kind == "comment":
+        c = repo.get("comments", ident) or {}
+        return target_label(c["target"]) if c.get("target") else ("Comentario", "(eliminado)", "")
     if kind == "post":
         p = get_post(ident) or {}
         return "Publicación", p.get("title") or (p.get("body") or "")[:70] or "(eliminada)", f"/cartelera/comunidad#post-{ident}"
@@ -444,7 +457,7 @@ def add_comment(user: dict, target: str, body: str, parent_id: str = "") -> dict
     parent = None
     if parent_id:
         parent = repo.get("comments", parent_id) if re.fullmatch(r"[A-Za-z0-9_-]{1,40}", parent_id) else None
-        if not parent or parent.get("target") != target or parent.get("status") == "removed":
+        if not parent or parent.get("target") != target or comment_gone(parent):
             raise SocialError("El comentario que querés responder ya no está disponible.")
         parent_id = parent.get("parent_id") or parent["id"]                             # respuestas de un nivel (como la original)
     return repo.save("comments", uuid.uuid4().hex[:16], {"target": target, "parent_id": parent_id or None, "body": body,
@@ -453,7 +466,7 @@ def add_comment(user: dict, target: str, body: str, parent_id: str = "") -> dict
 
 def _own_comment(user: dict, comment_id: str) -> dict:
     c = repo.get("comments", comment_id) if re.fullmatch(r"[A-Za-z0-9_-]{1,40}", comment_id or "") else None
-    if not c or c.get("status") == "removed":
+    if comment_gone(c):
         raise SocialNotFound(comment_id)
     if c.get("author") != uid(user):
         raise SocialForbidden("Solo podés modificar tus comentarios.")
@@ -468,13 +481,29 @@ def edit_comment(user: dict, comment_id: str, body: str) -> dict:
     return repo.save("comments", comment_id, {"body": body, "mentions": mention_ids(body), "edited_at": _iso()}, expected_revision=c["revision"])
 
 
-def delete_comment(user: dict, comment_id: str) -> None:
-    c = _own_comment(user, comment_id)
-    for child in list_comments(c["target"]):
-        if child.get("parent_id") == comment_id:
-            repo.delete("comments", child["id"])
-    repo.delete("comments", comment_id)
+def _purge_comment_interactions(comment_id: str) -> None:
+    if repo.get("reactions", f"comment-{comment_id}"):
+        repo.delete("reactions", f"comment-{comment_id}")
     _purge_reports(f"comment:{comment_id}")
+
+
+def delete_comment(user: dict, comment_id: str) -> None:
+    """La autoría elimina su comentario. Las respuestas de OTRAS personas nunca se pierden: si las hay, el comentario queda como marcador
+    sin texto («Comentario eliminado»); si no, se borra. Al borrar la última respuesta de un marcador, el marcador también se va."""
+    c = _own_comment(user, comment_id)
+    replies = [x for x in list_comments(c["target"]) if x.get("parent_id") == comment_id and not comment_gone(x)]
+    if replies:
+        repo.save("comments", comment_id, {"status": "deleted", "body": "", "mentions": [], "deleted_at": _iso()}, expected_revision=c["revision"])
+    else:
+        for x in list_comments(c["target"]):                     # restos sin conversación (respuestas ya retiradas o eliminadas)
+            if x.get("parent_id") == comment_id:
+                repo.delete("comments", x["id"]); _purge_comment_interactions(x["id"])
+        repo.delete("comments", comment_id)
+    _purge_comment_interactions(comment_id)
+    root = repo.get("comments", c["parent_id"]) if c.get("parent_id") else None
+    if root and root.get("status") == "deleted" and not any(
+            x.get("parent_id") == root["id"] and not comment_gone(x) for x in list_comments(root["target"])):
+        repo.delete("comments", root["id"]); _purge_comment_interactions(root["id"])
 
 
 def remove_comment(user: dict, comment_id: str, reason: str = "") -> dict:
@@ -536,7 +565,7 @@ def report(user: dict, kind: str, ident: str, reason: str, note: str) -> dict:
         target, owner = f"post:{ident}", p.get("author")
     elif kind == "comment":
         c = repo.get("comments", ident) if re.fullmatch(r"[A-Za-z0-9_-]{1,40}", ident or "") else None
-        if not c or c.get("status") == "removed" or not target_visible(c.get("target", ""), user, mod):
+        if comment_gone(c) or not target_visible(c.get("target", ""), user, mod):
             raise SocialNotFound(ident)
         if c.get("author") == uid(user):
             raise SocialError("No podés reportar tu propio comentario.")
@@ -620,7 +649,7 @@ def purge_targets(targets: list[str]) -> None:
         _purge_reports(t)
     for c in repo.list_all("comments"):
         if c.get("target") in wanted:
-            _purge_reports(f"comment:{c['id']}")
+            _purge_comment_interactions(c["id"])
             repo.delete("comments", c["id"])
 
 
@@ -629,30 +658,48 @@ def item_targets(edition: dict | None) -> set[str]:
 
 
 # ── vista: lo que necesita la plantilla para un conjunto de targets ─────────────────────────────────────────────────────────────
+def reaction_summary(target: str, me: str, names: dict[str, str]) -> dict:
+    """Reacciones de UN target (publicación, contenido, saludo o comentario): mismo contrato para todos."""
+    doc = repo.get("reactions", _doc_key(target)) or {}
+    by = doc.get("by") or {}
+    counts = {r[0]: 0 for r in REACTIONS}
+    who = {r[0]: [] for r in REACTIONS}
+    for person, r in by.items():
+        if r.get("t") in counts:
+            counts[r["t"]] += 1
+            who[r["t"]].append({"n": names.get(person, "Colaborador/a"), "a": user_avatars.avatar_url(person)})   # misma foto efectiva
+    return {"counts": counts, "who": who, "mine": (by.get(me) or {}).get("t"), "total": sum(counts.values())}
+
+
 def snapshot(targets: list[str], user: dict | None, mod: bool, names: dict[str, str] | None = None) -> dict[str, dict]:
+    """Estado de interacción por target. Los comentarios retirados o eliminados nunca exponen su texto: si tienen respuestas vigentes quedan
+    como marcador (`gone`) para conservar la conversación; si no, no se muestran. Las respuestas retiradas/eliminadas no se muestran."""
     names = names if names is not None else people()
     me = uid(user)
     by_target: dict[str, list] = {}
     for c in list_comments():
-        if c.get("target") in targets and (c.get("status") != "removed" or mod):
+        if c.get("target") in targets:
             by_target.setdefault(c["target"], []).append(c)
     out = {}
     for t in targets:
-        doc = repo.get("reactions", _doc_key(t)) or {}
-        by = doc.get("by") or {}
-        counts = {r[0]: 0 for r in REACTIONS}
-        who = {r[0]: [] for r in REACTIONS}
-        for person, r in by.items():
-            if r.get("t") in counts:
-                counts[r["t"]] += 1
-                who[r["t"]].append({"n": names.get(person, "Colaborador/a"), "a": user_avatars.avatar_url(person)})   # misma foto efectiva
         cmts = by_target.get(t, [])
-        rows = [{**c, "html": render_text(c.get("body", ""), names), "raw": editable_text(c.get("body", ""), names),
-                 "mine": c.get("author") == me, "name": names.get(c.get("author", ""), c.get("author_name") or "Colaborador/a")} for c in cmts]
-        roots = [c for c in rows if not c.get("parent_id")]
-        out[t] = {"counts": counts, "who": who, "mine": (by.get(me) or {}).get("t"), "total": sum(counts.values()),
-                  "comments": [{**r, "replies": [x for x in rows if x.get("parent_id") == r["id"]]} for r in roots],
-                  "ncomments": len([c for c in rows if c.get("status") != "removed"])}
+        live = [c for c in cmts if not comment_gone(c)]
+        rows = [{**c, "html": render_text(c.get("body", ""), names), "raw": editable_text(c.get("body", ""), names), "gone": "",
+                 "rx": reaction_summary(f"comment:{c['id']}", me, names),
+                 "mine": c.get("author") == me, "name": names.get(c.get("author", ""), c.get("author_name") or "Colaborador/a")} for c in live]
+        threads = []
+        for c in [c for c in cmts if not c.get("parent_id")]:
+            replies = [x for x in rows if x.get("parent_id") == c["id"]]
+            if not comment_gone(c):
+                root = next(r for r in rows if r["id"] == c["id"])
+            elif replies:
+                root = {"id": c["id"], "created_at": c.get("created_at", ""), "parent_id": None, "status": c.get("status"), "html": "", "raw": "",
+                        "gone": "Comentario retirado por la moderación" if c.get("status") == "removed" else "Comentario eliminado",
+                        "rx": None, "mine": False, "name": ""}
+            else:
+                continue
+            threads.append({**root, "replies": replies})
+        out[t] = {**reaction_summary(t, me, names), "comments": threads, "ncomments": len(live)}
     return out
 
 
@@ -701,7 +748,7 @@ def notifications(user: dict | None, names: dict[str, str] | None = None) -> lis
         if c.get("author") == me and c.get("status") == "removed":
             why = f" Motivo: {c['removed_reason']}." if c.get("removed_reason") else ""
             out.append({"id": f"cmt-removed:{c['id']}", "feature": "moderation", "at": c.get("removed_at") or "", "url": "/cartelera/comunidad", "text": f"La moderación de Comunidad retiró un comentario tuyo.{why}"})
-    comments = [c for c in list_comments() if c.get("status") != "removed"]
+    comments = [c for c in list_comments() if not comment_gone(c)]
     my_comments = {c["id"] for c in comments if c.get("author") == me}
     for c in comments:
         if c.get("author") == me or not target_visible(c.get("target", ""), user, mod):

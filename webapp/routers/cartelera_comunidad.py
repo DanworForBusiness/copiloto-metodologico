@@ -252,7 +252,7 @@ def moderation_page(request: Request):
     reports = [{**r, "content": social.report_target(r)} for r in social.open_reports()]
     since = (svc.now_utc().timestamp() - 30 * 86400)
     recent = lambda v: (svc.parse_utc(v) or svc.now_utc()).timestamp() >= since                     # noqa: E731
-    comments = [c for c in social.list_comments() if c.get("status") != "removed"]
+    comments = [c for c in social.list_comments() if not social.comment_gone(c)]
     recent_comments = [{**c, "where": social.target_label(c["target"])} for c in sorted(comments, key=lambda c: c.get("created_at", ""), reverse=True)
                        if recent(c.get("created_at"))][:30]
     reactions = sum(len(d.get("by") or {}) for d in repo.list_all("reactions"))

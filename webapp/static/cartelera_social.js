@@ -88,6 +88,16 @@
     return fresh;
   }
   const blockOf = el => el.closest("[data-social]");
+  // Respuesta en el lugar: el campo del bloque se mueve debajo de la conversación (comentario raíz + sus respuestas) y vuelve a su lugar al
+  // cancelar. Un solo formulario y una sola persistencia (las respuestas siguen siendo de un nivel).
+  function placeComposer(block, rootId) {
+    const comp = $("[data-sx-composer]", block); if (!comp) return;
+    if (!block._composerHome) { block._composerHome = document.createComment("composer"); comp.before(block._composerHome); }
+    const root = rootId && $(`#cmt-${CSS.escape(rootId)}`, block);
+    if (!root) { block._composerHome.after(comp); comp.classList.remove("is-reply"); return; }
+    const thread = root.nextElementSibling && root.nextElementSibling.classList.contains("replies") ? root.nextElementSibling : root;
+    thread.after(comp); comp.classList.add("is-reply");
+  }
   const commentsOpen = block => !$("[data-sx-comments]", block).hidden;
 
   // ── publicador (alta y edición) ──
@@ -260,21 +270,24 @@
       if (a === "close") closeModal();
       else if (a === "react") {
         if (el.classList.contains("ct-rx-main") && rxLong) { rxLong = false; return; }
-        await api("/cartelera/social/reaccion", { target: block.dataset.social, r: el.dataset.r });
-        const fresh = await refresh(block, commentsOpen(block));
-        const main = fresh && $(".ct-rx-main", fresh); if (main && el.classList.contains("ct-rx-opt")) main.focus();
+        const rxt = el.closest("[data-rx-target]");                                 // comentario / respuesta: mismo motor, otro target
+        await api("/cartelera/social/reaccion", { target: rxt ? rxt.dataset.rxTarget : block.dataset.social, r: el.dataset.r });
+        const fresh = await refresh(block, commentsOpen(block) || !!rxt);
+        const sel = rxt ? `[data-rx-target="${rxt.dataset.rxTarget}"] .ct-rx-main` : ".ct-rx-main";
+        const main = fresh && $(sel, fresh); if (main && el.classList.contains("ct-rx-opt")) main.focus();
       }
       else if (a === "togglecmt") {                                                 // en un saludo el campo está siempre a la vista: solo lo enfoca
         const c = $("[data-sx-comments]", block);
         if (block.dataset.ctx !== "greeting") c.hidden = !c.hidden;
         if (!c.hidden) $("[data-sx-input]", block).focus();
       }
-      else if (a === "reply") {
+      else if (a === "reply") {                                                     // el MISMO campo se muestra debajo de la conversación respondida
         const c = $("[data-sx-comments]", block); c.hidden = false; block.dataset.parent = el.dataset.id;
         const r = $("[data-sx-replying]", block); r.hidden = false; $("b", r).textContent = el.dataset.name;
+        placeComposer(block, el.dataset.id);
         $("[data-sx-input]", block).focus();
       }
-      else if (a === "cancelreply") { delete block.dataset.parent; $("[data-sx-replying]", block).hidden = true; }
+      else if (a === "cancelreply") { delete block.dataset.parent; $("[data-sx-replying]", block).hidden = true; placeComposer(block, ""); }
       else if (a === "sendcmt") {
         const ta = $("[data-sx-input]", block), body = toStored(ta); if (!body) return;
         el.disabled = true;
