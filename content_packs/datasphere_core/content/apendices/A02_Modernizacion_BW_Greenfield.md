@@ -99,22 +99,26 @@ El árbol de decisión a continuación guía el tratamiento de cada objeto BW en
 {{tree_button: id=m08_modernizacion_bw label="Alcance de Modernización BW"}}
 
 ## {dw-black}Reglas de {dw-gold}Armonización
-{{section_meta: keywords="reglas armonización, armonización BW, entidades canónicas, naming canónico, convención nombres BW, normalizar BW, homogeneidad datos, eliminar prefijos Z, eliminar prefijos Y, objetos Z BW, ZACSECUND, idioma canónico, nombres técnicos inglés español, guion bajo naming, CENTRO_ID CLIENTE_DESC, armonización semántica, lenguaje técnico único, governance datos BW"}}
+{{section_meta: keywords="reglas armonización, armonización BW, entidades canónicas, naming canónico, convención nombres BW, normalizar BW, homogeneidad datos, eliminar prefijos Z, eliminar prefijos Y, objetos Z BW, ZACSECUND, idioma canónico, nombres técnicos inglés español, guion bajo naming, CENTRO_ID CLIENTE_DESC, armonización semántica, lenguaje técnico único, governance datos BW, convención corporativa nomenclatura, convención de nombres cliente, PascalCase, UpperCamelCase, sufijo ID, sufijo DESC"}}
 {{support: SAP Help="https://help.sap.com/docs/SAP_DATASPHERE" Pin=true}}
 
 Al modernizar objetos BW hacia Datasphere se aplican reglas de armonización para garantizar homogeneidad, claridad y gobierno:
 
-**Regla 1 — Idioma y caracteres**
+**Regla 1 — Idioma y nomenclatura**
 - Todos los nombres técnicos en el idioma relevante para el cliente (inglés para casos globales, español para empresas locales)
-- Sin tildes ni caracteres especiales — usar guion bajo `_` como separador
-- Patrón: `<SUSTANTIVO>_<SUFIJO>`
+- Sin tildes ni caracteres especiales — solo letras, números y guion bajo `_`
+- Adoptar la convención de nomenclatura corporativa del cliente y aplicarla de forma consistente: no mezclar convenciones dentro de un mismo modelo
+- Los calificadores de identificador, descripción u otros atributos deben aportar claridad semántica. El sufijo `ID` puede omitirse cuando el concepto representa inequívocamente el identificador de la entidad
 
-| Ejemplo BW | Entidad Canónica |
-|---|---|
-| `ZACSECUND` | `ACOND_SECUNDARIO_ID` |
-| `ZDESACSEC` | `ACOND_SECUNDARIO_DESC` |
-| `ZKUNNR` | `CLIENTE_ID` |
-| `ZMATNR` | `MATERIAL_ID` |
+| Ejemplo BW | Entidad Canónica con guion bajo | Entidad Canónica sin separador |
+|---|---|---|
+| `ZACSECUND` | `ACOND_SECUNDARIO_ID` | `AcondSecundario` |
+| `ZDESACSEC` | `ACOND_SECUNDARIO_DESC` | `AcondSecundarioDesc` |
+| `ZKUNNR` | `CLIENTE_ID` | `Cliente` |
+| `ZMATNR` | `MATERIAL_ID` | `Material` |
+
+{{subtitle: no-gap}}
+> Ambas convenciones son válidas. Adoptar la definida por el cliente y mantener su consistencia en todo el modelo.
 
 **Regla 2 — Tratamiento de objetos Z/Y**
 - Eliminar herencias técnicas: prefijos `Z`, `Y`, numeraciones BW
