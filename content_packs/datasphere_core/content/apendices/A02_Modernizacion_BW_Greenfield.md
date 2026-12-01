@@ -72,6 +72,7 @@ En modernizaciones hacia Datasphere (fuera del contexto Business Data Cloud), el
 
 ## {dw-black}Relevamiento y {dw-gold}Matriz Técnica
 {{section_meta: keywords="relevamiento BW, matriz técnica BW, métricas uso BW, objetos BW uso, candidatos baja BW, 90 días uso, ADSO uso, infocubo uso, DSO uso, whitelisted BW, nota SAP 2500202 BW, extractor BW whitelisted, redundancias BW, duplicidades BW, cadenas proceso BW, complejidad ETL BW, qué objeto modernizar, qué objeto decomisisar, inventario BW"}}
+{{support: Matriz Tecnica="https://danwor.sharepoint.com/:x:/s/PrcticaAnalytics/IQA4wc6ICamPQ5foOWHGqFcxAZL-dOjR6AQ0wyeqHcLMrB8?e=MhWfZG"}}
 
 Antes de decidir qué objetos modernizar, relevar uso y criticidad mediante una **Matriz Técnica** que se enriquece iterativamente:
 
