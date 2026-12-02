@@ -230,6 +230,15 @@ VANHAUS_SHADOW_CLIENTS   = os.getenv("VANHAUS_SHADOW_CLIENTS", "").strip()
 # VANHAUS_ASSESSMENT_PATHS vacío = AD_HOC (compatibilidad). En HCA-1 no hay hooks de Catalog ni GOVERNED: estos valores solo se leen y validan.
 VANHAUS_ASSESSMENT_PATHS = os.getenv("VANHAUS_ASSESSMENT_PATHS", "").strip()
 VANHAUS_CATALOG_MODE     = os.getenv("VANHAUS_CATALOG_MODE", "").strip().upper()
+# HCA-4/6 REMOTE controlado (solo Assessment GOVERNED): VANHAUS_ASSESSMENT_MODE=REMOTE + VANHAUS_ASSESSMENT_PATHS con GOVERNED + autorización EXPRESA por cliente
+# (VANHAUS_REMOTE_CLIENTS; vacía ⇒ REMOTE no habilitado). VANHAUS_REMOTE_FALLBACK: NONE (por defecto: se conserva el resultado vigente) | LOCAL (explícito).
+VANHAUS_REMOTE_CLIENTS   = os.getenv("VANHAUS_REMOTE_CLIENTS", "").strip()
+VANHAUS_REMOTE_FALLBACK  = os.getenv("VANHAUS_REMOTE_FALLBACK", "").strip().upper()
+# HCA-4/6B: SOLO DESARROLLO (Hub local → VanHaus local). Habilita ADEMÁS http(s)://<loopback>:<puerto> como VANHAUS_API_BASE_URL. Nunca en producción.
+VANHAUS_DEV_LOOPBACK_HTTP = os.getenv("VANHAUS_DEV_LOOPBACK_HTTP", "").strip()
+# CAP-01.B: representación de transporte de los requests a VanHaus. identity (por defecto, histórico) | gzip (opt-in: solo si el servidor lo declara
+# en GET /api/v1/capabilities; límites wire 16 MiB y decodificado 64 MiB experimental). Otro valor ⇒ configuración inválida (sin envío).
+VANHAUS_TRANSPORT_ENCODING = os.getenv("VANHAUS_TRANSPORT_ENCODING", "").strip().lower()
 
 # LLM
 MODEL        = _env("OPENAI_MODEL", "gpt-4o-mini")

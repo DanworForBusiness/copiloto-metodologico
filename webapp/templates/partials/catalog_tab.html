@@ -6,8 +6,8 @@
 {% macro search_row(sid, counter=False) %}
 <div x-show="showSearch" x-cloak>
   {#- `counter` (Catálogo de datos): el encabezado es el CONTADOR de catálogos que cumplen los filtros vigentes (2.º dropdown + búsqueda), calculado por
-      `dwCatalogBrowse.search()` sobre TODAS las tarjetas de la vista (no solo las visibles por scroll). Mismo <label>, mismo estilo; en blanco mientras cargan. -#}
-  {% if counter %}<label for="{{ sid }}" data-catalog-count aria-live="polite" x-text="countLabel || '\u00a0'">&nbsp;</label>{% else %}<label for="{{ sid }}">Buscar</label>{% endif %}
+      `dwCatalogBrowse.search()` sobre TODAS las tarjetas de la vista (no solo las visibles por scroll). Mismo <label>, mismo estilo; SIEMPRE renderizado: «--- catálogos» mientras cargan (ya en el HTML del servidor, antes de Alpine). -#}
+  {% if counter %}<label for="{{ sid }}" data-catalog-count aria-live="polite" x-text="countLabel">--- catálogos</label>{% else %}<label for="{{ sid }}">Buscar</label>{% endif %}
   <div class="whatsnew-filters whatsnew-filters--inline">
     <div class="whatsnew-filter whatsnew-filter--fill">
       <input type="search" id="{{ sid }}" data-catalog-search x-model="q" @input="search()" @keydown.escape="clearSearch()" aria-label="Buscar en el catálogo" placeholder="Buscar..." autocomplete="off">

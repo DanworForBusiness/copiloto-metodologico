@@ -515,7 +515,17 @@ def _run_catalog_generation(graph_token: str = "") -> tuple[str, list[str]]:
         data_products_gen = importlib.reload(data_products_gen)
 
         def _run_generators(src_dir: str) -> str:
-            parts = [gen.generate_all(src_dir, out)]
+            from webapp.services import catalog_remote      # HCA-4/6B: Catalog REMOTE para clientes autorizados; el resto, el generador de siempre
+            if catalog_remote.applies(Path(src_dir), None):
+                from webapp.services import vanhaus_observability as OBS
+                with OBS.collecting():                      # OBS-01 B3: bloque final de métricas/diagnóstico de VanHaus en la salida de la operación
+                    try:
+                        parts = [catalog_remote.regenerate(src_dir, out)]
+                    finally:
+                        stats = OBS.drain()
+                parts += [chr(10).join(stats)] if stats else []
+            else:
+                parts = [gen.generate_all(src_dir, out)]
             try:
                 parts.append(space_gen.generate_all(src_dir, out))
             except Exception as space_exc:  # noqa: BLE001 — no debe bloquear los demás catálogos

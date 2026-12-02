@@ -3,8 +3,9 @@
 Capacidades y modos:
   * Assessment: ``VANHAUS_ASSESSMENT_MODE`` (vigente desde API-3.1) + ``VANHAUS_ASSESSMENT_PATHS`` (nuevo; caminos ``AD_HOC`` / ``GOVERNED``).
   * Catalog:    ``VANHAUS_CATALOG_MODE`` (nuevo).
-  Modos: vacío / ``LOCAL`` (por defecto) · ``SHADOW`` (comparación) · ``REMOTE`` (NO autorizado en esta etapa). El modo efectivo es SIEMPRE ``LOCAL`` o
-  ``SHADOW``: ``REMOTE`` y cualquier valor inválido resuelven a ``LOCAL`` (sin tráfico remoto) con un WARNING explícito, UNA vez por valor: comportamiento
+  Modos: vacío / ``LOCAL`` (por defecto) · ``SHADOW`` (comparación) · ``REMOTE`` (HCA-4/6: SOLO Assessment GOVERNED y SOLO con ``VANHAUS_REMOTE_CLIENTS``
+  no vacía — autorización expresa por cliente —; en cualquier otro caso ``REMOTE`` resuelve a ``LOCAL``). Fuera de ese caso el modo efectivo es ``LOCAL`` o
+  ``SHADOW``: ``REMOTE`` no habilitado y cualquier valor inválido resuelven a ``LOCAL`` (sin tráfico remoto) con un WARNING explícito, UNA vez por valor: comportamiento
   seguro y nunca silencioso. Activación independiente por capacidad (rollback por capacidad, sin despliegue).
   ``VANHAUS_ASSESSMENT_PATHS`` vacío = ``AD_HOC`` (compatibilidad API-3.1). Un valor inválido deja Assessment en LOCAL (sin tráfico) con WARNING.
   ``GOVERNED`` activa el hook SHADOW GOVERNED de ``assessment_service.generate`` (HCA-3.1); el Catalog no tiene hook en esta capacidad.
@@ -81,6 +82,12 @@ def assessment_paths() -> tuple[frozenset[str] | None, str | None]:
 
 
 def assessment_mode() -> CapabilityMode:
+    declared = (config.VANHAUS_ASSESSMENT_MODE or "").strip().upper()
+    if declared == REMOTE and remote_authorized_clients():                     # HCA-4/6: REMOTE controlado (solo GOVERNED, clientes autorizados)
+        paths, problem = assessment_paths()
+        if problem:
+            return CapabilityMode(ASSESSMENT, declared, LOCAL, problem)
+        return CapabilityMode(ASSESSMENT, declared, REMOTE, None)               # HCA-4/6B: AD_HOC y GOVERNED (según VANHAUS_ASSESSMENT_PATHS)
     m = _mode("VANHAUS_ASSESSMENT_MODE", config.VANHAUS_ASSESSMENT_MODE, ASSESSMENT)
     if m.effective == SHADOW:
         _paths, problem = assessment_paths()
@@ -91,7 +98,10 @@ def assessment_mode() -> CapabilityMode:
 
 def catalog_mode() -> CapabilityMode:
     """Modo de Catalog. En HCA-1 se LEE y valida; ningún circuito del Catálogo lo consume todavía (HCA-2)."""
-    return _mode("VANHAUS_CATALOG_MODE", getattr(config, "VANHAUS_CATALOG_MODE", ""), CATALOG)
+    raw = getattr(config, "VANHAUS_CATALOG_MODE", "")
+    if (raw or "").strip().upper() == REMOTE and remote_authorized_clients():   # HCA-4/6B: Catalog REMOTE controlado
+        return CapabilityMode(CATALOG, REMOTE, REMOTE, None)
+    return _mode("VANHAUS_CATALOG_MODE", raw, CATALOG)
 
 
 def assessment_path_shadow(path: str) -> bool:
@@ -101,6 +111,43 @@ def assessment_path_shadow(path: str) -> bool:
         return False
     paths, _problem = assessment_paths()
     return bool(paths) and path in paths
+
+
+def remote_authorized_clients() -> frozenset[str]:
+    """Allowlist de AUTORIZACIÓN REMOTE (``VANHAUS_REMOTE_CLIENTS``): clientes cuya evidencia el owner autorizó EXPRESAMENTE a ejecutarse en VanHaus.
+    Distinta de la selección técnica de SHADOW. Vacía (por defecto) ⇒ REMOTE no habilitado (se usa LOCAL con WARNING)."""
+    raw = getattr(config, "VANHAUS_REMOTE_CLIENTS", "") or ""
+    return frozenset(x.strip() for x in raw.replace(";", ",").split(",") if x.strip())
+
+
+FALLBACK_NONE, FALLBACK_LOCAL = "NONE", "LOCAL"
+
+
+def remote_fallback() -> str:
+    """Política ante un fallo TÉCNICO en REMOTE (``VANHAUS_REMOTE_FALLBACK``): ``NONE`` (por defecto: contingencia, se conserva el resultado vigente y se
+    informa el fallo) o ``LOCAL`` (fallback EXPLÍCITO: ejecuta el motor LOCAL y deja la procedencia ``LOCAL_FALLBACK`` en el sobre). Inválido ⇒ ``NONE``."""
+    raw = (getattr(config, "VANHAUS_REMOTE_FALLBACK", "") or "").strip().upper()
+    if raw in ("", FALLBACK_NONE):
+        return FALLBACK_NONE
+    if raw == FALLBACK_LOCAL:
+        return FALLBACK_LOCAL
+    _warn_once("VANHAUS_REMOTE_FALLBACK", raw, "política inválida (admitidas: NONE, LOCAL); se usa NONE")
+    return FALLBACK_NONE
+
+
+def assessment_path_remote(path: str) -> bool:
+    """¿REMOTE efectivo de Assessment para ``path`` (AD_HOC / GOVERNED declarado en ``VANHAUS_ASSESSMENT_PATHS``)? La autorización por cliente se evalúa
+    aparte (``remote_authorized_clients``)."""
+    if assessment_mode().effective != REMOTE:
+        return False
+    paths, _problem = assessment_paths()
+    return bool(paths) and path in paths
+
+
+def catalog_remote_effective() -> bool:
+    """¿Catalog REMOTE efectivo? (HCA-4/6B) ``VANHAUS_CATALOG_MODE=REMOTE`` + ``VANHAUS_REMOTE_CLIENTS`` no vacía. La autorización por cliente se aplica
+    al alcance de cada regeneración (los clientes no autorizados siguen LOCAL)."""
+    return catalog_mode().effective == REMOTE
 
 
 def technical_selection() -> frozenset[str]:
@@ -117,4 +164,6 @@ def describe() -> dict:
                            "paths": sorted(paths) if paths else None, "paths_problem": pproblem},
             "catalog": {"declared": c.declared, "effective": c.effective, "problem": c.problem},
             "technical_selection_size": len(technical_selection()),
+            "remote": {"authorized_clients": len(remote_authorized_clients()), "fallback": remote_fallback(),
+                       "capabilities": ["assessment:AD_HOC", "assessment:GOVERNED", "catalog"], "catalog_effective": catalog_remote_effective()},
             "hooks": {"assessment_ad_hoc": True, "assessment_governed": True, "catalog": False}}

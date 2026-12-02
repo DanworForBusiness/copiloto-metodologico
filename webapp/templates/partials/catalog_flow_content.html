@@ -41,10 +41,12 @@
       {% if ah and ah.action %}<a class="catalog-card__verdict catalog-card__verdict--{{ g.tone }} asm-badge-link" href="#" role="button" title="{{ ah.action.label }}" aria-label="{{ badge_text }}: {{ ah.action.label }}"
          {% if ah.action.method == "get" %}hx-get="{{ ah.url }}"{% else %}hx-post="{{ ah.url }}"{% endif %} hx-target="#catalog-detail-slot" hx-swap="innerHTML" @click.prevent>{{ badge_text }}</a>
       {% else %}<span class="catalog-card__verdict catalog-card__verdict--{{ g.tone }}">{{ badge_text }}</span>{% endif %}
-      {% if g.freshness %}<span>{{ g.freshness }}</span>{% endif %}
-      {% if ah and ah.coverage %}<span>Cobertura {{ ah.coverage }} · Confianza {{ ah.confidence }} · <span title="{{ ah.reviews_title }}">{{ ah.reviews }}</span></span>
-      {% elif ah and ah.reason %}<span>{{ ah.reason }}</span>{% endif %}
-      <span>{{ n_art }} artefactos</span>
+      {% if g.freshness %}<span class="catalog-meta-item">{{ g.freshness }}</span>{% endif %}
+      {% if ah and ah.coverage %}<span class="catalog-meta-item">Cobertura {{ ah.coverage }} · Confianza {{ ah.confidence }} · <span title="{{ ah.reviews_title }}">{{ ah.reviews }}</span></span>
+      {% elif ah and ah.reason %}<span class="catalog-meta-item">{{ ah.reason }}</span>{% endif %}
+      <span class="catalog-meta-item">{{ n_art }} artefactos</span>
+      {#- HCA-4/6D C5: MISMA referencia temporal que el (i) del tile (`catalog_governance.published_label`: última publicación confirmada, hora de Argentina); sin registro, no se muestra. -#}
+      {% if updated_label %}<span class="catalog-meta-item" data-catalog-updated>Actualizado {{ updated_label }}</span>{% endif %}
     </span>
   </div>
 </section>

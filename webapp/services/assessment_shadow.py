@@ -121,10 +121,12 @@ def pool_files(pool: Path, client_dir: str, domain: str = DOMAIN) -> tuple[list[
 
 
 def build_request(pool: Path, client_dir: str, *, root_object: str, root_type: str | None, evidence_scope: dict | None, ruleset: str,
-                  client_ref: str | None = None) -> tuple[bytes, dict]:
-    """(cuerpo JSON ``assessment-request/v1``, tamaños). Límites: pre-chequeo por ``stat`` ANTES de leer; post-chequeo del cuerpo serializado. Lanza ``_Limit``."""
+                  client_ref: str | None = None, max_body_bytes: int | None = None) -> tuple[bytes, dict]:
+    """(cuerpo JSON ``assessment-request/v1``, tamaños). Límites: pre-chequeo por ``stat`` ANTES de leer; post-chequeo del cuerpo serializado. Lanza ``_Limit``.
+    ``max_body_bytes`` (CAP-01.B): límite del cuerpo JSON DECODIFICADO; por defecto el histórico (SHADOW, identity). REMOTE pasa el del plan de transporte."""
     files, conns = pool_files(pool, client_dir)
-    entries, sizes = _encode_files(pool, files, conns)
+    max_body_bytes = MAX_BODY_BYTES if max_body_bytes is None else max_body_bytes      # None = límite histórico, leído en cada llamada
+    entries, sizes = _encode_files(pool, files, conns, max_body_bytes)
     pool_doc: dict[str, Any] = {"client": client_dir, "domain": DOMAIN, "root_object": root_object, "generic_root": True, "files": entries}
     if root_type is not None:
         pool_doc["root_type"] = root_type
@@ -134,20 +136,21 @@ def build_request(pool: Path, client_dir: str, *, root_object: str, root_type: s
     if client_ref:
         req["client_ref"] = client_ref
     body = json.dumps(req, ensure_ascii=True, separators=(",", ":")).encode("ascii")
-    if len(body) > MAX_BODY_BYTES:
+    if len(body) > max_body_bytes:
         raise _Limit("BODY_TOO_LARGE")
     return body, {**sizes, "body_bytes": len(body)}
 
 
-def _encode_files(pool: Path, files: list[Path], conns: list[Path]) -> tuple[list[dict], dict]:
+def _encode_files(pool: Path, files: list[Path], conns: list[Path], max_body_bytes: int | None = None) -> tuple[list[dict], dict]:
     """(entradas ``{path, content_b64}``, tamaños). Bytes EXACTOS del grupo + fichas en proyección mínima (API-D07). Lanza ``_Limit`` antes de leer."""
+    max_body_bytes = MAX_BODY_BYTES if max_body_bytes is None else max_body_bytes
     if len(files) + len(conns) > MAX_FILES:
         raise _Limit("TOO_MANY_FILES")
     sizes = [p.stat().st_size for p in files]
     conn_sizes = [p.stat().st_size for p in conns]
     if any(s > MAX_FILE_BYTES for s in sizes):
         raise _Limit("FILE_TOO_LARGE")
-    if sum(_b64_len(s) for s in sizes) + sum(_b64_len(s) for s in conn_sizes) > MAX_BODY_BYTES:
+    if sum(_b64_len(s) for s in sizes) + sum(_b64_len(s) for s in conn_sizes) > max_body_bytes:
         raise _Limit("BODY_TOO_LARGE_ESTIMATED")
     entries, file_bytes = [], 0
     for p in files:
@@ -370,22 +373,26 @@ def ratified_for(judgment: dict | None) -> tuple[list[dict], bool]:
 
 
 def build_request_governed(pool: Path, client_dir: str, domain_dir: str, *, terminal_am: str, ruleset: str, ratified: list[dict],
-                           governed_names: dict | None, client_ref: str | None = None) -> tuple[bytes, dict, list[Path], str]:
+                           governed_names: dict | None, client_ref: str | None = None,
+                           connection_spaces: list[str] | None = None, max_body_bytes: int | None = None) -> tuple[bytes, dict, list[Path], str]:
     """(cuerpo ``assessment-request/v1`` GOVERNED, tamaños, archivos metodológicos, digest del contexto de conexiones EFECTIVAMENTE codificado). AM terminal:
     sin ``generic_root``/``root_type``/``evidence_scope``; sin ``connection_spaces`` (fuera de alcance) y SIN sidecar (lo reconstruye VanHaus). Lanza ``_Limit``."""
     files, conns = pool_files(pool, client_dir, domain_dir)
-    entries, sizes = _encode_files(pool, files, conns)
+    max_body_bytes = MAX_BODY_BYTES if max_body_bytes is None else max_body_bytes      # None = límite histórico, leído en cada llamada
+    entries, sizes = _encode_files(pool, files, conns, max_body_bytes)
     conn_rels = {p.relative_to(pool).as_posix() for p in conns}
     sent_digest = _projected_digest((e["path"], base64.b64decode(e["content_b64"])) for e in entries if e["path"] in conn_rels)
     pool_doc: dict[str, Any] = {"client": client_dir, "domain": domain_dir, "root_object": terminal_am, "files": entries}
     if governed_names:
         pool_doc["governed_names"] = governed_names
+    if connection_spaces is not None:                             # HCA-4/6B (REMOTE, actualización gobernada): Spaces del origen autorizado; SHADOW nunca lo pasa
+        pool_doc["connection_spaces"] = list(connection_spaces)
     req: dict[str, Any] = {"contract": "assessment-request/v1", "mode": PARITY_MODE, "path": PATH_GOVERNED, "ruleset": ruleset,
                            "ratified_contracts": ratified, "pool": pool_doc}
     if client_ref:
         req["client_ref"] = client_ref
     body = json.dumps(req, ensure_ascii=True, separators=(",", ":")).encode("ascii")
-    if len(body) > MAX_BODY_BYTES:
+    if len(body) > max_body_bytes:
         raise _Limit("BODY_TOO_LARGE")
     return body, {**sizes, "body_bytes": len(body)}, files, sent_digest
 

@@ -1069,8 +1069,10 @@ function dwCatalogBrowse(defaultKind) {
   return {
     catalogKind: defaultKind || "", picked: "", pickedLabel: "", q: "", noMatch: false, count: null,
     get kindLabel() { return KIND_LABEL[this.catalogKind] || ""; },
-    // Encabezado del buscador del Catálogo de datos: catálogos que cumplen los filtros vigentes (2.º dropdown + búsqueda). `null` = aún sin tarjetas cargadas.
-    get countLabel() { return this.count === null ? "" : (this.count === 1 ? "1 catálogo" : `${this.count} catálogos`); },
+    // Encabezado del buscador del Catálogo de datos: catálogos que cumplen los filtros vigentes (2.º dropdown + búsqueda). `null` = aún sin tarjetas cargadas:
+    // el encabezado sigue renderizado con el placeholder «--- catálogos» (misma línea, mismo alto) y al llegar los resultados solo cambia la cantidad.
+    // La cantidad ocupa SIEMPRE al menos 3 posiciones (ceros a la izquierda: 000, 009, 019, 128; nunca se trunca >999) en la tipografía mono del label.
+    get countLabel() { return this.count === null ? "--- catálogos" : `${String(this.count).padStart(3, "0")} ${this.count === 1 ? "catálogo" : "catálogos"}`; },
     get hasPick() { return !!this.picked && this.catalogKind in KIND_LABEL; },
     get showSearch() { return this.hasPick || this.catalogKind === "data_products"; },
     init() {

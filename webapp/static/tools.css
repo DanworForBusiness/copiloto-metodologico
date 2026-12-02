@@ -2306,7 +2306,10 @@ button.dashboard-table-toggle:focus-visible { outline: 2px solid var(--gold); ou
 
 /* ── Pestaña Catálogo (índice determinístico de flujos CDS) ──────────────── */
 .catalog-flows-list { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
-.catalog-card { padding: 12px 14px; border: 1px solid var(--line); border-left: 3px solid var(--dim); border-radius: 10px; background: var(--card); }
+.catalog-card { position: relative; padding: 12px 14px; border: 1px solid var(--line); border-left: 3px solid var(--dim); border-radius: 10px; background: var(--card); }
+/* HCA-4/6D C3: (i) de «Actualizado» en la esquina inferior derecha del tile — MISMO primitivo y MISMA ubicación/tooltip que `.activity-kpi` (posición absoluta: el tile no cambia de geometría). */
+.catalog-card .catalog-card__info { position: absolute; right: 8px; bottom: 8px; }
+.catalog-card > .chart-tooltip { left: auto; right: 8px; bottom: 27px; transform: none; min-width: 0; max-width: min(280px, 100%); }
 .catalog-card--plena { border-left-color: #2e9e5b; }
 .catalog-card--buena { border-left-color: #e7b008; }
 .catalog-card--parcial { border-left-color: #d98b2b; }
@@ -2818,6 +2821,11 @@ button.dashboard-table-toggle:focus-visible { outline: 2px solid var(--gold); ou
 .module-hero .hero-meta .catalog-verdict-line .catalog-card__verdict::before {
   content: none !important;
   margin: 0 !important;
+}
+/* HCA-4/6D: los indicadores posteriores al badge (vigencia, cobertura, artefactos, actualización) usan el MISMO separador «·» de `.hero-meta`. */
+.module-hero .hero-meta .catalog-verdict-line > span.catalog-meta-item::before {
+  content: "\00b7" !important;
+  margin: 0 7px 0 0 !important;
 }
 .catalog-feedback, #catalog-feedback { margin-top: 30px; }   /* por id también: el agradecimiento de «Tengo una idea» (/trees/suggest) reemplaza al widget */
 

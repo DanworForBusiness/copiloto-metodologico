@@ -229,7 +229,10 @@
       {% if v.judgment %}<span class="catalog-card__verdict catalog-card__verdict--{{ v.judgment.tone }}" data-asr-level="{{ v.judgment.level or 'NOT_DETERMINABLE' }}"{% if v.judgment_provisional %} data-asr-provisional{% endif %}>Adopción metodológica{% if v.judgment_provisional %} provisional{% endif %} · {{ v.judgment.level_label }}</span>{% endif %}
       {# Procedencia: Space REAL de la ejecución (ad hoc) o de la publicación registrada en el ledger (Catálogo); sin dato, sin badge. #}
       {% if v.space %}<span class="catalog-card__verdict catalog-card__verdict--neutra" data-asr-space>Space: {{ v.space }}</span>{% endif %}
-      {% if v.generated_at %}<span>Generado {{ v.generated_at.replace("T", " ").replace("+00:00", " UTC") }}</span>{% endif %}
+      {#- HCA-4/6D C4: «Actualizado» = activación CONFIRMADA de este sobre (ledger); si no, «Generado» = su generación. Formateador institucional (hora de Argentina). -#}
+      {% if v.date_kind == "updated" %}<span data-asr-date="updated" title="Generado {{ v.generated_label }}">Actualizado {{ v.date_label }}</span>
+      {% elif v.date_kind == "generated" %}<span data-asr-date="generated">Generado {{ v.date_label }}</span>
+      {% elif v.generated_at %}<span>Generado {{ v.generated_at.replace("T", " ").replace("+00:00", " UTC") }}</span>{% endif %}
       {% if v.drift_note %}<span>{{ v.drift_note }}</span>{% endif %}
       {% if v.has_profile %}<span>{{ v.scope_text }}</span>{% endif %}
     </span>

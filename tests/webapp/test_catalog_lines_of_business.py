@@ -424,7 +424,7 @@ def test_client_route_keeps_cards_navigation_and_grades_and_reads_statuses_once(
 
 
 def test_client_route_is_read_only_and_has_no_client_specific_rules(client):
-    src = inspect.getsource(main.catalog_client)
+    src = inspect.getsource(main.catalog_client) + inspect.getsource(main._catalog_client_view)   # HCA-4/6D: la ruta delega en la vista (lecturas de navegación)
     for forbidden in ("classify", "derive", "business", "_store", "generate", "Biogenesis", "Kensing", "Illolay", "Loma", "Pampa", "Danone"):
         assert forbidden not in src, forbidden
     for obj in (nav.clients, nav.flows_for_client, nav.browsable_flows, nav.model_domains):

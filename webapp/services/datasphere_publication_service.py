@@ -306,6 +306,7 @@ class PublicationOutcome(asd.Outcome):
     change: str = ""                                          # CHANGED | NO_CHANGE (una republicación idéntica no escribe nada)
     assessment: dict = field(default_factory=dict)           # resumen: regenerados / conservados / inciertos / retirados (P1)
     replacement: dict | None = None                           # alcance de un conflicto de identidad (exclusivos/compartidos, si es seguro y su token) o del reemplazo aplicado
+    published_entries: list = field(default_factory=list)     # HCA-4/6D C2: ``entry_id`` VISIBLES del tile publicado (destino de «Abrir Catálogo»)
 
 
 STATE_PARTIAL = "PARTIAL"
@@ -373,9 +374,29 @@ def _safe_outcome(values: asd.FormValues, result, trace: list, secrets: tuple, r
     return PublicationOutcome("FAILED", code or "EXTRACTION_FAILED", message, stage="publish", title=TITLE_PUBLISH, **common)
 
 
-def record_provenance(values: asd.FormValues, actor: str, operation_id: str) -> list[str]:
+CONFIRMED_STATUSES = frozenset({"COMPLETED", "COMMITTED_CLEANUP_DEFERRED"})   # versión activada Y confirmada (CLEANUP_DEFERRED solo difiere la limpieza); COMMITTED_UNCONFIRMED NO
+
+
+def confirmed_activation_at(catalog_root: Path, operation_id: str, status: str) -> str | None:
+    """HCA-4/6D C4: ``activated_at`` del ledger cuya versión ACTIVA es esta operación, SOLO si quedó confirmada. Es la metadata institucional explícita de la activación (se escribe en el
+    commit y vuelve atrás con el rollback). Sin ledger legible, de otra operación o sin confirmación ⇒ None (la fecha visible no se mueve)."""
+    if status not in CONFIRMED_STATUSES or not operation_id:
+        return None
+    from tools.catalog import publication_ledger as ledger_mod
+    try:
+        for lf in sorted((Path(catalog_root) / ledger_mod.STATE_DIR).glob("*" + ledger_mod.SUFFIX)):
+            state, data = ledger_mod.load(catalog_root, lf.name[: -len(ledger_mod.SUFFIX)])
+            active = (data.get("active") or {}) if state == ledger_mod.L_OK else {}
+            if active.get("operation_id") == operation_id and active.get("activated_at"):
+                return str(active["activated_at"])
+    except Exception:                                                   # noqa: BLE001 — sin fecha confirmada: se conserva la previa
+        log.warning("datasphere_publication: no se pudo leer la activación confirmada de %s", operation_id, exc_info=True)
+    return None
+
+
+def record_provenance(values: asd.FormValues, actor: str, operation_id: str, confirmed_at: str | None = None) -> list[str]:
     """Registra QUIÉN publicó/actualizó cada tile resultante (procedencia: ver ``catalog_governance``) y levanta el retiro de los tiles que se vuelven a publicar. NUNCA lanza ni hace fallar la
-    publicación: el modelo ya quedó publicado; sin procedencia, el tile solo lo puede retirar el dueño (falla cerrado)."""
+    publicación: el modelo ya quedó publicado; sin procedencia, el tile solo lo puede retirar el dueño (falla cerrado). ``confirmed_at`` (HCA-4/6D C4): activación confirmada del ledger."""
     try:
         from webapp.services import catalog_governance
         from tools.catalog import catalog_service as _cs
@@ -383,7 +404,7 @@ def record_provenance(values: asd.FormValues, actor: str, operation_id: str) -> 
         # catálogo COMPLETO tal como está en disco (incluye retirados): un tile retirado que se vuelve a publicar debe reconocerse para levantar el retiro
         mine = [e for e in _cs.load_catalog(str(catalog_governance.catalog_root()))
                 if str(e.cliente).strip().lower() == client and root in {str(a) for a in (e.artefactos or [])}]
-        ids = catalog_governance.record_publication(mine, actor, operation_id)
+        ids = catalog_governance.record_publication(mine, actor, operation_id, confirmed_at=confirmed_at)
         # D-LC-01: solo se REACTIVA el propio modelo publicado. Un tile retirado que apenas comparte el objeto publicado (p. ej. una vista raíz) sigue retirado.
         from webapp.services import model_lifecycle
         ret = model_lifecycle.retirements(values.client)
@@ -454,12 +475,21 @@ def run(values: asd.FormValues, client_secret: str, *, user_email: str = "", on_
         if on_phase is not None:
             on_phase(PHASE_PUBLISHING)
         started = datetime.now(timezone.utc)
-        with dsp.capture_output(on_line=live) as cap:
-            result = dsp.run_export(request)
-        trace = asd._trace(cap.lines, secrets, roots)
-        outcome = _safe_outcome(values, result, trace, secrets, roots, started, user_email, on_line, on_phase)
+        from webapp.services import vanhaus_observability as OBS
+        with OBS.collecting():                                              # OBS-01 B3: métricas/diagnóstico de cada llamada a VanHaus de la unidad
+            with dsp.capture_output(on_line=live) as cap:
+                result = dsp.run_export(request)
+            trace = asd._trace(cap.lines, secrets, roots)
+            outcome = _safe_outcome(values, result, trace, secrets, roots, started, user_email, on_line, on_phase)
+            unit_status = getattr(result, "status", None)
+            OBS.emit(OBS.drain(unit_status=unit_status, rolled_back=unit_status == txn.ROLLED_BACK),
+                     trace=outcome.trace if isinstance(getattr(outcome, "trace", None), list) else None, on_line=on_line)
         if outcome.state in ("SUCCESS", STATE_PARTIAL):                     # el modelo quedó publicado (aunque con advertencias): se registra quién lo publicó
-            record_provenance(values, user_email, outcome.operation_id or op_id)
+            confirmed_at = confirmed_activation_at(catalog_root, getattr(result, "operation_id", ""), getattr(result, "status", ""))   # HCA-4/6D C4: solo una activación CONFIRMADA mueve la fecha visible
+            ids = record_provenance(values, user_email, outcome.operation_id or op_id, confirmed_at=confirmed_at)
+            if isinstance(outcome, PublicationOutcome):
+                from webapp.services import catalog_governance
+                outcome.published_entries = [i for i in ids if not catalog_governance.is_retired(i)]   # HCA-4/6D C2: destino de «Abrir Catálogo»
         return outcome
     except Exception as exc:                                            # noqa: BLE001 — jamás se muestra el texto crudo
         log.warning("datasphere_publication op=%s status=FAILED code=EXTRACTION_FAILED exc=%s", op_id, type(exc).__name__)

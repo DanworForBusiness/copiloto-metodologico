@@ -177,7 +177,7 @@ def run_assessment(
             if outcome.result_id:                                          # nivel PROVISIONAL de la ejecución (mismo Juicio que muestra el informe)
                 try:
                     rec = svc.load_result(outcome.result_id) or {}
-                    jdg = asvc.provisional_judgment(rec.get("profile")) or {}
+                    jdg = asvc.adhoc_judgment(rec) or {}
                     level, jstatus = (jdg.get("level") or "ND"), jdg.get("status")
                 except Exception:                                          # noqa: BLE001
                     pass

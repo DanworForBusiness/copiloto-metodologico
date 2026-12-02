@@ -2208,6 +2208,13 @@ def catalog_lob(request: Request, lob: str = "", pack: str = Query(DEFAULT_PACK)
 
 @app.get("/catalog/client", response_class=HTMLResponse, include_in_schema=False)
 def catalog_client(request: Request, cliente: str = "", pack: str = Query(DEFAULT_PACK)):
+    """HCA-4/6D C1: navegación con lecturas del pool sin espera de compuerta (ver ``assessment_service.navigation_reads``)."""
+    from webapp.services import assessment_service as _asvc
+    with _asvc.navigation_reads():
+        return _catalog_client_view(request, cliente=cliente, pack=pack)
+
+
+def _catalog_client_view(request: Request, cliente: str = "", pack: str = Query(DEFAULT_PACK)):
     """Todos los modelos (flujos) de un CLIENTE: cuarta modalidad del Catálogo. Mismas tarjetas y navegación que Modelos; solo filtra por ``entry.cliente``
     (coincidencia exacta sin distinguir mayúsculas), sin reglas por cliente. Solo lectura."""
     if not auth_service.session_user(request):
@@ -3205,6 +3212,15 @@ def _catalog_flow_view(entry, show_assoc: bool | None = None, pack: str = "", fo
 def catalog_flow(request: Request, cliente: str = "", dominio: str = "", flow: str = "",
                  pack: str = Query(DEFAULT_PACK), assoc: int | None = None, frag: str = "",
                  focus: str = ""):
+    """HCA-4/6D C1: navegación con lecturas del pool sin espera de compuerta (ver ``assessment_service.navigation_reads``)."""
+    from webapp.services import assessment_service as _asvc
+    with _asvc.navigation_reads():
+        return _catalog_flow_page(request, cliente=cliente, dominio=dominio, flow=flow, pack=pack, assoc=assoc, frag=frag, focus=focus)
+
+
+def _catalog_flow_page(request: Request, cliente: str = "", dominio: str = "", flow: str = "",
+                 pack: str = Query(DEFAULT_PACK), assoc: int | None = None, frag: str = "",
+                 focus: str = ""):
     """Detalle de un flujo del catálogo, renderizado en el panel central con el
     MISMO pipeline de contenido de los módulos (hero + diagrama de linaje +
     artículo .methodology). El contenido vive en los .md del catálogo. `assoc=1`
@@ -3283,6 +3299,7 @@ def catalog_flow(request: Request, cliente: str = "", dominio: str = "", flow: s
             "heading_title": heading_title,
             "veredicto": entry.veredicto, "apto": entry.apto,
             "n_art": _catalog_logical_artifact_count(entry), "sections": sections,
+            "updated_label": catalog_governance.published_label(catalog_governance.provenance(entry.entry_id)),   # HCA-4/6D C5: misma fecha que el tile
             "assessment_header": ah_view,
             "regenerate_url": catalog_assessment_router.regenerate_url(request, entry, selected),
             "lob_label": ((ah_view or {}).get("line_of_business") or assessment_presenter.lob_display(None))["label"],
