@@ -227,3 +227,34 @@ def test_route_without_flow_and_single_match_opens_it(tmp_path, monkeypatch):
                       headers={"HX-Request": "true"})
     assert resp.status_code == 200
     assert f"ENTRY:{only.entry_id}" in resp.text  # fallback legacy: 1 match → abre
+
+
+# ── UX-POSTPUB-01: entrada DIRECTA al detalle (deep link de «Abrir Catálogo» al terminar una publicación) ──
+def test_direct_entry_hosts_the_detail_in_the_catalog_slot_and_declares_the_way_back(tmp_path, monkeypatch):
+    """Causa común: las acciones del detalle (Ver Assessment, Ver Informe de Cliente, grado del Assessment, refresco en el lugar) cargan en
+    ``#catalog-detail-slot`` y «← Volver» (dwCatalogBack) recargaba la misma URL. En entrada directa la página aloja el detalle en ese slot y
+    declara el regreso a la pestaña Catálogo (navegación existente); por HTMX el fragmento no cambia."""
+    _write_flow(tmp_path / "Cli" / "Ventas", "Cli", "Ventas", ["4AM_SND_PRODUCTSALESDELIVERY"])
+    entries = cs.load_catalog(str(tmp_path))
+    only = entries[0]
+    client = _authed_client(monkeypatch, entries)
+    page = client.get(f"/catalog/flow?flow={only.entry_id}&pack=datasphere_core")
+    assert page.status_code == 200 and f"ENTRY:{only.entry_id}" in page.text
+    main_tag = re.search(r'<main id="content"[^>]*>', page.text).group(0)
+    assert "catalog-detail-open" in main_tag
+    back = re.search(r'data-catalog-back-url="([^"]+)"', main_tag).group(1)
+    assert back.startswith("/modules/") and "tab=catalogo" in back
+    assert page.text.count('id="catalog-detail-slot"') == 1
+    assert page.text.index('id="catalog-detail-slot"') < page.text.index(f"ENTRY:{only.entry_id}")
+    targets = set(re.findall(r'hx-target="#([\w-]+)"', page.text))
+    assert "catalog-detail-slot" in targets                                     # las acciones del detalle tienen dónde cargar
+    frag = client.get(f"/catalog/flow?flow={only.entry_id}&pack=datasphere_core", headers={"HX-Request": "true"})
+    assert "data-catalog-back-url" not in frag.text and 'id="catalog-detail-slot"' not in frag.text
+
+
+def test_catalog_back_honours_the_declared_return_before_reloading():
+    import pathlib
+    src = (pathlib.Path(__file__).resolve().parents[2] / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
+    body = src[src.index("window.dwCatalogBack = function"):]
+    body = body[:body.index("\n};")]
+    assert body.index("dataset.catalogBackUrl") < body.index('classList.contains("catalog-detail-open")') < body.index("location.reload()")

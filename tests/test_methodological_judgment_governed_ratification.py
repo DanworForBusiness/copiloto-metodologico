@@ -244,8 +244,11 @@ def test_only_the_explicit_v3_adoption_path_injects_ratifications_and_nothing_re
                                         "tools/catalog/reassessment/baseline.py"}   # #259: solo RE-EJECUTA las ratificaciones que el sobre ya registra (ver test siguiente)
     # Adopción VanHaus (HCA-3.1 / HCA-4/6): RETRANSMITEN al motor remoto las decisiones que el Juicio vigente YA consumió (``judgment_decisions.consumed``),
     # sin originarlas, alterarlas ni ampliar su autoridad. Se admiten SOLO bajo esa forma (ver aserción de relevo más abajo).
-    relay_only = {"webapp/services/assessment_shadow.py", "webapp/services/assessment_remote.py"}
-    inject_allowed = inject_allowed | relay_only
+    # CIS-01: ``vanhaus_request`` es el CONSTRUCTOR puro del request: serializa las ratificaciones que recibe de ``assessment_remote`` (la única que las
+    # obtiene, de ``jd.consumed``) y no las origina ni consulta ninguna fuente de decisiones (aserción de constructor más abajo).
+    relay_only = {"webapp/services/assessment_remote.py"}
+    request_builder = "webapp/services/vanhaus_request.py"
+    inject_allowed = inject_allowed | relay_only | {request_builder}
     presentation_only = {"webapp/services/assessment_presenter.py"}
     bad_variant, bad_inject = [], []
     for path in list((root / "tools").rglob("*.py")) + list((root / "webapp").rglob("*.py")) + list((root / "core").rglob("*.py")):
@@ -262,6 +265,9 @@ def test_only_the_explicit_v3_adoption_path_injects_ratifications_and_nothing_re
         assert "jd.consumed(" in src, rel
         assert all(name not in src for name in ("GOVERNED_CONTRACT_RATIFIED", "evaluate_judgment", "governed_decisions", "governed_ratification")), rel
         assert not any(isinstance(n, ast.Call) and any(k.arg == "variants" for k in n.keywords) for n in ast.walk(ast.parse(src))), rel
+    builder_src = (root / request_builder).read_text(encoding="utf-8")
+    assert all(name not in builder_src for name in ("judgment_decisions", "jd.", "GOVERNED_CONTRACT_RATIFIED", "evaluate_judgment", "governed_decisions",
+                                                    "governed_ratification", "registry"))
     # Allow reading an already-persisted disposition, never another evaluator,
     # governance dependency or experimental-variant request in presentation.
     import ast

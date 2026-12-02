@@ -1,4 +1,4 @@
-"""HCA-4/6 — REMOTE controlado del Assessment GOVERNED: VanHaus como ejecutor metodológico. Evidencia SINTÉTICA y transporte SIMULADO (sin red).
+"""HCA-4/6 / CIS-01 — REMOTE del Assessment GOVERNED: VanHaus como ejecutor metodológico (configuración completa = REMOTE para todo cliente gobernado). Evidencia SINTÉTICA y transporte SIMULADO (sin red).
 
 El "remoto" simulado es el de HCA-3.1 (``_remote_operation``: misma composición GOVERNED de VanHaus con el mismo motor sobre los archivos del cuerpo).
 En el camino REMOTE satisfactorio el motor LOCAL del Hub NO puede ejecutarse: ``_engine_assess``, ``_structural_for`` y ``_derive_judgment`` fallan si se invocan.
@@ -14,8 +14,9 @@ import pytest
 
 import config
 from tests.webapp.test_assessment_service import ACME, entry
-from tests.webapp.test_vanhaus_governed_shadow import (V4, V7, _cfg, _envelope_core, _ok, _records, _remote_operation, _ruleset, _transport,  # noqa: F401
-                                                        env)
+from tests.webapp.vanhaus_governed_fixtures import (V4, V7, _cfg, _envelope_core, _ok, _records, _remote_operation, _ruleset, _transport,  # noqa: F401
+                                                     env)
+from tests.webapp.vanhaus_fixtures import caps_doc, set_integration
 from webapp.services import assessment_remote as RM
 from webapp.services import assessment_service as svc
 from webapp.services import judgment_decisions as jd
@@ -29,10 +30,8 @@ def _fresh_warnings():
     AD.reset_warnings()
 
 
-def _remote_cfg(monkeypatch, *, clients="Acme", fallback="", paths="GOVERNED"):
-    _cfg(monkeypatch, mode="REMOTE", paths=paths, clients="")
-    monkeypatch.setattr(config, "VANHAUS_REMOTE_CLIENTS", clients)
-    monkeypatch.setattr(config, "VANHAUS_REMOTE_FALLBACK", fallback)
+def _remote_cfg(monkeypatch):
+    _cfg(monkeypatch, remote=True)
 
 
 def _forbid_local_engine(monkeypatch):
@@ -53,47 +52,58 @@ def _path(st_or_entry):
 
 
 def _local_reference(monkeypatch):
-    _cfg(monkeypatch, mode="")
+    _cfg(monkeypatch, remote=False)
     e = entry("Acme", ACME)
     st = svc.generate(e)
     assert st.state == svc.CURRENT
     return e, st
 
 
-# ─────────────────────────── habilitación ───────────────────────────
-def test_remote_without_authorized_clients_stays_local_with_a_warning(env, monkeypatch, caplog):
-    _remote_cfg(monkeypatch, clients="")
-    caplog.set_level(logging.WARNING, logger="webapp.services.vanhaus_adoption")
+# ─────────────────────────── habilitación (CIS-01) ───────────────────────────
+def test_without_integration_generate_is_local_without_traffic(env, monkeypatch):
     seen = _transport(monkeypatch, lambda r: pytest.fail("sin tráfico"))
     st = svc.generate(entry("Acme", ACME))
-    assert st.state == svc.CURRENT and not seen and "execution_provenance" not in svc._load_envelope("Acme", st.terminal_am)
-    assert AD.assessment_mode().problem == "REMOTE_NOT_AUTHORIZED" and "REMOTE no está autorizado" in caplog.text
+    assert st.state == svc.CURRENT and not seen and not seen.caps and "execution_provenance" not in svc._load_envelope("Acme", st.terminal_am)
 
 
-@pytest.mark.parametrize("paths,effective,problem", [("AD_HOC", "REMOTE", None), ("BOGUS", "LOCAL", "PATHS_INVALID")])
-def test_governed_remote_requires_the_governed_path(env, monkeypatch, paths, effective, problem):
-    """HCA-4/6B: REMOTE admite AD_HOC y GOVERNED por camino; sin GOVERNED declarado, ``generate`` sigue LOCAL (sin tráfico)."""
-    _remote_cfg(monkeypatch, paths=paths)
-    seen = _transport(monkeypatch, lambda r: pytest.fail("sin tráfico"))
-    assert svc.generate(entry("Acme", ACME)).state == svc.CURRENT and not seen
-    assert (AD.assessment_mode().effective, AD.assessment_mode().problem) == (effective, problem)
-    assert not AD.assessment_path_remote("GOVERNED")
-
-
-def test_client_not_authorized_for_remote_runs_local(env, monkeypatch):
-    _remote_cfg(monkeypatch, clients="OtroCliente")
-    seen = _transport(monkeypatch, lambda r: pytest.fail("sin tráfico"))
-    st = svc.generate(entry("Acme", ACME))
-    assert st.state == svc.CURRENT and not seen and "execution_provenance" not in svc._load_envelope("Acme", st.terminal_am)
-
-
-def test_remote_and_shadow_are_mutually_exclusive(env, monkeypatch):
+def test_remote_applies_to_every_governed_client_and_ignores_transition_variables(env, monkeypatch):
     _remote_cfg(monkeypatch)
-    monkeypatch.setattr(config, "VANHAUS_SHADOW_CLIENTS", "Acme")
+    for name, value in (("VANHAUS_ASSESSMENT_MODE", "LOCAL"), ("VANHAUS_ASSESSMENT_PATHS", "AD_HOC"), ("VANHAUS_REMOTE_CLIENTS", "OtroCliente"),
+                        ("VANHAUS_SHADOW_CLIENTS", "Acme"), ("VANHAUS_REMOTE_FALLBACK", "LOCAL"), ("VANHAUS_TRANSPORT_ENCODING", "bogus")):
+        monkeypatch.setenv(name, value)
     seen = _transport(monkeypatch, lambda r: _ok(_remote_operation(r.content)))
     _forbid_local_engine(monkeypatch)
-    svc.generate(entry("Acme", ACME))
-    assert len(seen) == 1 and [r.get("executor") for r in _records()] == ["VANHAUS_REMOTE"]           # sin registro SHADOW adicional
+    st = svc.generate(entry("Acme", ACME))
+    assert st.state == svc.CURRENT and len(seen) == 1 and len(seen.caps) == 1
+    assert svc._load_envelope("Acme", st.terminal_am)["execution_provenance"]["executor"] == "VANHAUS_REMOTE"
+
+
+@pytest.mark.parametrize("url,cid,secret,why", [("https://engine.vanhaus.co", "", "s", "CONFIG_INCOMPLETE"), ("", "id", "s", "CONFIG_INCOMPLETE"),
+                                                ("https://engine.vanhaus.co", "id", "", "CONFIG_INCOMPLETE"),
+                                                ("https://evil.example.com", "id", "s", "DESTINATION_NOT_AUTHORIZED"),
+                                                ("https://engine.vanhaus.co", "a:b", "s", "CREDENTIALS_NOT_REPRESENTABLE")])
+def test_partial_or_invalid_configuration_is_an_explicit_error_that_keeps_the_current_result(env, monkeypatch, url, cid, secret, why):
+    e, ref = _local_reference(monkeypatch)
+    before = _path(e).read_bytes()
+    set_integration(monkeypatch, url, cid, secret)
+    seen = _transport(monkeypatch, lambda r: pytest.fail("sin tráfico"))
+    calls = _forbid_local_engine(monkeypatch)
+    st = svc.generate(e, force=True)
+    assert st.error_code == f"REMOTE_CONFIG_INVALID:{why}" and not seen and not seen.caps and calls == []      # ni REMOTE ni LOCAL implícito
+    assert st.state == ref.state and st.judgment == ref.judgment and _path(e).read_bytes() == before
+
+
+@pytest.mark.parametrize("caps,code", [(httpx.Response(401, json={"contract": "service-error/v1", "error": {"code": "UNAUTHORIZED"}}), "UNAUTHORIZED:401"),
+                                       (httpx.Response(503, text="down"), "HTTP_ERROR:503")])
+def test_unavailable_or_unauthenticated_service_is_an_explicit_error_without_sending(env, monkeypatch, caps, code):
+    e, ref = _local_reference(monkeypatch)
+    before = _path(e).read_bytes()
+    _remote_cfg(monkeypatch)
+    seen = _transport(monkeypatch, lambda r: pytest.fail("la operación no se envía"), caps=caps)
+    calls = _forbid_local_engine(monkeypatch)
+    st = svc.generate(e, force=True)
+    assert st.error_code == f"REMOTE_CAPABILITIES:{code}" and not seen and len(seen.caps) == 1 and calls == []
+    assert st.judgment == ref.judgment and _path(e).read_bytes() == before
 
 
 # ─────────────────────────── camino satisfactorio ───────────────────────────
@@ -200,20 +210,6 @@ def test_remote_failure_without_previous_result_writes_nothing(env, monkeypatch)
     _forbid_local_engine(monkeypatch)
     st = svc.generate(entry("Acme", ACME))
     assert st.error_code == "REMOTE_HTTP_ERROR:504" and not _path(None).exists() and st.judgment is None
-
-
-def test_explicit_local_fallback_is_labelled_and_never_silent(env, monkeypatch):
-    _remote_cfg(monkeypatch, fallback="LOCAL")
-    seen = _transport(monkeypatch, lambda r: httpx.Response(504, text="x", headers={"Retry-After": "5"}))
-    st = svc.generate(entry("Acme", ACME))
-    prov = svc._load_envelope("Acme", st.terminal_am)["execution_provenance"]
-    assert st.state == svc.CURRENT and len(seen) == 1
-    assert prov == {"contract": "execution-provenance/v1", "executor": "LOCAL_FALLBACK", "remote_error": "HTTP_ERROR:504", "remote_execution_id": None}
-
-
-def test_invalid_fallback_policy_is_none(env, monkeypatch):
-    _remote_cfg(monkeypatch, fallback="MAYBE")
-    assert AD.remote_fallback() == "NONE"
 
 
 # ─────────────────────────── gobernanza del Hub (antes y después de transmitir) ───────────────────────────

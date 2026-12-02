@@ -12,8 +12,13 @@
 
   {% include "partials/copilot_nav.html" %}
 
-  <main id="content" class="module-content">
-    {% include "partials/catalog_flow_content.html" %}
+  {# UX-POSTPUB-01: entrada DIRECTA (p. ej. «Abrir Catálogo» al terminar una publicación). Mismo patrón que `catalog_data_product.html`: el detalle vive
+     en el slot del Catálogo, así sus acciones (Ver Assessment, Informe de Cliente, grado) cargan donde siempre; «← Volver» (dwCatalogBack) no tiene un
+     módulo debajo y regresa a la pestaña Catálogo declarada. #}
+  <main id="content" class="module-content catalog-detail-open"{% if catalog_back_url %} data-catalog-back-url="{{ catalog_back_url }}"{% endif %}>
+    <div id="catalog-detail-slot">
+      {% include "partials/catalog_flow_content.html" %}
+    </div>
   </main>
 </div>
 {% endblock %}

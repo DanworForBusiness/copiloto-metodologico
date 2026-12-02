@@ -101,6 +101,23 @@ def test_server_forces_publish_against_canonical_roots(monkeypatch, tmp_path):
     assert req.client_secret == "supersecret"
 
 
+@pytest.mark.parametrize("cid,caps,code", [("", None, "REMOTE_CONFIG_INVALID:CONFIG_INCOMPLETE"),
+                                           ("danwor-hub-test", 503, "REMOTE_CAPABILITIES:HTTP_ERROR:503")])
+def test_publication_validates_the_methodological_executor_before_the_sap_extraction(monkeypatch, tmp_path, cid, caps, code):
+    """CIS-01 D: configuración parcial o servicio indisponible ⇒ FAILED explícito ANTES de extraer de SAP (sin export, sin LOCAL implícito)."""
+    import httpx
+    from tests.webapp.vanhaus_fixtures import _transport, set_integration
+    monkeypatch.setenv("DANWOR_CATALOG_DIR", str(tmp_path / "c"))
+    monkeypatch.setattr(asd, "cli_available", lambda: True)
+    set_integration(monkeypatch, cid=cid)
+    seen = _transport(monkeypatch, lambda r: pytest.fail("sin operación"), caps=httpx.Response(caps, text="x") if caps else None)
+    from tools.catalog import DSP_CLI_Export_Lineage as dsp
+    monkeypatch.setattr(dsp, "run_export", lambda req: pytest.fail("la extracción SAP no debe iniciarse"))
+    outcome = pub.run(_valid_values(), "supersecret", user_email="owner@danwor.com")
+    assert (outcome.state, outcome.error_code, outcome.stage) == ("FAILED", code, "publish") and not seen
+    assert "supersecret" not in (outcome.message or "")
+
+
 def test_the_retired_mirror_variable_has_no_effect(monkeypatch, tmp_path):
     """``DANWOR_PUBLICATION_MIRROR_UP`` se retiró: definirla no cambia la solicitud (la confirmación remota la decide el modo de persistencia)."""
     monkeypatch.setenv("DANWOR_CATALOG_DIR", str(tmp_path / "c"))

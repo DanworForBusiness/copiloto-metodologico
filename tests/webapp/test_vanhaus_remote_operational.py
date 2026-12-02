@@ -2,6 +2,7 @@
 
 G: A) Hub local → VanHaus loopback (``VANHAUS_DEV_LOOPBACK_HTTP``), B/C) ``https://engine.vanhaus.co``. La excepción de desarrollo NO debilita producción.
 B: VanHaus ejecuta Assessment + Judgment AD_HOC sobre la evidencia que extrajo el Hub; el motor LOCAL no corre y el informe muestra el Juicio REMOTO persistido.
+CIS-01: REMOTE = las tres variables de integración (sin modos, caminos ni allowlists); sin fallback LOCAL.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import pytest
 
 import config
 from tests.webapp.test_datasphere_assessment import SECRET  # noqa: F401
-from tests.webapp.test_vanhaus_assessment_shadow import VH_SECRET, _ok, _transport, _vals, fake_export, shadow_env  # noqa: F401
+from tests.webapp.vanhaus_fixtures import VH_SECRET, _ok, _transport, _vals, fake_export, remote_env, set_integration  # noqa: F401
 from tools.catalog.methodological_judgment import evaluate_judgment
 from tools.catalog.modeling_assessment import shadow as ma_shadow
 from webapp.services import assessment_service as asvc
@@ -79,7 +80,7 @@ def test_only_explicit_true_values_enable_the_dev_flag(monkeypatch, flag):
 def test_m2m_credentials_are_required_in_development_too(monkeypatch):
     _dest(monkeypatch, "http://127.0.0.1:8090", flag="1")
     monkeypatch.setattr(config, "VANHAUS_CLIENT_SECRET", "")
-    assert vh.settings_from_config() == (None, "INCOMPLETE")
+    assert vh.settings_from_config() == (None, "CONFIG_INCOMPLETE")
 
 
 def test_loopback_request_keeps_auth_endpoint_and_redirect_hardening(monkeypatch):
@@ -122,12 +123,8 @@ def _adhoc_operation(body: bytes, *, mutate=None) -> dict:
     return op
 
 
-def _remote_adhoc_cfg(monkeypatch, *, fallback=""):
-    monkeypatch.setattr(config, "VANHAUS_ASSESSMENT_MODE", "REMOTE")
-    monkeypatch.setattr(config, "VANHAUS_ASSESSMENT_PATHS", "AD_HOC")
-    monkeypatch.setattr(config, "VANHAUS_SHADOW_CLIENTS", "")
-    monkeypatch.setattr(config, "VANHAUS_REMOTE_CLIENTS", "Acme")
-    monkeypatch.setattr(config, "VANHAUS_REMOTE_FALLBACK", fallback)
+def _remote_adhoc_cfg(monkeypatch):
+    set_integration(monkeypatch)                                                      # CIS-01: la configuración completa ES la activación
 
 
 def _forbid_local(monkeypatch):
@@ -148,13 +145,13 @@ def _remote_records():
     return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()] if p and p.exists() else []
 
 
-def test_adhoc_remote_is_the_executor_and_the_report_shows_the_persisted_remote_judgment(monkeypatch, shadow_env):
+def test_adhoc_remote_is_the_executor_and_the_report_shows_the_persisted_remote_judgment(monkeypatch, remote_env):
     _remote_adhoc_cfg(monkeypatch)
     bodies = []
     seen = _transport(monkeypatch, lambda r: bodies.append(r.content) or _ok(_adhoc_operation(r.content)))
     calls = _forbid_local(monkeypatch)
     out = svc.run(_vals(), SECRET)
-    assert out.state == "SUCCESS" and len(seen) == 1 and calls == [] and shadow_env["exports"] == 1      # una extracción, una solicitud, sin LOCAL
+    assert out.state == "SUCCESS" and len(seen) == 1 and calls == [] and remote_env["exports"] == 1      # una extracción, una solicitud, sin LOCAL
     rec = svc.load_result(out.result_id)
     prov = rec["execution_provenance"]
     assert prov["executor"] == "VANHAUS_REMOTE" and prov["path"] == "AD_HOC" and prov["execution_id"] == "exec-synth-1"
@@ -179,7 +176,7 @@ def test_adhoc_remote_is_the_executor_and_the_report_shows_the_persisted_remote_
     (lambda r: _ok(_adhoc_operation(r.content, mutate=lambda op: op.update(execution={"status": "FAILED", "stage": "ASSESSMENT", "error_code": "X"},
                                                                          judgment=None))), "REMOTE_REMOTE_NOT_SUCCEEDED"),
 ])
-def test_adhoc_remote_failures_are_failed_outcomes_never_nd_and_never_local(monkeypatch, shadow_env, handler, code):
+def test_adhoc_remote_failures_are_failed_outcomes_never_nd_and_never_local(monkeypatch, remote_env, handler, code):
     _remote_adhoc_cfg(monkeypatch)
     seen = _transport(monkeypatch, handler)
     calls = _forbid_local(monkeypatch)
@@ -188,7 +185,7 @@ def test_adhoc_remote_failures_are_failed_outcomes_never_nd_and_never_local(monk
     assert "El motor metodológico no ejecutó" in out.message and "VanHaus" not in out.message and svc._dirs()[1].exists() and list(svc._dirs()[1].glob("*.json")) == []
 
 
-def test_adhoc_remote_domain_outcome_keeps_the_local_code(monkeypatch, shadow_env):
+def test_adhoc_remote_domain_outcome_keeps_the_local_code(monkeypatch, remote_env):
     _remote_adhoc_cfg(monkeypatch)
     _transport(monkeypatch, lambda r: _ok(_adhoc_operation(r.content, mutate=lambda op: op.update(
         execution={"status": "REJECTED", "stage": "ASSESSMENT", "error_code": "UNKNOWN_ROOT_OBJECT"}, assessment=None, judgment=None))))
@@ -197,25 +194,23 @@ def test_adhoc_remote_domain_outcome_keeps_the_local_code(monkeypatch, shadow_en
     assert out.state == "FAILED" and out.error_code == "ROOT_NOT_IN_EVIDENCE"
 
 
-def test_adhoc_explicit_local_fallback_is_labelled(monkeypatch, shadow_env):
-    _remote_adhoc_cfg(monkeypatch, fallback="LOCAL")
-    seen = _transport(monkeypatch, lambda r: httpx.Response(504, text="x"))
-    out = svc.run(_vals(), SECRET)
-    rec = svc.load_result(out.result_id)
-    assert out.state == "SUCCESS" and len(seen) == 1
-    assert rec["execution_provenance"]["executor"] == "LOCAL_FALLBACK" and rec["execution_provenance"]["remote_error"] == "HTTP_ERROR:504"
-    assert "judgment" not in rec and svc.result_status(rec).judgment is not None                     # LOCAL: Juicio provisional de siempre
-
-
-@pytest.mark.parametrize("paths,clients", [("GOVERNED", "Acme"), ("AD_HOC", "OtroCliente"), ("AD_HOC", "")])
-def test_adhoc_stays_local_when_not_authorized_or_not_selected(monkeypatch, shadow_env, paths, clients):
+def test_adhoc_remote_applies_to_every_governed_client_without_allowlists(monkeypatch, remote_env):
+    """CIS-01 B: REMOTE aplica a todo cliente que el Hub gobierna; no hay allowlist que consultar (el cliente sintético no figura en ninguna)."""
     _remote_adhoc_cfg(monkeypatch)
-    monkeypatch.setattr(config, "VANHAUS_ASSESSMENT_PATHS", paths)
-    monkeypatch.setattr(config, "VANHAUS_REMOTE_CLIENTS", clients)
+    monkeypatch.setenv("VANHAUS_REMOTE_CLIENTS", "OtroCliente")                       # variable de la transición: ignorada
+    seen = _transport(monkeypatch, lambda r: _ok(_adhoc_operation(r.content)))
+    _forbid_local(monkeypatch)
+    out = svc.run(_vals(), SECRET)
+    assert out.state == "SUCCESS" and len(seen) == 1
+    assert svc.load_result(out.result_id)["execution_provenance"]["executor"] == "VANHAUS_REMOTE"
+
+
+def test_adhoc_without_integration_is_local_without_traffic(monkeypatch, remote_env):
+    set_integration(monkeypatch, "", "", "")
     seen = _transport(monkeypatch, lambda r: pytest.fail("sin tráfico"))
     out = svc.run(_vals(), SECRET)
     rec = svc.load_result(out.result_id)
-    assert out.state == "SUCCESS" and not seen and "execution_provenance" not in rec
+    assert out.state == "SUCCESS" and not seen and not seen.caps and "execution_provenance" not in rec
 
 
 # ─────────────────────────── OBS-01: métricas y diagnóstico de AD_HOC REMOTE en el log operativo ───────────────────────────
@@ -227,7 +222,7 @@ _OBS_RESOURCES = {"contract": "execution-resources/v1", "scope": "process", "met
                   "status": "SUCCEEDED"}
 
 
-def test_adhoc_remote_success_persists_the_final_stats_block_and_identical_judgment(monkeypatch, shadow_env):
+def test_adhoc_remote_success_persists_the_final_stats_block_and_identical_judgment(monkeypatch, remote_env):
     _remote_adhoc_cfg(monkeypatch)
 
     def handler(r):
@@ -247,7 +242,7 @@ def test_adhoc_remote_success_persists_the_final_stats_block_and_identical_judgm
     assert r["resources"]["cpu_s"] == 0.4 and r.get("diagnostic") is None
 
 
-def test_adhoc_remote_engine_failure_keeps_stage_code_and_class_in_the_log(monkeypatch, shadow_env):
+def test_adhoc_remote_engine_failure_keeps_stage_code_and_class_in_the_log(monkeypatch, remote_env):
     _remote_adhoc_cfg(monkeypatch)
     _transport(monkeypatch, lambda r: _ok(_adhoc_operation(r.content, mutate=lambda op: op.update(
         execution={"status": "FAILED", "stage": "ASSESSMENT", "error_code": "ENGINE_ERROR", "error_detail": "KeyError: 'ZTABLA_PRIVADA'"}, judgment=None))))

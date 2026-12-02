@@ -1,169 +1,181 @@
-"""Configuración de adopción de VanHaus por CAPACIDAD (HCA-1). Solo lectura de configuración en memoria: sin I/O, sin red, sin importar el cliente.
+"""Resolución del EJECUTOR metodológico del Hub (CIS-01, Consumer Integration Simplification). Sin I/O de red salvo ``preflight``.
 
-Capacidades y modos:
-  * Assessment: ``VANHAUS_ASSESSMENT_MODE`` (vigente desde API-3.1) + ``VANHAUS_ASSESSMENT_PATHS`` (nuevo; caminos ``AD_HOC`` / ``GOVERNED``).
-  * Catalog:    ``VANHAUS_CATALOG_MODE`` (nuevo).
-  Modos: vacío / ``LOCAL`` (por defecto) · ``SHADOW`` (comparación) · ``REMOTE`` (HCA-4/6: SOLO Assessment GOVERNED y SOLO con ``VANHAUS_REMOTE_CLIENTS``
-  no vacía — autorización expresa por cliente —; en cualquier otro caso ``REMOTE`` resuelve a ``LOCAL``). Fuera de ese caso el modo efectivo es ``LOCAL`` o
-  ``SHADOW``: ``REMOTE`` no habilitado y cualquier valor inválido resuelven a ``LOCAL`` (sin tráfico remoto) con un WARNING explícito, UNA vez por valor: comportamiento
-  seguro y nunca silencioso. Activación independiente por capacidad (rollback por capacidad, sin despliegue).
-  ``VANHAUS_ASSESSMENT_PATHS`` vacío = ``AD_HOC`` (compatibilidad API-3.1). Un valor inválido deja Assessment en LOCAL (sin tráfico) con WARNING.
-  ``GOVERNED`` activa el hook SHADOW GOVERNED de ``assessment_service.generate`` (HCA-3.1); el Catalog no tiene hook en esta capacidad.
+Configuración de integración: SOLO ``VANHAUS_API_BASE_URL``, ``VANHAUS_CLIENT_ID`` y ``VANHAUS_CLIENT_SECRET``.
+  * las tres ausentes                      ⇒ ``LOCAL``: el motor institucional del Hub (íntegro), sin contacto con el servicio externo;
+  * las tres presentes y válidas            ⇒ ``REMOTE``: el servicio ejecuta Assessment AD_HOC, GOVERNED y Catálogo para TODOS los clientes que el Hub ya
+                                              gobierna (autorización institucional existente; sin allowlists, wildcards ni registros adicionales);
+  * parcial o inválida (destino no autorizado, credenciales no representables) ⇒ ``INVALID``: error EXPLÍCITO en cada operación (nunca LOCAL ni REMOTE
+    implícito).
+Ningún fallo REMOTE cae en LOCAL: el servicio configurado pero indisponible es un error explícito que conserva el resultado vigente.
 
-Selección técnica ≠ autorización de datos: ``VANHAUS_SHADOW_CLIENTS`` es una SELECCIÓN TÉCNICA de casos sintéticos/controlados para comparar. NO es
-autorización de transferencia de datos reales; esa autorización es institucional, explícita y está DIFERIDA (no existe todavía en configuración).
+Autoridad por operación: ``operation_scope()`` fija la resolución (y el plan de transporte de ``preflight``) durante TODA una operación transaccional
+(AD_HOC, publicación, regeneración administrativa, actualización gobernada, ``generate``): un cambio de configuración a mitad de camino no mezcla motores
+ni repite la consulta de capacidades. Los ámbitos anidados reutilizan el exterior.
+
+``preflight()`` (validación temprana): con REMOTE, valida configuración, autenticación y disponibilidad (``GET /api/v1/capabilities``, autenticado) ANTES
+de una adquisición costosa de evidencia SAP, y deja el plan de transporte negociado en el ámbito para que la ejecución no vuelva a consultarlo. No garantiza
+la disponibilidad durante toda la ejecución: un fallo posterior sigue siendo un fallo técnico explícito.
+
+Variables de la transición (``VANHAUS_ASSESSMENT_MODE``, ``…_PATHS``, ``VANHAUS_CATALOG_MODE``, ``VANHAUS_REMOTE_CLIENTS``, ``VANHAUS_REMOTE_FALLBACK``,
+``VANHAUS_SHADOW_CLIENTS``, ``VANHAUS_TRANSPORT_ENCODING``): NO se leen; si siguen definidas en el entorno solo se informa una vez (``INFO``) que se ignoran.
 """
 from __future__ import annotations
 
 import logging
+import os
 import threading
-from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Any, Iterator
 
 import config
 
 log = logging.getLogger(__name__)
 
-LOCAL, SHADOW, REMOTE = "LOCAL", "SHADOW", "REMOTE"
-AD_HOC, GOVERNED = "AD_HOC", "GOVERNED"
-ASSESSMENT, CATALOG = "assessment", "catalog"
-_MODES = frozenset({"", LOCAL, SHADOW, REMOTE})
-_PATHS = frozenset({AD_HOC, GOVERNED})
-DEFAULT_PATHS = frozenset({AD_HOC})                       # compatibilidad: API-3.1 solo comparaba AD_HOC
+LOCAL, REMOTE, INVALID = "LOCAL", "REMOTE", "INVALID"
+CONFIG_INCOMPLETE = "CONFIG_INCOMPLETE"
+CAPABILITIES = ("assessment:AD_HOC", "assessment:GOVERNED", "catalog")
+OBSOLETE_VARIABLES = ("VANHAUS_ASSESSMENT_MODE", "VANHAUS_ASSESSMENT_PATHS", "VANHAUS_CATALOG_MODE", "VANHAUS_REMOTE_CLIENTS",
+                      "VANHAUS_REMOTE_FALLBACK", "VANHAUS_SHADOW_CLIENTS", "VANHAUS_TRANSPORT_ENCODING")
 
-_warned: set[tuple[str, str]] = set()
-_warned_lock = threading.Lock()
+_once: set[str] = set()
+_once_lock = threading.Lock()
 
 
-def _warn_once(variable: str, value: str, message: str) -> None:
-    """WARNING explícito y NO repetitivo (una vez por variable y valor en el proceso). Nunca incluye credenciales (solo variables de modo)."""
-    key = (variable, value)
-    with _warned_lock:
-        if key in _warned:
+def _log_once(key: str, level: int, msg: str, *args: Any) -> None:
+    with _once_lock:
+        if key in _once:
             return
-        _warned.add(key)
-    log.warning("vanhaus_adoption %s=%r: %s", variable, value, message)
+        _once.add(key)
+    log.log(level, msg, *args)
 
 
 def reset_warnings() -> None:
-    """Solo pruebas: olvida los WARNING emitidos."""
-    with _warned_lock:
-        _warned.clear()
+    """Solo pruebas: olvida los avisos emitidos."""
+    with _once_lock:
+        _once.clear()
 
 
 @dataclass(frozen=True)
-class CapabilityMode:
-    capability: str
-    declared: str                 # valor normalizado leído
-    effective: str                # LOCAL | SHADOW
-    problem: str | None           # REMOTE_NOT_AUTHORIZED | MODE_INVALID | PATHS_INVALID | None
+class Executor:
+    kind: str                     # LOCAL | REMOTE | INVALID
+    problem: str | None = None    # INVALID: CONFIG_INCOMPLETE | DESTINATION_NOT_AUTHORIZED | CREDENTIALS_NOT_REPRESENTABLE
+
+    @property
+    def remote(self) -> bool:
+        return self.kind == REMOTE
+
+    @property
+    def local(self) -> bool:
+        return self.kind == LOCAL
+
+    @property
+    def error_code(self) -> str | None:
+        """Código estable del error explícito de configuración (``CONFIG_INVALID:<motivo>``); ``None`` si no es INVALID."""
+        return f"CONFIG_INVALID:{self.problem}" if self.kind == INVALID else None
 
 
-def _mode(variable: str, raw: str | None, capability: str) -> CapabilityMode:
-    declared = (raw or "").strip().upper()
-    if declared not in _MODES:
-        _warn_once(variable, declared, "modo inválido; se usa LOCAL (sin contacto con VanHaus)")
-        return CapabilityMode(capability, declared, LOCAL, "MODE_INVALID")
-    if declared == REMOTE:
-        _warn_once(variable, declared, "REMOTE no está autorizado en esta etapa; se usa LOCAL (sin contacto con VanHaus)")
-        return CapabilityMode(capability, declared, LOCAL, "REMOTE_NOT_AUTHORIZED")
-    return CapabilityMode(capability, declared, SHADOW if declared == SHADOW else LOCAL, None)
+@dataclass
+class _Scope:
+    executor: Executor
+    plan: Any = None              # vanhaus_client.TransportPlan negociado por preflight (None = aún no consultado)
+    extras: dict = field(default_factory=dict)
 
 
-def assessment_paths() -> tuple[frozenset[str] | None, str | None]:
-    """(caminos declarados, None) o (None, 'PATHS_INVALID'). Separadores: coma o punto y coma; vacío ⇒ ``AD_HOC``."""
-    raw = (getattr(config, "VANHAUS_ASSESSMENT_PATHS", "") or "").strip().upper()
-    tokens = [t.strip() for t in raw.replace(";", ",").split(",") if t.strip()]
-    if not tokens:
-        return DEFAULT_PATHS, None
-    if any(t not in _PATHS for t in tokens):
-        _warn_once("VANHAUS_ASSESSMENT_PATHS", raw, "caminos inválidos (admitidos: AD_HOC, GOVERNED); Assessment queda en LOCAL")
-        return None, "PATHS_INVALID"
-    return frozenset(tokens), None
+_SCOPE: ContextVar[_Scope | None] = ContextVar("vanhaus_operation_scope", default=None)
 
 
-def assessment_mode() -> CapabilityMode:
-    declared = (config.VANHAUS_ASSESSMENT_MODE or "").strip().upper()
-    if declared == REMOTE and remote_authorized_clients():                     # HCA-4/6: REMOTE controlado (solo GOVERNED, clientes autorizados)
-        paths, problem = assessment_paths()
-        if problem:
-            return CapabilityMode(ASSESSMENT, declared, LOCAL, problem)
-        return CapabilityMode(ASSESSMENT, declared, REMOTE, None)               # HCA-4/6B: AD_HOC y GOVERNED (según VANHAUS_ASSESSMENT_PATHS)
-    m = _mode("VANHAUS_ASSESSMENT_MODE", config.VANHAUS_ASSESSMENT_MODE, ASSESSMENT)
-    if m.effective == SHADOW:
-        _paths, problem = assessment_paths()
-        if problem:
-            return CapabilityMode(ASSESSMENT, m.declared, LOCAL, problem)
-    return m
+def _obsolete_present() -> list[str]:
+    return [n for n in OBSOLETE_VARIABLES if os.environ.get(n, "").strip()]
 
 
-def catalog_mode() -> CapabilityMode:
-    """Modo de Catalog. En HCA-1 se LEE y valida; ningún circuito del Catálogo lo consume todavía (HCA-2)."""
-    raw = getattr(config, "VANHAUS_CATALOG_MODE", "")
-    if (raw or "").strip().upper() == REMOTE and remote_authorized_clients():   # HCA-4/6B: Catalog REMOTE controlado
-        return CapabilityMode(CATALOG, REMOTE, REMOTE, None)
-    return _mode("VANHAUS_CATALOG_MODE", raw, CATALOG)
+def _resolve_config() -> Executor:
+    url, cid, secret = (getattr(config, n, "") or "" for n in ("VANHAUS_API_BASE_URL", "VANHAUS_CLIENT_ID", "VANHAUS_CLIENT_SECRET"))
+    present = [bool(v.strip()) for v in (url, cid, secret)]
+    obsolete = _obsolete_present()
+    if obsolete:
+        _log_once("obsolete:" + ",".join(obsolete), logging.INFO,
+                  "vanhaus_adoption: variables de la transición ignoradas (pueden retirarse): %s", ", ".join(obsolete))
+    if not any(present):
+        return Executor(LOCAL)
+    if not all(present):
+        missing = [n for n, ok in zip(("VANHAUS_API_BASE_URL", "VANHAUS_CLIENT_ID", "VANHAUS_CLIENT_SECRET"), present) if not ok]
+        _log_once("incomplete:" + ",".join(missing), logging.ERROR,
+                  "vanhaus_adoption: configuración PARCIAL (faltan %s): las operaciones metodológicas fallan con error explícito", ", ".join(missing))
+        return Executor(INVALID, CONFIG_INCOMPLETE)
+    from webapp.services import vanhaus_client as vh
+    settings, why = vh.settings_from_config()
+    if settings is None:
+        _log_once("invalid:" + str(why), logging.ERROR,
+                  "vanhaus_adoption: configuración INVÁLIDA (%s): las operaciones metodológicas fallan con error explícito", why)
+        return Executor(INVALID, why)
+    return Executor(REMOTE)
 
 
-def assessment_path_shadow(path: str) -> bool:
-    """¿SHADOW efectivo de Assessment para ``path``? (solo configuración; la selección técnica de clientes se evalúa aparte)."""
-    m = assessment_mode()
-    if m.effective != SHADOW:
-        return False
-    paths, _problem = assessment_paths()
-    return bool(paths) and path in paths
+def resolve() -> Executor:
+    """Ejecutor efectivo: el fijado por el ámbito de la operación en curso o, fuera de un ámbito, el de la configuración."""
+    scope = _SCOPE.get()
+    return scope.executor if scope is not None else _resolve_config()
 
 
-def remote_authorized_clients() -> frozenset[str]:
-    """Allowlist de AUTORIZACIÓN REMOTE (``VANHAUS_REMOTE_CLIENTS``): clientes cuya evidencia el owner autorizó EXPRESAMENTE a ejecutarse en VanHaus.
-    Distinta de la selección técnica de SHADOW. Vacía (por defecto) ⇒ REMOTE no habilitado (se usa LOCAL con WARNING)."""
-    raw = getattr(config, "VANHAUS_REMOTE_CLIENTS", "") or ""
-    return frozenset(x.strip() for x in raw.replace(";", ",").split(",") if x.strip())
+@contextmanager
+def operation_scope() -> Iterator[_Scope]:
+    """Fija el ejecutor (y, si ``preflight`` corre adentro, el plan de transporte) durante TODA la operación. Anidado: reutiliza el ámbito exterior."""
+    current = _SCOPE.get()
+    if current is not None:
+        yield current
+        return
+    scope = _Scope(_resolve_config())
+    token = _SCOPE.set(scope)
+    try:
+        yield scope
+    finally:
+        _SCOPE.reset(token)
 
 
-FALLBACK_NONE, FALLBACK_LOCAL = "NONE", "LOCAL"
+class PreflightError(Exception):
+    """El ejecutor REMOTE no puede usarse para esta operación (configuración, autenticación o disponibilidad). ``code`` estable (sin datos sensibles)."""
+
+    def __init__(self, code: str, *, error: dict | None = None):
+        super().__init__(code)
+        self.code, self.error = code, error
 
 
-def remote_fallback() -> str:
-    """Política ante un fallo TÉCNICO en REMOTE (``VANHAUS_REMOTE_FALLBACK``): ``NONE`` (por defecto: contingencia, se conserva el resultado vigente y se
-    informa el fallo) o ``LOCAL`` (fallback EXPLÍCITO: ejecuta el motor LOCAL y deja la procedencia ``LOCAL_FALLBACK`` en el sobre). Inválido ⇒ ``NONE``."""
-    raw = (getattr(config, "VANHAUS_REMOTE_FALLBACK", "") or "").strip().upper()
-    if raw in ("", FALLBACK_NONE):
-        return FALLBACK_NONE
-    if raw == FALLBACK_LOCAL:
-        return FALLBACK_LOCAL
-    _warn_once("VANHAUS_REMOTE_FALLBACK", raw, "política inválida (admitidas: NONE, LOCAL); se usa NONE")
-    return FALLBACK_NONE
+def preflight(*, transport: Any = None) -> Executor:
+    """Validación temprana. LOCAL ⇒ no hace nada. INVALID ⇒ ``PreflightError(CONFIG_INVALID:<motivo>)``. REMOTE ⇒ una consulta autenticada de capacidades
+    (sin reintentos); su plan queda en el ámbito para la ejecución (sin consulta redundante). Fallo ⇒ ``PreflightError(CAPABILITIES:<código>)``."""
+    ex = resolve()
+    if ex.kind == INVALID:
+        raise PreflightError(ex.error_code)
+    if ex.kind == LOCAL:
+        return ex
+    transport_plan(transport=transport)
+    return ex
 
 
-def assessment_path_remote(path: str) -> bool:
-    """¿REMOTE efectivo de Assessment para ``path`` (AD_HOC / GOVERNED declarado en ``VANHAUS_ASSESSMENT_PATHS``)? La autorización por cliente se evalúa
-    aparte (``remote_authorized_clients``)."""
-    if assessment_mode().effective != REMOTE:
-        return False
-    paths, _problem = assessment_paths()
-    return bool(paths) and path in paths
-
-
-def catalog_remote_effective() -> bool:
-    """¿Catalog REMOTE efectivo? (HCA-4/6B) ``VANHAUS_CATALOG_MODE=REMOTE`` + ``VANHAUS_REMOTE_CLIENTS`` no vacía. La autorización por cliente se aplica
-    al alcance de cada regeneración (los clientes no autorizados siguen LOCAL)."""
-    return catalog_mode().effective == REMOTE
-
-
-def technical_selection() -> frozenset[str]:
-    """Allowlist de SELECCIÓN TÉCNICA (``VANHAUS_SHADOW_CLIENTS``, coma o punto y coma). NO es autorización de transferencia de datos reales."""
-    raw = config.VANHAUS_SHADOW_CLIENTS or ""
-    return frozenset(x.strip() for x in raw.replace(";", ",").split(",") if x.strip())
+def transport_plan(*, transport: Any = None) -> Any:
+    """Plan de transporte de la operación: el negociado por ``preflight`` en el ámbito, o una consulta nueva (y se guarda en el ámbito si existe).
+    Lanza ``PreflightError`` si la configuración no es válida o la consulta falla. Solo para REMOTE."""
+    scope = _SCOPE.get()
+    if scope is not None and scope.plan is not None and transport is None:
+        return scope.plan
+    from webapp.services import vanhaus_client as vh
+    settings, why = vh.settings_from_config()
+    if settings is None:
+        raise PreflightError(f"CONFIG_INVALID:{why}")
+    try:
+        plan = vh.VanHausClient(settings, transport=transport).transport_plan()
+    except vh.VanHausError as exc:
+        code = exc.code if exc.http_status is None else f"{exc.code}:{exc.http_status}"
+        raise PreflightError(f"CAPABILITIES:{code}", error=exc.as_record()) from None
+    if scope is not None:
+        scope.plan = plan
+    return plan
 
 
 def describe() -> dict:
-    """Resumen NO sensible de la configuración efectiva (diagnóstico de owner; sin URL, credenciales ni clientes)."""
-    a, c = assessment_mode(), catalog_mode()
-    paths, pproblem = assessment_paths()
-    return {"assessment": {"declared": a.declared, "effective": a.effective, "problem": a.problem,
-                           "paths": sorted(paths) if paths else None, "paths_problem": pproblem},
-            "catalog": {"declared": c.declared, "effective": c.effective, "problem": c.problem},
-            "technical_selection_size": len(technical_selection()),
-            "remote": {"authorized_clients": len(remote_authorized_clients()), "fallback": remote_fallback(),
-                       "capabilities": ["assessment:AD_HOC", "assessment:GOVERNED", "catalog"], "catalog_effective": catalog_remote_effective()},
-            "hooks": {"assessment_ad_hoc": True, "assessment_governed": True, "catalog": False}}
+    """Resumen NO sensible del ejecutor efectivo (diagnóstico de owner; sin URL, credenciales ni clientes)."""
+    ex = resolve()
+    return {"executor": ex.kind, "problem": ex.problem, "capabilities": list(CAPABILITIES) if ex.remote else [],
+            "obsolete_variables_present": _obsolete_present()}

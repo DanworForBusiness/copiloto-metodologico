@@ -648,6 +648,12 @@ window.dwCatalogBack = function () {
   if (window.DwCatalogNav) window.DwCatalogNav.cancelDetail();   // si el detalle aún está cargando, su respuesta no puede reabrir el panel
   const content = document.getElementById("content");
   const slot = document.getElementById("catalog-detail-slot");
+  // Entrada directa al detalle (UX-POSTPUB-01): no hay módulo debajo; se vuelve a la pestaña Catálogo que declara la página.
+  const back = content && content.dataset.catalogBackUrl;
+  if (back) {
+    window.location.assign(back);
+    return false;
+  }
   if (content && slot && content.classList.contains("catalog-detail-open")) {
     content.classList.remove("catalog-detail-open");
     slot.replaceChildren();

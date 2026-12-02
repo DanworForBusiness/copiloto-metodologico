@@ -427,7 +427,14 @@ def record_provenance(values: asd.FormValues, actor: str, operation_id: str, con
 def run(values: asd.FormValues, client_secret: str, *, user_email: str = "", on_line=None, on_phase=None, replace_token: str = "") -> asd.Outcome:
     """Valida y ejecuta la PUBLICACIÓN: extracción + regeneración del Catálogo (MISMA función que el CLI, ``mode="publish"``,
     ``generate_catalog=True``) contra las raíces canónicas, y luego invalida la caché del Catálogo. El secreto no se almacena ni se
-    devuelve. ``on_line`` recibe, en tiempo real y saneada, cada línea del extractor."""
+    devuelve. ``on_line`` recibe, en tiempo real y saneada, cada línea del extractor. CIS-01: un único ejecutor metodológico (y plan de transporte)
+    para TODA la unidad (Catálogo y Assessment gobernado)."""
+    from webapp.services import vanhaus_adoption as adoption
+    with adoption.operation_scope():
+        return _run(values, client_secret, user_email=user_email, on_line=on_line, on_phase=on_phase, replace_token=replace_token)
+
+
+def _run(values: asd.FormValues, client_secret: str, *, user_email: str = "", on_line=None, on_phase=None, replace_token: str = "") -> asd.Outcome:
     op_id = uuid.uuid4().hex[:10]
     errors = asd.validate(values, client_secret)
     if errors:
@@ -446,6 +453,14 @@ def run(values: asd.FormValues, client_secret: str, *, user_email: str = "", on_
         base64.b64encode(f"{values.client_id}:{client_secret}".encode("utf-8")).decode("ascii"),
         urllib.parse.quote(client_secret, safe=""), urllib.parse.quote_plus(client_secret)) if s))
     try:
+        from webapp.services import assessment_remote as RM
+        from webapp.services import vanhaus_adoption as adoption
+        try:                                                             # CIS-01 D: validación temprana ANTES de la extracción SAP
+            adoption.preflight()
+        except adoption.PreflightError as exc:
+            log.warning("datasphere_publication op=%s status=FAILED stage=preflight code=REMOTE_%s", op_id, exc.code)
+            return asd.Outcome("FAILED", f"REMOTE_{exc.code}", RM.preflight_message(exc.code), operation_id=op_id, stage="publish",
+                               title=TITLE_PUBLISH)
         from tools.catalog import DSP_CLI_Export_Lineage as dsp
         catalog_root, csn_cache = _canonical_roots()
         catalog_root.mkdir(parents=True, exist_ok=True)

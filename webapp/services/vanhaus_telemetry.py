@@ -77,7 +77,7 @@ def append(path: Path | None, rec: dict) -> None:
 
 
 def write(capability: str, path: str | None, rec: dict) -> None:
-    """Registro de capacidades nuevas (v2). El AD_HOC v1 sigue escribiéndose desde ``assessment_shadow`` con su esquema congelado."""
+    """Registro de ejecuciones REMOTE (v2). El esquema v1 (AD_HOC SHADOW, retirado en CIS-01) se conserva solo para leer registros históricos."""
     try:
         target = record_path(capability, path)
     except Exception as exc:  # noqa: BLE001

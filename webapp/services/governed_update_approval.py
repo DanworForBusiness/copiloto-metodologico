@@ -389,7 +389,8 @@ def _execute(rec: dict, appr: dict, path: str) -> dict:
     entries = gur._entries_for(rec["client_dir"], rec["terminal_am"])
     authorizer = hub_authorizer(rec["request_id"], appr["approval_id"], appr["expected"]["plan_digest"])
     local_only = not svc.remote_store.enabled()                            # sin Spaces (dev/tests aislados): respaldo local; en producción es OBLIGATORIO el remoto
-    with svc.connection_spaces(appr["declared_spaces"]):
+    from webapp.services import vanhaus_adoption as adoption
+    with adoption.operation_scope(), svc.connection_spaces(appr["declared_spaces"]):   # CIS-01: un único ejecutor para toda la actualización
         if path.startswith("MIGRATION:"):
             return ab.secured_migrate(entries[:1], path.split(":", 1)[1], authorizer=authorizer, backup_dir=_backup_dir(appr["approval_id"]),
                                       allow_local_only=local_only, waves=[[rec["client_dir"]]], run_id=appr["approval_id"],

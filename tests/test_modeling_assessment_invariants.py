@@ -86,7 +86,7 @@ SANCTIONED_READ_ONLY_CONSUMERS = {
 # Adopción VanHaus (HCA-3.1 / HCA-4/6): adaptadores del motor remoto, nombrados y con superficie MÍNIMA (funciones públicas puras: selección/firma
 # del pool y validación del sobre). No usan presentación, persistencia ni símbolos privados del paquete (lo fijan los tests R-I2b).
 SANCTIONED_ENGINE_ADAPTERS = {
-    Path("webapp/services/assessment_shadow.py"): {"shadow"},
+    Path("webapp/services/vanhaus_request.py"): {"shadow"},
     Path("webapp/services/assessment_remote.py"): {"profile", "shadow"},
 }
 SANCTIONED_CONSUMERS = SANCTIONED_WEB_INTEGRATION | set(SANCTIONED_READ_ONLY_CONSUMERS) | set(SANCTIONED_ENGINE_ADAPTERS)
