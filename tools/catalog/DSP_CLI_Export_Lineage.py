@@ -1933,6 +1933,12 @@ def regenerate_catalog_from_pool(csn_cache_root: Path, catalog_root: Path, only_
         sys.path.insert(0, str(project_root))
     from tools.catalog.generate_catalog import generate_all
 
+    try:                                                # HCA-4/6B: Catalog REMOTE (VanHaus construye; el Hub gobierna). Sin webapp (CLI aislado) ⇒ LOCAL
+        from webapp.services import catalog_remote
+    except ImportError:
+        catalog_remote = None
+    if catalog_remote is not None and catalog_remote.applies(csn_cache_root, only_clients):
+        return catalog_remote.regenerate(csn_cache_root, catalog_root, only_clients=only_clients, reactivate=reactivate)
     if only_clients is not None:
         return str(generate_all(csn_cache_root, catalog_root, only_clients=only_clients, reactivate=reactivate))
     return str(generate_all(csn_cache_root, catalog_root, reactivate=reactivate))

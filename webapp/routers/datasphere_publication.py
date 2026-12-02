@@ -49,6 +49,16 @@ PUBLICATION_MONITOR_TIMEOUT = {
     "errors": {}, "result_url": None}
 
 
+def result_url_for(outcome, stem: str, pack: str) -> str | None:
+    """Destino de «Abrir Catálogo» (panel, aviso global y «Ver ejecución»). SOLO ante SUCCESS. Un único ``entry_id`` visible ⇒ ``/catalog/flow?flow=…&pack=…``; si no, la pestaña Catálogo."""
+    if outcome.state != "SUCCESS":
+        return None
+    entries = [e for e in (getattr(outcome, "published_entries", None) or []) if e]
+    if len(entries) == 1:
+        return "/catalog/flow?" + urlencode({"flow": entries[0], "pack": pack})
+    return f"/modules/{stem}?" + urlencode({"pack": pack, "tab": "catalogo"})
+
+
 def _authorize_read(request: Request, stem: str) -> dict:
     user = auth_service.session_user(request)
     if not user:
@@ -125,8 +135,9 @@ def run_publication(
         outcome = svc.run(values, secret, user_email=owner, replace_token=replacement.valid_token(replace_token),
                           on_line=lambda line: operation_registry.publish_event(run_id, {"t": "line", "v": line}),
                           on_phase=lambda phase: operation_registry.publish_event(run_id, {"t": "phase", "phase": phase, "v": svc.PHASE_COPY[phase]}))
-        # Éxito → abrir la pestaña Catálogo del módulo (el nuevo dominio ya figura tras invalidar la caché).
-        result_url = (f"/modules/{stem}?" + urlencode({"pack": selected, "tab": "catalogo"})) if outcome.state == "SUCCESS" else None
+        # Éxito → abrir el RESULTADO confirmado (HCA-4/6D C2): con UN tile visible publicado, el deep link existente del flujo (`/catalog/flow?flow=<entry_id>`, página completa con
+        # shell); sin identidad única (0 o varios tiles), la pestaña Catálogo del módulo como hasta ahora.
+        result_url = result_url_for(outcome, stem, selected)
         operation_registry.publish_event(run_id, {
             "t": "done", "state": outcome.state, "error_code": outcome.error_code, "message": outcome.message,
             "title": outcome.title, "errors": outcome.errors, "operation_id": outcome.operation_id,

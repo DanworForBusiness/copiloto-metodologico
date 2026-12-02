@@ -142,17 +142,21 @@ S.domains.sel.events.length = 0; c.resetPick(); check(S.domains.sel.events.lengt
 
 // 8. contador «N catálogos»: TODAS las tarjetas de la vista que cumplen el 2.º dropdown + la búsqueda (no solo las visibles por scroll)
 c = make(); c.catalogKind = "clients";
-check(c.count === null && c.countLabel === "", "contador: sin tarjetas cargadas todavía, el encabezado queda en blanco");
+check(c.count === null && c.countLabel === "--- catálogos", "contador: sin tarjetas cargadas todavía, el encabezado muestra el placeholder «--- catálogos»");
 S.clients.sel.value = "A"; c.pick({ target: S.clients.sel });
-check(c.count === null && c.countLabel === "", "contador: al elegir el valor queda en blanco hasta que htmx trae las tarjetas");
-c.search(); check(c.count === 3 && c.countLabel === "3 catálogos", "contador: plural con todas las tarjetas del cliente");
-c.q = "stock"; c.search(); check(c.count === 1 && c.countLabel === "1 catálogo", "contador: singular «1 catálogo»");
-c.q = "despachos gestion"; c.search(); check(c.count === 0 && c.countLabel === "0 catálogos", "contador: estado vacío «0 catálogos»");
-c.clearSearch(); check(c.count === 3 && c.countLabel === "3 catálogos", "contador: «Limpiar» vuelve al total del cliente");
-c.clearPick(); check(c.count === null && c.countLabel === "", "contador: la ✕ del filtro lo deja en blanco");
+check(c.count === null && c.countLabel === "--- catálogos", "contador: al elegir el valor muestra «--- catálogos» hasta que htmx trae las tarjetas");
+c.search(); check(c.count === 3 && c.countLabel === "003 catálogos", "contador: plural con todas las tarjetas del cliente, 3 dígitos");
+c.q = "stock"; c.search(); check(c.count === 1 && c.countLabel === "001 catálogo", "contador: singular «001 catálogo»");
+c.q = "despachos gestion"; c.search(); check(c.count === 0 && c.countLabel === "000 catálogos", "contador: estado vacío «000 catálogos»");
+c.clearSearch(); check(c.count === 3 && c.countLabel === "003 catálogos", "contador: «Limpiar» vuelve al total del cliente");
+for (const [n, want] of [[9, "009 catálogos"], [19, "019 catálogos"], [128, "128 catálogos"], [1234, "1234 catálogos"]]) {
+  c.count = n; check(c.countLabel === want, `contador: ${n} → «${want}» (3 dígitos mínimos, sin truncar)`);
+}
+c.count = 3;
+c.clearPick(); check(c.count === null && c.countLabel === "--- catálogos", "contador: la ✕ del filtro vuelve al placeholder");
 c.resetPick(); check(c.count === null, "contador: cambiar el dropdown 1 lo deja en blanco");
 c = make(); c.catalogKind = "data_products"; c.resetPick();
-check(c.count === 2 && c.countLabel === "2 catálogos", "contador: Data Products (sin 2.º dropdown) cuenta sus tarjetas al abrir la vista");
+check(c.count === 2 && c.countLabel === "002 catálogos", "contador: Data Products (sin 2.º dropdown) cuenta sus tarjetas al abrir la vista");
 c.catalogKind = "lob"; S.lob.res.children.length = 0; c.search(); check(c.count === 0 && !c.noMatch, "contador: región sin tarjetas = 0 (sin «sin coincidencias»)");
 
 if (failures) { console.log(failures + " verificación(es) fallida(s)"); process.exit(1); }

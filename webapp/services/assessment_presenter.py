@@ -273,10 +273,16 @@ def tile_grades(entries: Any, statuses: dict | None = None) -> dict[str, dict]:
     estado no se puede leer, neutro «Assessment no disponible» (jamás el veredicto del catálogo)."""
     entries = list(entries)
     try:
+        if statuses is None:                            # HCA-4/6D C1: con una publicación activándose NO se lee el pool ni se espera la compuerta (15 s):
+            from core import publication_gate           # el listado degrada al instante al mismo neutro de siempre (la guarda de lectura real se conserva)
+            publication_gate.check(svc.catalog_dir(), wait=0)
         statuses = statuses if statuses is not None else svc.statuses_for_entries(entries)
         return {e.entry_id: tile_grade(statuses[e.entry_id]) for e in entries}
-    except Exception:                                   # noqa: BLE001 — la lista del Catálogo no debe depender del assessment
-        svc.log.exception("assessment: no se pudo calcular el grado de las tiles")
+    except Exception as exc:                            # noqa: BLE001 — la lista del Catálogo no debe depender del assessment
+        if type(exc).__name__ == "PublicationInProgress":
+            svc.log.info("assessment: grado de tiles diferido (publicación en activación)")
+        else:
+            svc.log.exception("assessment: no se pudo calcular el grado de las tiles")
         return {e.entry_id: {"tone": NEUTRAL, "label": "Assessment no disponible", "freshness": None, "has_judgment": False, "findings": [], "findings_summary": None} for e in entries}
 
 
@@ -1321,7 +1327,16 @@ def _update_opportunity_view(opp: dict | None) -> dict | None:
             "gov_space": opp["gov_space"], "candidate_space": opp["candidate_space"], "motive": motive}
 
 
-def report_view(status: svc.AssessmentStatus, entry: Any, pack: str, adhoc: AdhocReport | None = None, space: str | None = None) -> dict:
+def _date_view(generated_at: str | None, activated_at: str | None) -> dict:
+    """HCA-4/6D C4: referencia temporal VISIBLE del informe con el formateador institucional (hora de Argentina). Con activación confirmada de ESTE sobre: «Actualizado <activación>» y la
+    generación queda como dato secundario; si no, «Generado <generated_at>». Los timestamps internos no se modifican; sin dato, sin fecha (nunca se inventa)."""
+    from webapp.services import catalog_governance as gov
+    generated = gov.business_datetime_label(generated_at)
+    updated = gov.business_datetime_label(activated_at)
+    return {"date_kind": "updated" if updated else ("generated" if generated else None), "date_label": updated or generated, "generated_label": generated, "activated_at": activated_at}
+
+
+def report_view(status: svc.AssessmentStatus, entry: Any, pack: str, adhoc: AdhocReport | None = None, space: str | None = None, activated_at: str | None = None) -> dict:
     """View-model del informe. ``status.profile`` es el JSON canónico validado; nada se deriva de otra fuente.
     ``adhoc`` (opcional) reemplaza el contexto del Catálogo (flujo/URLs/linaje) por el de un assessment ad-hoc; el contenido es el mismo.
     ``space`` (opcional) = PROCEDENCIA de la ejecución (ad hoc: el Space validado de la corrida; Catálogo: ``svc.published_space``); solo se
@@ -1345,6 +1360,7 @@ def report_view(status: svc.AssessmentStatus, entry: Any, pack: str, adhoc: Adho
         # Ad hoc: el Juicio es PROVISIONAL (derivado de ESTA ejecución, sin decisiones gobernadas; ver ``assessment_service.provisional_judgment``).
         "judgment_provisional": adhoc is not None and status.judgment is not None,
         "space": (space or "").strip() or None,
+        **_date_view(status.generated_at, None if adhoc else activated_at),          # ad hoc: nunca una activación (no se publica)
     }
     view["title_desc"], view["title_id"] = terminal_titles(status, entry, doc, adhoc is not None)     # canónico → Catálogo → nombre técnico legible; sin modelo terminal: neutro
     view["module_label"] = MODULE_LABEL

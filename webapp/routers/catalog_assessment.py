@@ -107,11 +107,19 @@ def _published_space(entry, status: svc.AssessmentStatus) -> str | None:
         return None
 
 
+def _confirmed_activation(entry, status: svc.AssessmentStatus) -> str | None:
+    """HCA-4/6D C4: activación CONFIRMADA (ledger) de ESTE sobre, o None (el informe muestra su propio ``generated_at``)."""
+    try:
+        return svc.confirmed_activation_at(svc.resolve_entry(entry).client_dir, status.client, status.terminal_am)
+    except Exception:                                    # noqa: BLE001 — procedencia opcional: nunca rompe el informe
+        return None
+
+
 def _report_response(request: Request, status: svc.AssessmentStatus, entry, pack: str) -> HTMLResponse:
     user = auth_service.session_user(request)
     is_owner = bool(user and access.is_owner_user(user))
     space = _published_space(entry, status)
-    view = presenter.report_view(status, entry, pack, space=space)
+    view = presenter.report_view(status, entry, pack, space=space, activated_at=_confirmed_activation(entry, status))
     review_resolution_presenter.enrich(view, status, is_owner=is_owner)     # Iteración III: proyecta resoluciones sobre las revisiones (no toca perfil/Juicio)
     return templates.TemplateResponse(
         request=request, name="partials/catalog_assessment_report.html",

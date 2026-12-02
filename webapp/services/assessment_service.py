@@ -180,7 +180,28 @@ def pool_root() -> Path | None:
     ``DANWOR_CATALOG_CSN_CACHE`` o ``<catalog_local>/.csn_cache`` (deploy con SharePoint); si no existe o está
     vacío, el stand-in local ``DANWOR_CATALOG_INBOUND_DIR`` / ``catalog_inbound`` (desarrollo). None si no hay ninguno.
     Solo se LEE; jamás se copia ni se escribe nada ahí."""
-    publication_gate.check(catalog_dir())                # P1: mientras una publicación se activa/recupera nadie lee el pool (el hilo dueño sí)
+    publication_gate.check(catalog_dir(), wait=0 if _NAVIGATION_READS.get() else None)   # P1: mientras una publicación se activa/recupera nadie lee el pool (el hilo dueño sí)
+    return _pool_root_path()
+
+
+_NAVIGATION_READS: contextvars.ContextVar[bool] = contextvars.ContextVar("assessment_navigation_reads", default=False)
+
+
+@contextlib.contextmanager
+def navigation_reads():
+    """HCA-4/6D C1: lecturas de NAVEGACIÓN (páginas del Catálogo). Con una publicación activándose la lectura del pool se NIEGA AL INSTANTE (``wait=0``)
+    en lugar de esperar la compuerta: la guarda se conserva (no se lee el pool) y la vista degrada como ya lo hacía, sin retener al usuario 15 s por
+    cada lectura. Fuera de una activación no cambia nada."""
+    tok = _NAVIGATION_READS.set(True)
+    try:
+        yield
+    finally:
+        _NAVIGATION_READS.reset(tok)
+
+
+def _pool_root_path() -> Path | None:
+    """HCA-4/6D C1: la MISMA resolución de ``pool_root`` SIN la compuerta de lectores. Solo para comparar RUTAS (``cache_dir``: dónde NO escribir la
+    caché ad hoc); no lee contenido del pool. Toda lectura real del pool sigue pasando por ``pool_root`` (compuerta P1)."""
     cache = Path(os.getenv("DANWOR_CATALOG_CSN_CACHE", "").strip() or str(catalog_dir() / ".csn_cache"))
     inbound = Path(os.getenv("DANWOR_CATALOG_INBOUND_DIR", "").strip() or str(config.BASE_DIR / "catalog_inbound"))
     for cand in (cache, inbound):
@@ -395,6 +416,34 @@ def published_space(client_dir: str | None, am: str | None) -> str | None:
     return None
 
 
+def confirmed_activation_at(client_dir: str | None, client: str | None, am: str | None) -> str | None:
+    """HCA-4/6D C4: ``activated_at`` de la versión ACTIVA del ledger del cliente, SOLO si ese sobre gobernado es EXACTAMENTE el que esa activación (re)escribió: ``am`` figura entre los
+    ``regenerated``/``rebased`` de la versión activa Y el digest del sobre en disco coincide con el del ledger. Un sobre KEPT (de una activación anterior), regenerado por fuera del
+    ledger, alterado o sin ledger ⇒ None (el informe conserva su propio ``generated_at``). Solo LECTURA; es PROCEDENCIA: no toca perfil, firmas ni Juicio."""
+    if not client_dir or not client or not am:
+        return None
+    from tools.catalog import publication_ledger as ledger_mod
+    try:
+        state, ledger = ledger_mod.load(catalog_dir(), client_dir)
+        if state != ledger_mod.L_OK:
+            return None
+        active = ledger.get("active") or {}
+        summary = active.get("assessment") or {}
+        if am not in {*(summary.get("regenerated") or []), *(summary.get("rebased") or [])} or not active.get("activated_at"):
+            return None
+        path, root = governed_path(client, am), governed_dir()
+        if path is None or root is None or not path.is_file():
+            return None
+        key = "governed-assessments/" + path.relative_to(root).as_posix()
+        expected = (active.get("files") or {}).get(key)
+        if not expected or expected != ledger_mod.sha256_file(path):
+            return None
+        return str(active["activated_at"])
+    except Exception:                                    # noqa: BLE001 — la fecha es opcional: jamás rompe el informe
+        log.warning("assessment: no se pudo leer la activación confirmada de %s/%s", client_dir, am, exc_info=True)
+        return None
+
+
 # ═══════════════════════════ versiones y sobre de caché ═══════════════════════════
 def current_assessment_versions() -> dict:
     """Bloque ``versions`` del código ACTUAL, tomado del propio paquete (sin duplicar las constantes ni correr
@@ -439,6 +488,17 @@ def judgment_is_current_version(judgment: dict | None, ruleset: str | None = Non
     return bool(judgment) and judgment_versions_of(judgment) == judgment_contract_versions(ruleset)
 
 
+# ─── HCA-4/6B: costuras de las regeneraciones REMOTE (publicación y actualización gobernada) ───
+# ``_REMOTE_JUDGMENT``: Juicio que VanHaus ya ejecutó (y el Hub validó: replay de decisiones verificado) para un perfil EXACTO; ``judgment_for_replacement`` lo
+# devuelve en vez de derivarlo. ``_REMOTE_SCOPE``: dentro de esa regeneración, cualquier ``_derive_judgment`` LOCAL es un fallo explícito.
+_REMOTE_JUDGMENT: contextvars.ContextVar = contextvars.ContextVar("vanhaus_remote_judgment", default=None)
+_REMOTE_SCOPE: contextvars.ContextVar = contextvars.ContextVar("vanhaus_remote_scope", default=False)
+
+
+class RemoteLocalDerivation(RuntimeError):
+    """Un camino REMOTE necesitó una derivación metodológica LOCAL adicional (no admitida: contingencia explícita)."""
+
+
 def _derive_judgment(profile: dict | None, ratified: Any = None, ruleset: str | None = None, structural: dict | None = None) -> dict | None:
     """Juicio metodológico DETERMINISTA del perfil, derivado con el ÚNICO motor canónico (``evaluate_judgment``, ruleset vigente v3). Es
     estado DERIVADO del perfil persistido: se calcula aquí al escribir el sobre (generate/reassess/backfill) y NUNCA se
@@ -446,6 +506,12 @@ def _derive_judgment(profile: dict | None, ratified: Any = None, ruleset: str | 
     sin ellas v3 == v2 en niveles: el registro jamás se lee de fondo). ``None`` solo si no hay perfil (estado sin assessment)."""
     if profile is None:
         return None
+    if _REMOTE_SCOPE.get():                             # HCA-4/6B: dentro de una regeneración REMOTE no hay derivación LOCAL
+        seam = _REMOTE_JUDGMENT.get()                   # la ÚNICA derivación admitida es la que VanHaus ya ejecutó: mismo perfil, mismas decisiones, mismo ruleset
+        if (seam is not None and seam["artifact_signature"] == _artifact_signature(profile) and list(ratified or ()) == seam["ratified"]
+                and ruleset in (None, seam["ruleset"])):
+            return copy.deepcopy(seam["judgment"])
+        raise RemoteLocalDerivation("REMOTE_LOCAL_DERIVATION_REQUIRED")   # cualquier otra: fallo EXPLÍCITO (nunca silencioso)
     rs = ruleset or active_ruleset()
     # `structural`: entrada `structural_evidence` YA VERIFICADA (``structural_evidence.verify``/``for_engine``) del sidecar ligado a ESTE perfil. Solo v7 la consume;
     # para v2–v6 la llamada es exactamente la histórica (firmas reproducibles).
@@ -456,14 +522,17 @@ def _derive_judgment(profile: dict | None, ratified: Any = None, ruleset: str | 
 SE_RULESET = "judgment-rules/v7"                      # único ruleset que consume `structural-evidence/v1` (contract.RULESET_V7)
 
 
-def _structural_for(meta: Any, doc: dict | None, am: str, pool_signature: str | None) -> tuple[dict | None, dict | None]:
-    """(sidecar `structural-evidence/v1` a persistir, entrada VERIFICADA para el motor) del MISMO ciclo de evaluación. Fail-soft: sin bloque o sin vínculo ⇒ (None, None)."""
+def _structural_for(meta: Any, doc: dict | None, am: str, pool_signature: str | None, failure_out: dict | None = None) -> tuple[dict | None, dict | None]:
+    """(sidecar `structural-evidence/v1` a persistir, entrada VERIFICADA para el motor) del MISMO ciclo de evaluación. Fail-soft: sin bloque o sin vínculo ⇒ (None, None).
+    ``failure_out`` (solo SHADOW GOVERNED, HCA-3.1): recibe el TIPO de la excepción si la construcción falló, para distinguir U3-D08 de una ausencia legítima."""
     from webapp.services import structural_evidence as SE
     try:
         sc = SE.build_sidecar(meta, doc, am, pool_signature)
         block, _why = SE.verify(sc, doc, am)
-    except Exception:  # noqa: BLE001 — la evidencia estructural es opcional: su falla nunca impide generar (el Juicio v7 se abstiene en E3/E5)
+    except Exception as exc:  # noqa: BLE001 — la evidencia estructural es opcional: su falla nunca impide generar (el Juicio v7 se abstiene en E3/E5)
         log.warning("assessment: sidecar estructural no construible para %s", am, exc_info=True)
+        if failure_out is not None:
+            failure_out["error"] = type(exc).__name__
         return None, None
     return sc, ({"join_key_profile": block} if block is not None else None)
 
@@ -486,6 +555,14 @@ def structural_input(env: dict | None) -> dict | None:
     """Entrada `structural_evidence` VERIFICADA de un sobre gobernado (o ``None``: ausente/alterada/obsoleta/de otro modelo ⇒ abstención en E3/E5)."""
     from webapp.services import structural_evidence as SE
     return SE.for_engine(env)
+
+
+def adhoc_judgment(record: dict) -> dict | None:
+    """Juicio a MOSTRAR de un resultado AD_HOC (HCA-4/6B). Si VanHaus ejecutó el Assessment (``execution_provenance.executor == VANHAUS_REMOTE``), es el
+    Juicio REMOTO persistido en el registro: el informe NO lo re-deriva localmente. Si no, el provisional LOCAL de siempre (``provisional_judgment``)."""
+    if ((record or {}).get("execution_provenance") or {}).get("executor") == "VANHAUS_REMOTE":
+        return record.get("judgment")
+    return provisional_judgment((record or {}).get("profile"))
 
 
 def provisional_judgment(profile: dict | None) -> dict | None:
@@ -579,6 +656,7 @@ REPLACEMENT_ABSTENTIONS = {
     "RATIFICATION_NOT_ACTIVE": "Una decisión de gobierno consumida ya no está vigente (revocada o reemplazada): la regeneración no se aplicó.",
     "RATIFICATION_NOT_REAPPLIED": "Una decisión de gobierno consumida no se pudo reaplicar al nuevo Assessment: la regeneración no se aplicó.",
     "RATIFICATION_SCOPE_MISMATCH": "El alcance de consumo de una decisión de gobierno no coincide con el registrado o no incluye este modelo: la regeneración no se aplicó.",
+    "REMOTE_PROFILE_MISMATCH": "El Juicio ejecutado por el motor metodológico no corresponde al perfil regenerado: la regeneración no se aplicó.",
 }
 _SIBLINGS_CARRIED = ("previous_judgment",)            # escalar de la última consolidación de ruleset (único escritor: finalize_judgment_candidate): se conserva tal cual
 
@@ -634,6 +712,11 @@ def judgment_for_replacement(profile: dict, previous: dict | None, *, now: Any =
     (reevaluación pendiente / activación de ruleset): en ese caso el llamador NO escribe."""
     from datetime import datetime, timezone
     from webapp.services import judgment_decisions as jd
+    seam = _REMOTE_JUDGMENT.get()
+    if seam is not None:                                # HCA-4/6B: Juicio ejecutado por VanHaus para ESTE perfil (gobernanza ya aplicada en assessment_remote)
+        if seam["artifact_signature"] != _artifact_signature(profile):
+            raise ReplacementAbstained("REMOTE_PROFILE_MISMATCH")
+        return copy.deepcopy(seam["judgment"]), dict(seam["carried"])
     if not previous:
         return _derive_judgment(profile, **_se_kw(structural)), {}
     if previous.get("judgment_candidate"):
@@ -703,7 +786,8 @@ def cache_dir() -> Path | None:
     """Directorio de la caché EFÍMERA (la usa el assessment AD-HOC, subdirectorio ``adhoc``), o None (solo memoria) si cae bajo un
     directorio persistido/espejado, bajo ``catalog_local`` o bajo el pool. FAIL-CLOSED: no se escribe jamás donde ``mirror_up()`` pueda subirlo."""
     d = Path(config.ASSESSMENT_CACHE_DIR)
-    forbidden = [catalog_dir(), *( [pool_root()] if pool_root() else [] )]
+    pool = _pool_root_path()                            # HCA-4/6D C1: solo ruta (sin compuerta): renderizar una página no espera a una publicación
+    forbidden = [catalog_dir(), *([pool] if pool else [])]
     try:
         hit = ma_paths.persisted_dir_containing(d)
     except Exception:                                   # noqa: BLE001 — si no puede verificarse, no se escribe
@@ -1094,9 +1178,10 @@ def connection_spaces(spaces):
 
 
 def _engine_assess(root: Path, client_dir: str, am: str, domain_dir: str, evidence_scope: dict | None = None,
-                   generic_root: bool = False, root_type: str | None = None) -> tuple[dict, dict]:
+                   generic_root: bool = False, root_type: str | None = None, inputs_out: dict | None = None) -> tuple[dict, dict]:
     """Único punto de contacto con el motor (API Python existente; sin shell-out). Seam de tests. Sin argumentos opcionales es la llamada de
-    siempre (Catálogo: solo un AM terminal es unidad válida)."""
+    siempre (Catálogo: solo un AM terminal es unidad válida). ``inputs_out`` (solo SHADOW GOVERNED, HCA-3.1 / HCA-D12): recibe una COPIA del contexto
+    gobernado EFECTIVO que se entregó al motor (``governed_names``, ``connection_spaces``), sin una segunda resolución."""
     kw: dict = {}
     if evidence_scope:
         kw["evidence_scope"] = evidence_scope
@@ -1110,6 +1195,9 @@ def _engine_assess(root: Path, client_dir: str, am: str, domain_dir: str, eviden
     spaces = _CONNECTION_SPACES.get()
     if spaces is not None:
         kw["connection_spaces"] = spaces                # reconstrucción gobernada: solo las fichas del origen autorizado
+    if inputs_out is not None:
+        inputs_out["governed_names"] = copy.deepcopy(governed) if governed else None
+        inputs_out["connection_spaces"] = list(spaces) if spaces is not None else None
     return ma_shadow.assess(root, client_dir, am, domain_dir, **kw)
 
 
@@ -1177,13 +1265,51 @@ def generate(entry: Any, *, force: bool = False) -> AssessmentStatus:
         flight.event.wait()
         return flight.result if flight.result is not None else AssessmentStatus(
             FAILED, entry.entry_id, res.client, res.terminal_am, reason=_failed_message("GENERATION_ERROR"), error_code="GENERATION_ERROR")
+    _SHADOW_TLS.pending = None
     try:
         flight.result = _generate_locked(entry, res, versions, force=force)
-        return flight.result
     finally:
         with _flights_lock:
             _flights.pop(key, None)
         flight.event.set()
+        pending, _SHADOW_TLS.pending = getattr(_SHADOW_TLS, "pending", None), None
+    if pending is not None:                             # HCA-3.1 (HCA-D11): SHADOW GOVERNED SINCRÓNICO, DESPUÉS de persistir y con el flight ya liberado
+        _run_governed_shadow(pending)
+    return flight.result
+
+
+# ─── SHADOW GOVERNED (HCA-3.1): LOCAL es la autoridad; la sombra solo compara y JAMÁS altera el resultado, el sobre ni la experiencia ───
+_SHADOW_TLS = threading.local()                         # captura pendiente del hilo líder (se consume en `generate`, fuera de todo lock)
+
+
+def _governed_shadow_probe(res: Resolution) -> dict | None:
+    """Contenedor de captura si SHADOW GOVERNED aplica a este caso (solo configuración en memoria; sin I/O ni red); ``None`` en LOCAL."""
+    try:
+        from webapp.services import assessment_shadow as SH
+        return SH.governed_probe(res.client, res.client_dir, connection_spaces=_CONNECTION_SPACES.get(), pool_root=res.pool_root)
+    except Exception:  # noqa: BLE001 — la sombra nunca afecta a LOCAL
+        log.warning("assessment: probe SHADOW GOVERNED omitido", exc_info=True)
+        return None
+
+
+def _capture_governed_shadow(shadow: dict, res: Resolution, am: str, doc: dict, meta: Any, sig: str | None, se_sidecar: dict | None,
+                             judgment: dict | None, generated_at: str | None) -> dict | None:
+    """Copias PROFUNDAS de lo que LOCAL ya persistió (nunca referencias vivas). Un fallo descarta la sombra, nunca LOCAL."""
+    try:
+        return {**shadow, "pool_root": res.pool_root, "client_dir": res.client_dir, "domain_dir": res.domain_dir, "terminal_am": am,
+                "profile": copy.deepcopy(doc), "extensions": copy.deepcopy(dict((meta or {}).get("evidence_extensions") or {})),
+                "pool_signature": sig, "sidecar": copy.deepcopy(se_sidecar), "judgment": copy.deepcopy(judgment), "generated_at": generated_at}
+    except Exception:  # noqa: BLE001
+        log.warning("assessment: captura SHADOW GOVERNED omitida", exc_info=True)
+        return None
+
+
+def _run_governed_shadow(capture: dict) -> None:
+    try:
+        from webapp.services import assessment_shadow as SH
+        SH.after_governed(capture)
+    except Exception:  # noqa: BLE001 — aislamiento total respecto de LOCAL
+        log.warning("assessment: SHADOW GOVERNED omitido", exc_info=True)
 
 
 def _generate_locked(entry: Any, res: Resolution, versions: dict, *, force: bool = False) -> AssessmentStatus:
@@ -1196,13 +1322,23 @@ def _generate_locked(entry: Any, res: Resolution, versions: dict, *, force: bool
     schema_ok = bool(previous) and previous.get("assessment_schema_version") == ma_profile.ASSESSMENT_SCHEMA_VERSION
     retained = previous if schema_ok and _valid_profile(previous) else None
     code: str | None = None
+    provenance: dict | None = None
+    remote = _governed_remote_probe(res)                # HCA-4/6: None salvo REMOTE GOVERNED autorizado ⇒ LOCAL y SHADOW exactamente como antes
+    if remote is not None:
+        status, provenance, rcode = _generate_remote(entry, res, versions, current, previous, remote)
+        if status is not None:
+            return status
+        if rcode is not None:                           # INDETERMINATE remoto: misma semántica que LOCAL (sobre FAILED que conserva el último perfil válido)
+            return _store_failed_retained(entry, res, versions, retained, rcode, provenance)
+        # status None y rcode None ⇒ fallback LOCAL EXPLÍCITO (VANHAUS_REMOTE_FALLBACK=LOCAL): sigue LOCAL y deja procedencia LOCAL_FALLBACK
+    shadow = _governed_shadow_probe(res)                # None en LOCAL: las llamadas de abajo son exactamente las históricas
     try:
-        doc, meta = _engine_assess(res.pool_root, res.client_dir, am, res.domain_dir)
+        doc, meta = _engine_assess(res.pool_root, res.client_dir, am, res.domain_dir, **({"inputs_out": shadow["engine"]} if shadow else {}))
         state = doc.get("assessment_state")
         if state == "ASSESSED":
             ma_profile.validate_assessment(doc)
             sig = (doc.get("scope") or {}).get("pool_signature") or meta.get("pool_signature")
-            se_sidecar, se_in = _structural_for(meta, doc, am, sig)
+            se_sidecar, se_in = _structural_for(meta, doc, am, sig, **({"failure_out": shadow["structural"]} if shadow else {}))
             try:                                        # P0.1: el reemplazo reaplica (verificadas) las decisiones del Juicio vigente o se abstiene SIN escribir
                 judgment, carried = judgment_for_replacement(doc, previous, **_se_kw(se_in))
             except ReplacementAbstained as exc:
@@ -1214,7 +1350,9 @@ def _generate_locked(entry: Any, res: Resolution, versions: dict, *, force: bool
                             review_evidence=meta.get("review_evidence"),   # Iteración II: sidecar del MISMO ciclo de evaluación
                             structural_evidence=se_sidecar,                # v7: sidecar estructural del MISMO ciclo, ligado a este perfil
                             closure_signature=closure_signature(res) if sig == res.pool_signature else None)
-            durable = _store_envelope({**env, **carried})
+            durable = _store_envelope({**env, **carried, **({"execution_provenance": provenance} if provenance else {})})
+            if shadow:                                  # HCA-3.1: captura POSTERIOR a la persistencia (copias); se ejecuta en `generate` tras liberar el flight
+                _SHADOW_TLS.pending = _capture_governed_shadow(shadow, res, am, doc, meta, sig, se_sidecar, judgment, env.get("generated_at"))
             return replace(_status_from(entry, res, versions), durable=durable)
         if state == "NOT_APPLICABLE":
             return AssessmentStatus(NOT_APPLICABLE, entry.entry_id, client, None, reason=NA_REASONS["NO_TERMINAL_AM"])
@@ -1232,6 +1370,14 @@ def _generate_locked(entry: Any, res: Resolution, versions: dict, *, force: bool
     except Exception:                                   # noqa: BLE001 — traza SOLO al log del servidor
         code = "GENERATION_ERROR"
         log.exception("assessment: fallo de generación para %s/%s", client, am)
+    return _store_failed_retained(entry, res, versions, retained, code, provenance)
+
+
+def _store_failed_retained(entry: Any, res: Resolution, versions: dict, retained: dict | None, code: str | None,
+                           provenance: dict | None = None) -> AssessmentStatus:
+    """Sobre FAILED que CONSERVA el último perfil válido (comportamiento histórico de ``_generate_locked``, extraído sin cambios para reutilizarlo en
+    REMOTE). ``provenance`` solo en REMOTE / fallback explícito."""
+    client, am = res.client, res.terminal_am
     failed = _envelope(
         client, am, status="FAILED", profile=retained["profile_json"] if retained else None,
         pool_signature=retained.get("input_pool_signature") if retained else None,
@@ -1245,8 +1391,92 @@ def _generate_locked(entry: Any, res: Resolution, versions: dict, *, force: bool
     for key in (*_SIBLINGS_CARRIED, "judgment_review", "judgment_candidate"):   # la falla no borra marcas ni trazas del Juicio retenido
         if retained and retained.get(key) is not None:
             failed[key] = retained[key]
+    if provenance:
+        failed["execution_provenance"] = provenance
     durable = _store_envelope(failed)
     return replace(_status_from(entry, res, versions), durable=durable)
+
+
+# ─── REMOTE controlado GOVERNED (HCA-4/6): VanHaus ejecuta; el Hub gobierna, valida y persiste. Nunca fallback silencioso ───
+def _governed_remote_probe(res: Resolution) -> dict | None:
+    """Contenedor REMOTE si aplica (solo configuración en memoria). Con REMOTE configurado, un fallo del probe NO cae en LOCAL en silencio: se informa
+    como fallo REMOTE (``PROBE_ERROR``)."""
+    try:
+        from webapp.services import assessment_remote as RM
+        return RM.probe(res.client, res.client_dir, connection_spaces=_CONNECTION_SPACES.get())
+    except Exception as exc:  # noqa: BLE001
+        log.error("assessment: probe REMOTE falló: %s", type(exc).__name__)
+        if (getattr(config, "VANHAUS_ASSESSMENT_MODE", "") or "").strip().upper() == "REMOTE":
+            return {"fallback": "NONE", "excluded": "PROBE_ERROR"}
+        return None
+
+
+def _remote_regeneration(res: Resolution, previous: dict | None) -> tuple[Any, dict | None]:
+    """HCA-4/6B (publicación / actualización gobernada): ``(resultado REMOTE validado, None)`` si REMOTE aplica; ``(None, procedencia LOCAL_FALLBACK)``
+    si falló y el fallback LOCAL es EXPLÍCITO; ``(None, None)`` si REMOTE no aplica (LOCAL intacto). Propaga ``ReplacementAbstained`` / ``RemoteFailure``.
+    Se ejecuta DENTRO de la unidad institucional (la publicación retiene el ``writer_lock``): la solicitud queda autorizada bajo ese lock."""
+    remote = _governed_remote_probe(res)
+    if remote is None:
+        return None, None
+    from webapp.services import assessment_remote as RM
+    if remote.get("excluded"):
+        exc = RM.RemoteFailure(remote["excluded"])
+    else:
+        try:
+            return RM.execute(res, res.terminal_am, previous, probe_info=remote, connection_spaces=_CONNECTION_SPACES.get(), allow_write_lock=True), None
+        except RM.RemoteFailure as failure:
+            exc = failure
+    if remote.get("fallback") == "LOCAL":
+        return None, {"contract": RM.PROVENANCE_CONTRACT, "executor": RM.EXECUTOR_LOCAL_FALLBACK, "remote_error": exc.code,
+                      "remote_execution_id": exc.execution_id}
+    raise exc
+
+
+def _remote_structural_input(sidecar: dict | None, doc: dict, am: str) -> dict | None:
+    """Entrada estructural VERIFICADA (``structural_evidence.verify``: verificación, no metodología) del sidecar que construyó VanHaus para ESTE perfil."""
+    if sidecar is None:
+        return None
+    from webapp.services import structural_evidence as SE
+    try:
+        block, _why = SE.verify(sidecar, doc, am)
+    except Exception:  # noqa: BLE001
+        return None
+    return {"join_key_profile": block} if block is not None else None
+
+
+def _generate_remote(entry: Any, res: Resolution, versions: dict, current: AssessmentStatus, previous: dict | None,
+                     remote: dict) -> tuple[AssessmentStatus | None, dict | None, str | None]:
+    """(estado final | None, procedencia, código INDETERMINATE | None). ``(None, prov, None)`` = fallback LOCAL EXPLÍCITO. Un fallo REMOTE sin fallback
+    CONSERVA el sobre vigente (no escribe nada) y lo informa: nunca ND, nunca reemplaza un resultado válido."""
+    from webapp.services import assessment_remote as RM
+    client, am = res.client, res.terminal_am
+    try:
+        out = RM.execute(res, am, previous, probe_info=remote, connection_spaces=_CONNECTION_SPACES.get())
+    except ReplacementAbstained as exc:
+        log.warning("assessment: reemplazo REMOTE abstenido para %s/%s: %s %s", client, am, exc.code, exc.detail)
+        return replace(current, error_code=exc.code, reason=REPLACEMENT_ABSTENTIONS.get(exc.code)), None, None
+    except RM.RemoteFailure as exc:
+        log.warning("assessment: REMOTE no ejecutado para %s/%s: %s", client, am, exc.code)
+        if remote.get("fallback") == "LOCAL":
+            return None, {"contract": RM.PROVENANCE_CONTRACT, "executor": RM.EXECUTOR_LOCAL_FALLBACK, "remote_error": exc.code,
+                          "remote_execution_id": exc.execution_id}, None
+        return replace(current, error_code=f"REMOTE_{exc.code}", reason=RM.failure_message(exc.code)), None, None
+    if out.state == "NOT_APPLICABLE":
+        return AssessmentStatus(NOT_APPLICABLE, entry.entry_id, client, None, reason=NA_REASONS["NO_TERMINAL_AM"]), out.provenance, None
+    if out.state == "INDETERMINATE":
+        log.warning("assessment: INDETERMINATE (REMOTE) para %s/%s", client, am)
+        return None, out.provenance, "POOL_LOAD_ERROR"
+    if out.state == RM.DOMAIN_OUTCOME:                  # AM_NOT_TERMINAL / POOL_UNAVAILABLE del motor remoto: misma semántica que LOCAL (sobre FAILED)
+        log.warning("assessment: desenlace de dominio (REMOTE) para %s/%s: %s", client, am, out.domain_code)
+        return None, out.provenance, out.domain_code
+    doc, meta, sig = out.profile, out.meta, out.pool_signature
+    env = _envelope(client, am, status="OK", profile=doc, pool_signature=sig, versions=dict(doc["versions"]), judgment=out.judgment,
+                    domain_classification=_derive_domain_classification(entry, am),
+                    business_classification=_derive_business_classification(entry, am),
+                    review_evidence=meta.get("review_evidence"), structural_evidence=out.sidecar,
+                    closure_signature=closure_signature(res) if sig == res.pool_signature else None)
+    durable = _store_envelope({**env, **out.carried, "execution_provenance": out.provenance})
+    return replace(_status_from(entry, res, versions), durable=durable), out.provenance, None
 
 
 # ═══════════════════════════ etapa de PUBLICACIÓN: preparar en memoria → validar → escribir local (P1) ═══════════════════════════
@@ -1348,6 +1578,19 @@ def prepare_regeneration(entry: Any, res: Resolution | None = None) -> PreparedA
     if res.kind != "OK":
         raise PrepareError(res.kind if res.kind in ERROR_MESSAGES else "POOL_UNAVAILABLE")
     client, am = res.client, res.terminal_am
+    # HCA-4/6B: REMOTE (VanHaus ejecuta en la MISMA unidad de publicación, sobre el pool ya aplicado). Un fallo ⇒ PrepareError: la publicación se deshace y
+    # se conserva la última versión válida. La ejecución metodológica satisfactoria NO autoriza la publicación: la unidad sigue decidiendo.
+    from webapp.services import assessment_remote as RM
+    try:
+        rout, fallback_prov = _remote_regeneration(res, _load_envelope(client, am))
+    except ReplacementAbstained as exc:
+        log.warning("assessment: reemplazo REMOTE abstenido (publicación) para %s/%s: %s", client, am, exc.code)
+        raise PrepareError(exc.code, am) from None
+    except RM.RemoteFailure as exc:
+        log.warning("assessment: REMOTE no ejecutado (publicación) para %s/%s: %s", client, am, exc.code)
+        raise PrepareError(f"REMOTE_{exc.code}", am) from None
+    if rout is not None:
+        return _prepared_from_remote(entry, res, rout)
     try:
         doc, meta = _engine_assess(res.pool_root, res.client_dir, am, res.domain_dir)
         state = doc.get("assessment_state")
@@ -1384,6 +1627,31 @@ def prepare_regeneration(entry: Any, res: Resolution | None = None) -> PreparedA
                     structural_evidence=se_sidecar,
                     closure_signature=closure_signature(res))
     env.update(carried)
+    if fallback_prov:                                   # fallback LOCAL EXPLÍCITO (VANHAUS_REMOTE_FALLBACK=LOCAL): procedencia visible
+        env["execution_provenance"] = fallback_prov
+    if not (env.get("assessment_versions") == current_assessment_versions() and _valid_profile(env)):
+        raise PrepareError("WOULD_NOT_BE_CURRENT", am)
+    return PreparedAssessment(client, am, "REGENERATE", env, getattr(entry, "entry_id", ""))
+
+
+def _prepared_from_remote(entry: Any, res: Resolution, rout: Any) -> PreparedAssessment | None:
+    """Sobre candidato de publicación con el resultado REMOTE ya validado (mismas comprobaciones que el camino LOCAL; sin escribir nada)."""
+    from webapp.services import assessment_remote as RM
+    client, am = res.client, res.terminal_am
+    if rout.state == "NOT_APPLICABLE":
+        return None
+    if rout.state == RM.DOMAIN_OUTCOME:
+        raise PrepareError(rout.domain_code, am)
+    if rout.state != "ASSESSED":
+        raise PrepareError("POOL_LOAD_ERROR", am)
+    doc, meta, sig = rout.profile, rout.meta, rout.pool_signature
+    if sig != res.pool_signature:
+        raise PrepareError("POOL_SIGNATURE_MISMATCH", am)
+    env = _envelope(client, am, status="OK", profile=doc, pool_signature=sig, versions=dict(doc["versions"]), judgment=rout.judgment,
+                    domain_classification=_derive_domain_classification(entry, am), business_classification=_derive_business_classification(entry, am),
+                    review_evidence=(meta or {}).get("review_evidence"), structural_evidence=rout.sidecar, closure_signature=closure_signature(res))
+    env.update(rout.carried)
+    env["execution_provenance"] = rout.provenance
     if not (env.get("assessment_versions") == current_assessment_versions() and _valid_profile(env)):
         raise PrepareError("WOULD_NOT_BE_CURRENT", am)
     return PreparedAssessment(client, am, "REGENERATE", env, getattr(entry, "entry_id", ""))
@@ -1472,26 +1740,62 @@ def _regenerate_core(entry: Any, *, precondition: Any, postcheck: Any, log_label
     client, am = res.client, res.terminal_am
     previous = _load_envelope(client, am)
     precondition(previous, res, versions)
+    from webapp.services import assessment_remote as RM
+    try:                                                # HCA-4/6B: REMOTE (VanHaus ejecuta; el Hub resuelve qué decisiones están autorizadas)
+        rout, fallback_prov = _remote_regeneration(res, previous)
+    except ReplacementAbstained as exc:
+        raise EnrichmentError(exc.code) from None
+    except RM.RemoteFailure as exc:
+        log.warning("assessment: %s %s/%s: REMOTE no ejecutado: %s", log_label, client, am, exc.code)
+        raise EnrichmentError(f"REMOTE_{exc.code}") from None
+    if rout is not None:
+        if rout.state != "ASSESSED":
+            raise EnrichmentError(rout.domain_code or "ENGINE_NOT_ASSESSED")
+        doc, meta, sig = rout.profile, rout.meta, rout.pool_signature
+        if sig != res.pool_signature:
+            raise EnrichmentError("POOL_SIGNATURE_MISMATCH")
+        postcheck(doc, previous, res, versions)
+        se_sidecar, se_in = rout.sidecar, _remote_structural_input(rout.sidecar, doc, am)
+        seam_tokens = (_REMOTE_JUDGMENT.set({"artifact_signature": _artifact_signature(doc), "judgment": rout.judgment, "carried": rout.carried,
+                                             "ratified": list(rout.ratified), "ruleset": rout.provenance.get("ruleset")}),
+                       _REMOTE_SCOPE.set(True))
+    else:
+        seam_tokens = None
+        try:
+            doc, meta = _engine_assess(res.pool_root, res.client_dir, am, res.domain_dir)
+            if doc.get("assessment_state") != "ASSESSED":
+                log.warning("assessment: %s %s/%s: el motor no produjo un assessment (%s)", log_label, client, am, (meta or {}).get("errors"))
+                raise EnrichmentError("ENGINE_NOT_ASSESSED")
+            ma_profile.validate_assessment(doc)
+        except EnrichmentError:
+            raise
+        except ValueError:
+            log.exception("assessment: %s %s/%s: perfil inválido", log_label, client, am)
+            raise EnrichmentError("INVALID_PROFILE") from None
+        except Exception:                               # noqa: BLE001 — traza SOLO al log del servidor
+            log.exception("assessment: %s %s/%s: fallo del motor", log_label, client, am)
+            raise EnrichmentError("GENERATION_ERROR") from None
+        sig = (doc.get("scope") or {}).get("pool_signature") or (meta or {}).get("pool_signature")
+        if sig != res.pool_signature:
+            raise EnrichmentError("POOL_SIGNATURE_MISMATCH")
+        postcheck(doc, previous, res, versions)
+        se_sidecar, se_in = _structural_for(meta, doc, am, sig)
     try:
-        doc, meta = _engine_assess(res.pool_root, res.client_dir, am, res.domain_dir)
-        if doc.get("assessment_state") != "ASSESSED":
-            log.warning("assessment: %s %s/%s: el motor no produjo un assessment (%s)", log_label, client, am, (meta or {}).get("errors"))
-            raise EnrichmentError("ENGINE_NOT_ASSESSED")
-        ma_profile.validate_assessment(doc)
-    except EnrichmentError:
-        raise
-    except ValueError:
-        log.exception("assessment: %s %s/%s: perfil inválido", log_label, client, am)
-        raise EnrichmentError("INVALID_PROFILE") from None
-    except Exception:                                   # noqa: BLE001 — traza SOLO al log del servidor
-        log.exception("assessment: %s %s/%s: fallo del motor", log_label, client, am)
-        raise EnrichmentError("GENERATION_ERROR") from None
-    sig = (doc.get("scope") or {}).get("pool_signature") or (meta or {}).get("pool_signature")
-    if sig != res.pool_signature:
-        raise EnrichmentError("POOL_SIGNATURE_MISMATCH")
-    postcheck(doc, previous, res, versions)
+        return _regenerated_envelope(entry, res, versions, previous, doc, meta, sig, se_sidecar, se_in, envelope_hook,
+                                     rout.provenance if rout is not None else fallback_prov)
+    except RemoteLocalDerivation as exc:                # el camino (p. ej. un gancho de migración) exigiría metodología LOCAL: contingencia explícita
+        raise EnrichmentError(str(exc)) from None
+    finally:
+        if seam_tokens is not None:
+            _REMOTE_JUDGMENT.reset(seam_tokens[0])
+            _REMOTE_SCOPE.reset(seam_tokens[1])
+
+
+def _regenerated_envelope(entry: Any, res: Resolution, versions: dict, previous: dict | None, doc: dict, meta: Any, sig: str | None,
+                          se_sidecar: dict | None, se_in: dict | None, envelope_hook: Any, provenance: dict | None) -> RegeneratedAssessment:
+    """Construcción del sobre candidato de ``_regenerate_core`` (bloque histórico extraído SIN cambios; ``provenance`` solo en REMOTE / fallback)."""
+    client, am = res.client, res.terminal_am
     notes: dict = {}
-    se_sidecar, se_in = _structural_for(meta, doc, am, sig)
     closure_sig = closure_signature(res)                # vigencia por dependencias: enriquecer/migrar CONSERVA (recalcula) la firma, igual que generate (antes se perdía)
     if envelope_hook is None:
         try:                                            # P0.1: mismo contrato de reemplazo (replay verificado) que generate / publicación
@@ -1507,6 +1811,8 @@ def _regenerate_core(entry: Any, *, precondition: Any, postcheck: Any, log_label
         overrides, notes = envelope_hook(doc, previous, **_se_kw(se_in))
         env = _envelope(client, am, status="OK", profile=doc, pool_signature=sig, versions=dict(doc["versions"]),
                         **{"review_evidence": (meta or {}).get("review_evidence"), "structural_evidence": se_sidecar, "closure_signature": closure_sig, **overrides})   # el gancho puede sobrescribir; por defecto, sidecar del mismo ciclo
+    if provenance:                                      # HCA-4/6B: procedencia efectiva (VANHAUS_REMOTE o LOCAL_FALLBACK explícito)
+        env["execution_provenance"] = provenance
     if not _envelope_resolves_current(env, res, versions):
         raise EnrichmentError("WOULD_NOT_BE_CURRENT")
     return RegeneratedAssessment(client, am, doc, env, (previous or {}).get("assessment_artifact_signature"), notes,
@@ -1941,6 +2247,12 @@ def regenerate_stale_evidence_replay(entry: Any, migration: str) -> RegeneratedA
     """``regenerate_stale_evidence`` SIN cambiar sus ganchos (semántica de la migración firmada) + verificación P0.1 del candidato: las decisiones consumidas
     siguen vigentes y con la misma evidencia, y el Juicio del gancho coincide EXACTAMENTE con el replay verificado (si no, ``REPLAY_INCOHERENT``)."""
     cand = regenerate_stale_evidence(entry, migration)
+    if (cand.envelope.get("execution_provenance") or {}).get("executor") == "VANHAUS_REMOTE":
+        # HCA-4/6B: el Juicio del candidato ES el replay verificado que ejecutó VanHaus (la costura solo admite esa derivación exacta): coherente por
+        # construcción, sin re-derivar LOCALMENTE. Se conservan las claves hermanas igual que el replay.
+        prev = _load_envelope(cand.client, cand.terminal_am) or {}
+        cand.envelope.update({k: prev[k] for k in _SIBLINGS_CARRIED if prev.get(k) is not None})
+        return cand
     judgment, carried = _replay_judgment(cand.profile, _load_envelope(cand.client, cand.terminal_am), **_se_kw(structural_input(cand.envelope)))
     if (judgment or {}).get("output_signature") != (cand.envelope.get("judgment") or {}).get("output_signature"):
         raise EnrichmentError("REPLAY_INCOHERENT")

@@ -235,12 +235,17 @@ def test_the_traceability_changes_the_output_signature_so_a_different_event_is_a
 def test_only_the_explicit_v3_adoption_path_injects_ratifications_and_nothing_requests_the_experimental_variant():
     """B5.3: el unico camino productivo que inyecta ratificaciones es la derivacion de ``judgment-rules/v3`` (``assessment_service._derive_judgment`` recibe ``ratified`` solo del operador
     explicito con instantanea). El presenter puede leer la disposicion YA aplicada, sin solicitar la variante ni inyectar decisiones."""
+    import ast
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[1]
     variant_allowed = {"tools/catalog/methodological_judgment/contract.py", "tools/catalog/methodological_judgment/engine.py", "tools/catalog/methodological_judgment/rules.py",
                        "webapp/services/governed_ratification_link.py"}
     inject_allowed = variant_allowed | {"webapp/services/assessment_service.py", "webapp/services/judgment_decisions.py",
                                         "tools/catalog/reassessment/baseline.py"}   # #259: solo RE-EJECUTA las ratificaciones que el sobre ya registra (ver test siguiente)
+    # Adopción VanHaus (HCA-3.1 / HCA-4/6): RETRANSMITEN al motor remoto las decisiones que el Juicio vigente YA consumió (``judgment_decisions.consumed``),
+    # sin originarlas, alterarlas ni ampliar su autoridad. Se admiten SOLO bajo esa forma (ver aserción de relevo más abajo).
+    relay_only = {"webapp/services/assessment_shadow.py", "webapp/services/assessment_remote.py"}
+    inject_allowed = inject_allowed | relay_only
     presentation_only = {"webapp/services/assessment_presenter.py"}
     bad_variant, bad_inject = [], []
     for path in list((root / "tools").rglob("*.py")) + list((root / "webapp").rglob("*.py")) + list((root / "core").rglob("*.py")):
@@ -251,6 +256,12 @@ def test_only_the_explicit_v3_adoption_path_injects_ratifications_and_nothing_re
         if "ratified_contracts" in text and rel not in inject_allowed:
             bad_inject.append(rel)
     assert bad_variant == [] and bad_inject == []
+    # Relevo puro: la única fuente de ratificaciones es ``jd.consumed`` del Juicio; nunca otro evaluador, la variante experimental ni el registro gobernado.
+    for rel in sorted(relay_only):
+        src = (root / rel).read_text(encoding="utf-8")
+        assert "jd.consumed(" in src, rel
+        assert all(name not in src for name in ("GOVERNED_CONTRACT_RATIFIED", "evaluate_judgment", "governed_decisions", "governed_ratification")), rel
+        assert not any(isinstance(n, ast.Call) and any(k.arg == "variants" for k in n.keywords) for n in ast.walk(ast.parse(src))), rel
     # Allow reading an already-persisted disposition, never another evaluator,
     # governance dependency or experimental-variant request in presentation.
     import ast

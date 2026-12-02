@@ -217,6 +217,29 @@ NOTIFICATIONS_CARTELERA_RECIPIENTS  = os.getenv("NOTIFICATIONS_CARTELERA_RECIPIE
 # del POST que originó el evento. Recomendada en producción.
 NOTIFICATIONS_HUB_BASE_URL  = os.getenv("NOTIFICATIONS_HUB_BASE_URL", "").strip().rstrip("/")
 
+# ── VanHaus Methodological Engine (Assessment Shadow, API-3.1) ─────────────────────────────────────────────────────────────────────────────────────
+# LOCAL por defecto: el motor institucional es el ÚNICO autoritativo y no se contacta VanHaus. SHADOW exige VANHAUS_ASSESSMENT_MODE=SHADOW y una
+# allowlist NO vacía de clientes (VANHAUS_SHADOW_CLIENTS, separados por coma o punto y coma); solo el camino AD_HOC. Cualquier otro valor ⇒ LOCAL.
+# Credenciales HTTP Basic del consumidor (`danwor-hub`); el destino remoto se valida en webapp/services/vanhaus_client.py (HTTPS, host autorizado).
+VANHAUS_API_BASE_URL     = os.getenv("VANHAUS_API_BASE_URL", "").strip()
+VANHAUS_CLIENT_ID        = os.getenv("VANHAUS_CLIENT_ID", "").strip()
+VANHAUS_CLIENT_SECRET    = os.getenv("VANHAUS_CLIENT_SECRET", "").strip()
+VANHAUS_ASSESSMENT_MODE  = os.getenv("VANHAUS_ASSESSMENT_MODE", "").strip().upper()
+VANHAUS_SHADOW_CLIENTS   = os.getenv("VANHAUS_SHADOW_CLIENTS", "").strip()
+# HCA-1: activación INDEPENDIENTE por capacidad (resuelta en webapp/services/vanhaus_adoption.py; REMOTE / inválido ⇒ LOCAL con WARNING único).
+# VANHAUS_ASSESSMENT_PATHS vacío = AD_HOC (compatibilidad). En HCA-1 no hay hooks de Catalog ni GOVERNED: estos valores solo se leen y validan.
+VANHAUS_ASSESSMENT_PATHS = os.getenv("VANHAUS_ASSESSMENT_PATHS", "").strip()
+VANHAUS_CATALOG_MODE     = os.getenv("VANHAUS_CATALOG_MODE", "").strip().upper()
+# HCA-4/6 REMOTE controlado (solo Assessment GOVERNED): VANHAUS_ASSESSMENT_MODE=REMOTE + VANHAUS_ASSESSMENT_PATHS con GOVERNED + autorización EXPRESA por cliente
+# (VANHAUS_REMOTE_CLIENTS; vacía ⇒ REMOTE no habilitado). VANHAUS_REMOTE_FALLBACK: NONE (por defecto: se conserva el resultado vigente) | LOCAL (explícito).
+VANHAUS_REMOTE_CLIENTS   = os.getenv("VANHAUS_REMOTE_CLIENTS", "").strip()
+VANHAUS_REMOTE_FALLBACK  = os.getenv("VANHAUS_REMOTE_FALLBACK", "").strip().upper()
+# HCA-4/6B: SOLO DESARROLLO (Hub local → VanHaus local). Habilita ADEMÁS http(s)://<loopback>:<puerto> como VANHAUS_API_BASE_URL. Nunca en producción.
+VANHAUS_DEV_LOOPBACK_HTTP = os.getenv("VANHAUS_DEV_LOOPBACK_HTTP", "").strip()
+# CAP-01.B: representación de transporte de los requests a VanHaus. identity (por defecto, histórico) | gzip (opt-in: solo si el servidor lo declara
+# en GET /api/v1/capabilities; límites wire 16 MiB y decodificado 64 MiB experimental). Otro valor ⇒ configuración inválida (sin envío).
+VANHAUS_TRANSPORT_ENCODING = os.getenv("VANHAUS_TRANSPORT_ENCODING", "").strip().lower()
+
 # LLM
 MODEL        = _env("OPENAI_MODEL", "gpt-4o-mini")
 DEFAULT_EXECUTION_MODE = _env("DANWOR_EXECUTION_MODE", "API Real")

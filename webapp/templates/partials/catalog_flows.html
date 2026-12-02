@@ -55,9 +55,10 @@
     {# "XX artefactos" va ARRIBA para que los dos desplegables "+ VER FUENTES" y
        "+ VER NOTAS" queden juntos (antes el conteo se colaba entre ambos). #}
     {% set n_art = (logical_counts or {}).get(e.entry_id, e.artefactos|length) %}
-    {#- Última publicación exitosa registrada (`last_published_at`, hora de Argentina); sin registro histórico el dato se omite. -#}
+    {#- Última publicación CONFIRMADA del tile (HCA-4/6D C3/C4: `catalog_governance.published_label`, hora de Argentina): vive en el (i) de la esquina inferior derecha — MISMO primitivo
+        `.activity-kpi__info` + `.chart-tooltip` de las KPI tiles, en posición absoluta (el tile mide lo mismo con o sin fecha). Sin registro o sin fecha confirmada: sin (i). -#}
     {% set pub = (published or {}).get(e.entry_id) %}
-    <p class="catalog-card__meta">{{ n_art }} artefacto{{ "s" if n_art != 1 }}{% if g.freshness %} · {{ g.freshness }}{% endif %}{% if pub %} · <span title="Última publicación exitosa">Actualizado: {{ pub }}</span>{% endif %}</p>
+    <p class="catalog-card__meta">{{ n_art }} artefacto{{ "s" if n_art != 1 }}{% if g.freshness %} · {{ g.freshness }}{% endif %}</p>
     {# Línea de negocio (SOLO en la vista "Líneas de negocio", `lob_info`): asignación manual o sugerencia MEDIUM, discreta; no altera el grado ni el veredicto. En la MISMA línea que el foco para no agregar bytes a Dominios. #}{% if lob_info and (lob_info.get(e.entry_id) or {}).get("note") %}<p class="catalog-card__lob" title="Clasificación de línea de negocio (v2)">{{ lob_info[e.entry_id].note }}</p>{% endif %}{% if foco == "capas" and e.capas %}<p class="catalog-card__foco"><strong>Capas:</strong> {{ e.capas|join(" · ") }}</p>{% endif %}
     {% if foco == "fuentes" and e.origenes %}
     <details class="catalog-card__notes" onclick="event.stopPropagation()">
@@ -76,6 +77,8 @@
       </ul>
     </details>
     {% endif %}
+    {% if pub %}<button type="button" class="activity-kpi__info catalog-card__info" aria-label="Actualizado: {{ pub }}" data-catalog-updated="{{ pub }}"
+            onclick="event.stopPropagation()" onkeyup="event.stopPropagation()"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.8v.2"/></svg></button><span class="chart-tooltip" aria-hidden="true"><p>Actualizado: {{ pub }}</p></span>{% endif %}
   </li>
   {% endfor %}
 </ul>

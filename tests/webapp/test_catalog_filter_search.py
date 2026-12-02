@@ -132,7 +132,7 @@ def test_the_search_heading_of_the_data_catalog_is_the_live_catalog_counter(kind
     sec = section(render(), kind)
     row = sec[sec.index('<div x-show="showSearch" x-cloak>'):]
     row = row[: row.index("</button>") + len("</button>")]
-    expected = '<label for="' + sid + '" data-catalog-count aria-live="polite" x-text="countLabel || ' + r"'\u00a0'" + '">&nbsp;</label>'
+    expected = '<label for="' + sid + '" data-catalog-count aria-live="polite" x-text="countLabel">--- catálogos</label>'   # placeholder visible desde el HTML del servidor
     assert expected in row                                                                                     # MISMO <label> (tipografía/espaciado), texto dinámico
     assert ">Buscar</label>" not in row
     assert f'id="{sid}"' in row and 'placeholder="Buscar..."' in row and 'aria-label="Buscar en el catálogo"' in row                       # el input no cambia

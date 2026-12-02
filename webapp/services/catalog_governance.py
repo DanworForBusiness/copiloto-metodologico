@@ -85,8 +85,12 @@ def provenance(entry_id: str) -> dict | None:
     return data if data and data.get("last_publisher") else None
 
 
-def record_publication(entries, actor: str, operation_id: str = "") -> list[str]:
-    """Registra al ``actor`` como ÚLTIMO publicador (y como primero si el tile no tenía procedencia) de cada tile en ``entries``. Devuelve los ``entry_id`` registrados. Sin actor no se registra nada."""
+def record_publication(entries, actor: str, operation_id: str = "", confirmed_at: str | None = None) -> list[str]:
+    """Registra al ``actor`` como ÚLTIMO publicador (y como primero si el tile no tenía procedencia) de cada tile en ``entries``. Devuelve los ``entry_id`` registrados. Sin actor no se registra nada.
+
+    HCA-4/6D C4 — ``last_published_at`` conserva su significado (instante en que se REGISTRÓ la procedencia, también ante una publicación parcial). ``last_confirmed_at`` es la fecha VISIBLE:
+    el ``activated_at`` del ledger de una publicación CONFIRMADA (``confirmed_at``). Sin confirmación se conserva la fecha confirmada previa; un registro previo a este campo (histórico) conserva
+    como fecha efectiva su ``last_published_at`` (la que ya mostraba); un tile nuevo sin confirmación queda SIN fecha. Nunca se inventa ni se toma de mtime."""
     actor = (actor or "").strip().lower()
     if not actor:
         return []
@@ -98,9 +102,16 @@ def record_publication(entries, actor: str, operation_id: str = "") -> list[str]
         path = catalog_root() / PROVENANCE_DIR / f"{entry_id}.json"
         previous = _read(path) or {}
         now = _now()
-        _write(path, {"schema": SCHEMA, "entry_id": entry_id, "cliente": getattr(entry, "cliente", ""), "dominio": getattr(entry, "dominio", ""),
-                      "first_publisher": previous.get("first_publisher") or actor, "first_published_at": previous.get("first_published_at") or now,
-                      "last_publisher": actor, "last_published_at": now, "operation_id": operation_id, "publications": int(previous.get("publications") or 0) + 1})
+        confirmed = confirmed_at or (previous.get("last_confirmed_at") if "last_confirmed_at" in previous else previous.get("last_published_at"))
+        payload = {"schema": SCHEMA, "entry_id": entry_id, "cliente": getattr(entry, "cliente", ""), "dominio": getattr(entry, "dominio", ""),
+                   "first_publisher": previous.get("first_publisher") or actor, "first_published_at": previous.get("first_published_at") or now,
+                   "last_publisher": actor, "last_published_at": now, "last_confirmed_at": confirmed or None,
+                   "operation_id": operation_id, "publications": int(previous.get("publications") or 0) + 1}
+        if confirmed_at:
+            payload["confirmed_operation_id"] = operation_id
+        elif previous.get("confirmed_operation_id"):
+            payload["confirmed_operation_id"] = previous["confirmed_operation_id"]
+        _write(path, payload)
         done.append(entry_id)
     return done
 
@@ -270,9 +281,9 @@ except Exception:                                                               
     _BUSINESS_TZ = timezone(timedelta(hours=-3))
 
 
-def published_label(record: dict | None) -> str:
-    """«dd/mm/aaaa HH:MM» (hora de Argentina) de la ÚLTIMA publicación exitosa registrada (`last_published_at`, UTC). Sin registro o ilegible ⇒ ''."""
-    raw = str((record or {}).get("last_published_at") or "").strip()
+def business_datetime_label(raw) -> str:
+    """Formateador institucional del Hub para fechas de negocio: ISO (UTC u offset explícito) → «dd/mm/aaaa HH:MM» en hora de Argentina. Vacío o ilegible ⇒ '' (nunca se inventa)."""
+    raw = str(raw or "").strip()
     if not raw:
         return ""
     try:
@@ -282,6 +293,13 @@ def published_label(record: dict | None) -> str:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(_BUSINESS_TZ).strftime("%d/%m/%Y %H:%M")
+
+
+def published_label(record: dict | None) -> str:
+    """«dd/mm/aaaa HH:MM» (hora de Argentina) de la última publicación CONFIRMADA del tile (HCA-4/6D C4: ``last_confirmed_at`` = ``activated_at`` del ledger). Un registro histórico sin
+    ese campo conserva su fecha efectiva (``last_published_at``). Sin registro, sin fecha confirmada o ilegible ⇒ ''."""
+    record = record or {}
+    return business_datetime_label(record.get("last_confirmed_at") if "last_confirmed_at" in record else record.get("last_published_at"))
 
 
 def published_labels(flows) -> dict[str, str]:

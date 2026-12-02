@@ -388,5 +388,6 @@ def test_the_card_shows_the_last_successful_publication_in_argentina_time_or_not
     publish_as(world, "Biogenesis", ANA)
     monkeypatch.setattr(gov, "provenance", lambda eid: {"last_publisher": ANA, "last_published_at": "2026-11-25T15:56:50+00:00"} if eid == entry_id(world, "Biogenesis") else None)
     html = _client_tiles(_client(BEA))                                                                # visible para cualquier lector del catálogo
-    assert 'title="Última publicación exitosa">Actualizado: 25/11/2026 12:56</span>' in html          # UTC−3
+    # HCA-4/6D C3 (decisión del owner): la fecha vive en el (i) inferior derecho del tile (primitiva activity-kpi__info + chart-tooltip), no inline.
+    assert 'aria-label="Actualizado: 25/11/2026 12:56"' in html and '<p>Actualizado: 25/11/2026 12:56</p>' in html          # UTC−3
     assert gov.published_label(None) == "" and gov.published_label({"last_published_at": "no-fecha"}) == ""
