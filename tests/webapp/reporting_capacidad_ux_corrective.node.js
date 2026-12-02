@@ -21,7 +21,15 @@ const src = fs.readFileSync(REPORTING_JS, "utf-8");
 // este harness solo inspecciona estado/HTML devuelto por las funciones
 // puras, nunca el DOM mutado por `render()`.
 function makeEl() { return { innerHTML: "" }; }
+// Reloj FIJO (mediados de año): las invariantes de «mes futuro deshabilitado» dependen del calendario. Con el reloj real fallaban
+// en diciembre (no queda ningún mes futuro en el año en curso). Solo el harness lo fija; reporting.js no cambia.
+const FIXED_NOW = Date.UTC(2026, 5, 15, 12, 0, 0);
+class FixedDate extends Date {
+  constructor(...args) { if (args.length === 0) { super(FIXED_NOW); } else { super(...args); } }
+  static now() { return FIXED_NOW; }
+}
 const sandbox = {
+  Date: FixedDate,
   document: {
     addEventListener() {},
     getElementById() { return makeEl(); },
@@ -315,7 +323,7 @@ CAPACIDAD_PRODUCTIVAS_ROWS.push(
 
 // --- Año default = año actual válido (owner corrective) --------------------
 {
-  const currentYear = String(new Date().getFullYear());
+  const currentYear = String(new FixedDate().getFullYear());
   CAPACIDAD_PRODUCTIVAS_ROWS.length = 0;
   CAPACIDAD_PRODUCTIVAS_ROWS.push(
     { cliente: "YPF", proyecto: "SADI v2", horas: 0, porcentajePart: 12.5, estado: "En curso",
@@ -344,7 +352,7 @@ CAPACIDAD_PRODUCTIVAS_ROWS.push(
 // --- lugar... dejemos siempre la misma estructura") — meses futuros
 // --- DESHABILITADOS, nunca ausentes -----------------------------------------
 {
-  const currentYear = String(new Date().getFullYear());
+  const currentYear = String(new FixedDate().getFullYear());
   CAPACIDAD_PRODUCTIVAS_ROWS.length = 0;
   CAPACIDAD_PRODUCTIVAS_ROWS.push(
     { cliente: "YPF", proyecto: "SADI v2", horas: 0, porcentajePart: 12.5, estado: "En curso",
