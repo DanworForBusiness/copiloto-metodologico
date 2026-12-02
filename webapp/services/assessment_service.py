@@ -456,14 +456,17 @@ def _derive_judgment(profile: dict | None, ratified: Any = None, ruleset: str | 
 SE_RULESET = "judgment-rules/v7"                      # único ruleset que consume `structural-evidence/v1` (contract.RULESET_V7)
 
 
-def _structural_for(meta: Any, doc: dict | None, am: str, pool_signature: str | None) -> tuple[dict | None, dict | None]:
-    """(sidecar `structural-evidence/v1` a persistir, entrada VERIFICADA para el motor) del MISMO ciclo de evaluación. Fail-soft: sin bloque o sin vínculo ⇒ (None, None)."""
+def _structural_for(meta: Any, doc: dict | None, am: str, pool_signature: str | None, failure_out: dict | None = None) -> tuple[dict | None, dict | None]:
+    """(sidecar `structural-evidence/v1` a persistir, entrada VERIFICADA para el motor) del MISMO ciclo de evaluación. Fail-soft: sin bloque o sin vínculo ⇒ (None, None).
+    ``failure_out`` (solo SHADOW GOVERNED, HCA-3.1): recibe el TIPO de la excepción si la construcción falló, para distinguir U3-D08 de una ausencia legítima."""
     from webapp.services import structural_evidence as SE
     try:
         sc = SE.build_sidecar(meta, doc, am, pool_signature)
         block, _why = SE.verify(sc, doc, am)
-    except Exception:  # noqa: BLE001 — la evidencia estructural es opcional: su falla nunca impide generar (el Juicio v7 se abstiene en E3/E5)
+    except Exception as exc:  # noqa: BLE001 — la evidencia estructural es opcional: su falla nunca impide generar (el Juicio v7 se abstiene en E3/E5)
         log.warning("assessment: sidecar estructural no construible para %s", am, exc_info=True)
+        if failure_out is not None:
+            failure_out["error"] = type(exc).__name__
         return None, None
     return sc, ({"join_key_profile": block} if block is not None else None)
 
@@ -1094,9 +1097,10 @@ def connection_spaces(spaces):
 
 
 def _engine_assess(root: Path, client_dir: str, am: str, domain_dir: str, evidence_scope: dict | None = None,
-                   generic_root: bool = False, root_type: str | None = None) -> tuple[dict, dict]:
+                   generic_root: bool = False, root_type: str | None = None, inputs_out: dict | None = None) -> tuple[dict, dict]:
     """Único punto de contacto con el motor (API Python existente; sin shell-out). Seam de tests. Sin argumentos opcionales es la llamada de
-    siempre (Catálogo: solo un AM terminal es unidad válida)."""
+    siempre (Catálogo: solo un AM terminal es unidad válida). ``inputs_out`` (solo SHADOW GOVERNED, HCA-3.1 / HCA-D12): recibe una COPIA del contexto
+    gobernado EFECTIVO que se entregó al motor (``governed_names``, ``connection_spaces``), sin una segunda resolución."""
     kw: dict = {}
     if evidence_scope:
         kw["evidence_scope"] = evidence_scope
@@ -1110,6 +1114,9 @@ def _engine_assess(root: Path, client_dir: str, am: str, domain_dir: str, eviden
     spaces = _CONNECTION_SPACES.get()
     if spaces is not None:
         kw["connection_spaces"] = spaces                # reconstrucción gobernada: solo las fichas del origen autorizado
+    if inputs_out is not None:
+        inputs_out["governed_names"] = copy.deepcopy(governed) if governed else None
+        inputs_out["connection_spaces"] = list(spaces) if spaces is not None else None
     return ma_shadow.assess(root, client_dir, am, domain_dir, **kw)
 
 
@@ -1177,13 +1184,51 @@ def generate(entry: Any, *, force: bool = False) -> AssessmentStatus:
         flight.event.wait()
         return flight.result if flight.result is not None else AssessmentStatus(
             FAILED, entry.entry_id, res.client, res.terminal_am, reason=_failed_message("GENERATION_ERROR"), error_code="GENERATION_ERROR")
+    _SHADOW_TLS.pending = None
     try:
         flight.result = _generate_locked(entry, res, versions, force=force)
-        return flight.result
     finally:
         with _flights_lock:
             _flights.pop(key, None)
         flight.event.set()
+        pending, _SHADOW_TLS.pending = getattr(_SHADOW_TLS, "pending", None), None
+    if pending is not None:                             # HCA-3.1 (HCA-D11): SHADOW GOVERNED SINCRÓNICO, DESPUÉS de persistir y con el flight ya liberado
+        _run_governed_shadow(pending)
+    return flight.result
+
+
+# ─── SHADOW GOVERNED (HCA-3.1): LOCAL es la autoridad; la sombra solo compara y JAMÁS altera el resultado, el sobre ni la experiencia ───
+_SHADOW_TLS = threading.local()                         # captura pendiente del hilo líder (se consume en `generate`, fuera de todo lock)
+
+
+def _governed_shadow_probe(res: Resolution) -> dict | None:
+    """Contenedor de captura si SHADOW GOVERNED aplica a este caso (solo configuración en memoria; sin I/O ni red); ``None`` en LOCAL."""
+    try:
+        from webapp.services import assessment_shadow as SH
+        return SH.governed_probe(res.client, res.client_dir, connection_spaces=_CONNECTION_SPACES.get(), pool_root=res.pool_root)
+    except Exception:  # noqa: BLE001 — la sombra nunca afecta a LOCAL
+        log.warning("assessment: probe SHADOW GOVERNED omitido", exc_info=True)
+        return None
+
+
+def _capture_governed_shadow(shadow: dict, res: Resolution, am: str, doc: dict, meta: Any, sig: str | None, se_sidecar: dict | None,
+                             judgment: dict | None, generated_at: str | None) -> dict | None:
+    """Copias PROFUNDAS de lo que LOCAL ya persistió (nunca referencias vivas). Un fallo descarta la sombra, nunca LOCAL."""
+    try:
+        return {**shadow, "pool_root": res.pool_root, "client_dir": res.client_dir, "domain_dir": res.domain_dir, "terminal_am": am,
+                "profile": copy.deepcopy(doc), "extensions": copy.deepcopy(dict((meta or {}).get("evidence_extensions") or {})),
+                "pool_signature": sig, "sidecar": copy.deepcopy(se_sidecar), "judgment": copy.deepcopy(judgment), "generated_at": generated_at}
+    except Exception:  # noqa: BLE001
+        log.warning("assessment: captura SHADOW GOVERNED omitida", exc_info=True)
+        return None
+
+
+def _run_governed_shadow(capture: dict) -> None:
+    try:
+        from webapp.services import assessment_shadow as SH
+        SH.after_governed(capture)
+    except Exception:  # noqa: BLE001 — aislamiento total respecto de LOCAL
+        log.warning("assessment: SHADOW GOVERNED omitido", exc_info=True)
 
 
 def _generate_locked(entry: Any, res: Resolution, versions: dict, *, force: bool = False) -> AssessmentStatus:
@@ -1196,13 +1241,14 @@ def _generate_locked(entry: Any, res: Resolution, versions: dict, *, force: bool
     schema_ok = bool(previous) and previous.get("assessment_schema_version") == ma_profile.ASSESSMENT_SCHEMA_VERSION
     retained = previous if schema_ok and _valid_profile(previous) else None
     code: str | None = None
+    shadow = _governed_shadow_probe(res)                # None en LOCAL: las llamadas de abajo son exactamente las históricas
     try:
-        doc, meta = _engine_assess(res.pool_root, res.client_dir, am, res.domain_dir)
+        doc, meta = _engine_assess(res.pool_root, res.client_dir, am, res.domain_dir, **({"inputs_out": shadow["engine"]} if shadow else {}))
         state = doc.get("assessment_state")
         if state == "ASSESSED":
             ma_profile.validate_assessment(doc)
             sig = (doc.get("scope") or {}).get("pool_signature") or meta.get("pool_signature")
-            se_sidecar, se_in = _structural_for(meta, doc, am, sig)
+            se_sidecar, se_in = _structural_for(meta, doc, am, sig, **({"failure_out": shadow["structural"]} if shadow else {}))
             try:                                        # P0.1: el reemplazo reaplica (verificadas) las decisiones del Juicio vigente o se abstiene SIN escribir
                 judgment, carried = judgment_for_replacement(doc, previous, **_se_kw(se_in))
             except ReplacementAbstained as exc:
@@ -1215,6 +1261,8 @@ def _generate_locked(entry: Any, res: Resolution, versions: dict, *, force: bool
                             structural_evidence=se_sidecar,                # v7: sidecar estructural del MISMO ciclo, ligado a este perfil
                             closure_signature=closure_signature(res) if sig == res.pool_signature else None)
             durable = _store_envelope({**env, **carried})
+            if shadow:                                  # HCA-3.1: captura POSTERIOR a la persistencia (copias); se ejecuta en `generate` tras liberar el flight
+                _SHADOW_TLS.pending = _capture_governed_shadow(shadow, res, am, doc, meta, sig, se_sidecar, judgment, env.get("generated_at"))
             return replace(_status_from(entry, res, versions), durable=durable)
         if state == "NOT_APPLICABLE":
             return AssessmentStatus(NOT_APPLICABLE, entry.entry_id, client, None, reason=NA_REASONS["NO_TERMINAL_AM"])

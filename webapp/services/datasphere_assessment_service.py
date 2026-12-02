@@ -812,6 +812,15 @@ def run(values: FormValues, client_secret: str, *, user_email: str = "", on_line
                            duration_s=result.duration_s, stage="assessment", title=TITLE_ASSESSMENT)
         result_id = save_result(profile, client_display=values.client, client_dir=client_dir, terminal_am=values.root_object,
                                 owner=user_email, execution_log=trace, space=values.space, evidence_extensions=extensions or None)
+        # API-3.1 SHADOW (solo comparación, AD_HOC): resultado LOCAL ya persistido y pool aún vivo. En LOCAL (por defecto) no se importa ni se lee nada.
+        if config.VANHAUS_ASSESSMENT_MODE == "SHADOW":
+            try:
+                from webapp.services import assessment_shadow
+                assessment_shadow.after_adhoc(pool=workspace / "pool", client_dir=client_dir, client_display=values.client,
+                                              root_object=values.root_object, root_type=result.root_type, evidence_scope=scope,
+                                              local_profile=profile, local_extensions=extensions, result_id=result_id, operation_id=op_id)
+            except Exception as exc:  # noqa: BLE001 — Shadow jamás afecta el resultado LOCAL
+                log.warning("datasphere_assessment op=%s shadow omitido: %s", op_id, type(exc).__name__)
         if on_phase is not None:
             on_phase(PHASE_DONE)
         log.info("datasphere_assessment op=%s user=%s client=%s space=%s model=%s status=SUCCESS duration=%.1fs files=%s",
