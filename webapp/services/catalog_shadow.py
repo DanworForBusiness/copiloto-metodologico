@@ -65,6 +65,10 @@ _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 _TARGET_EVENTS = {"os.mkdir": (0,), "os.remove": (0,), "os.rmdir": (0,), "shutil.rmtree": (0,), "os.rename": (0, 1), "os.truncate": (0,),
                   "os.chmod": (0,), "os.symlink": (1,), "os.link": (1,), "shutil.copyfile": (1,), "shutil.copytree": (1,), "shutil.move": (0, 1),
                   "os.utime": (0,)}
+# Posición del ``dir_fd`` que acompaña a cada ruta en los eventos de auditoría (``None`` = sin ``dir_fd``). En Linux, ``shutil.rmtree`` usa la variante
+# segura por descriptor y emite ``os.remove``/``os.rmdir`` con nombres RELATIVOS a ``dir_fd``: se resuelven contra ese directorio, no contra el cwd.
+_DIR_FD_ARG = {"os.mkdir": {0: 2}, "os.remove": {0: 1}, "os.rmdir": {0: 1}, "os.rename": {0: 2, 1: 3}, "os.chmod": {0: 2}, "os.symlink": {1: 2},
+               "os.link": {0: 2, 1: 3}, "os.utime": {0: 3}}
 _FORBIDDEN_EVENTS = frozenset({"socket.connect", "socket.getaddrinfo", "subprocess.Popen", "os.system", "os.exec", "os.spawn", "os.startfile"})
 
 
@@ -76,6 +80,18 @@ def _within(path: Any, roots: tuple[str, ...]) -> bool:
     except (TypeError, ValueError):
         return False
     return any(p == r or p.startswith(r + os.sep) for r in roots)
+
+
+def _resolve_dir_fd(path: Any, dir_fd: Any) -> Any:
+    """Ruta efectiva de una operación relativa a ``dir_fd``. Si no se puede determinar el directorio del descriptor, ``None`` (fail closed)."""
+    if not isinstance(dir_fd, int) or isinstance(path, int):
+        return path
+    try:
+        if os.path.isabs(os.fsdecode(path)):
+            return path
+        return os.path.join(os.readlink(f"/proc/self/fd/{dir_fd}"), os.fsdecode(path))
+    except (OSError, TypeError, ValueError):
+        return None
 
 
 def _audit(event: str, args: tuple) -> None:
@@ -92,8 +108,15 @@ def _audit(event: str, args: tuple) -> None:
         if writing and not _within(path, roots):
             bad = event
     elif event in _TARGET_EVENTS:
-        if any(i < len(args) and args[i] is not None and not _within(args[i], roots) for i in _TARGET_EVENTS[event]):
-            bad = event
+        fds = _DIR_FD_ARG.get(event, {})
+        for i in _TARGET_EVENTS[event]:
+            if i >= len(args) or args[i] is None:
+                continue
+            j = fds.get(i)
+            target = _resolve_dir_fd(args[i], args[j] if j is not None and j < len(args) else None)
+            if target is None or not _within(target, roots):
+                bad = event
+                break
     if bad:
         violations.append(bad)
         raise SandboxViolation(f"sandbox del oráculo: {bad}")
@@ -103,7 +126,8 @@ class _OracleSandbox:
     """Ámbito confinado: solo ``root`` es escribible. Registra violaciones aunque el código legado las capture."""
 
     def __init__(self, root: Path):
-        self.roots = (os.path.normcase(os.path.abspath(root)),)
+        # La ruta real también: ``/proc/self/fd`` devuelve el destino sin enlaces simbólicos (ver ``_resolve_dir_fd``).
+        self.roots = tuple(dict.fromkeys(os.path.normcase(f(root)) for f in (os.path.abspath, os.path.realpath)))
         self.violations: list[str] = []
 
     def __enter__(self):

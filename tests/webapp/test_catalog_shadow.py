@@ -264,6 +264,41 @@ def test_reference_writes_outside_the_sandbox_are_blocked_and_detected(shadow, t
     assert rep["effects"]["sandbox_violations"] == ["open"]
 
 
+def test_rmtree_inside_the_sandbox_is_never_a_violation(tmp_path):
+    """En Linux ``shutil.rmtree`` borra con ``dir_fd`` y nombres RELATIVOS: el sandbox los resuelve contra ese directorio (no contra el cwd).
+    Antes, la limpieza legítima del generador (migración «General», colisión de identidad) se marcaba como violación solo en Linux."""
+    root = tmp_path / "oracle"
+    (root / "Cli" / "Dom").mkdir(parents=True)
+    (root / "Cli" / "Dom" / "flujo_dom.md").write_text("x", encoding="utf-8")
+    with S._OracleSandbox(root) as box:
+        shutil.rmtree(root / "Cli" / "Dom")
+    assert box.violations == [] and not (root / "Cli" / "Dom").exists()
+
+
+def test_dir_fd_relative_operations_fail_closed_when_the_directory_is_unknown(tmp_path):
+    with S._OracleSandbox(tmp_path) as box:
+        with pytest.raises(S.SandboxViolation):
+            S._audit("os.remove", ("flujo.md", 10 ** 6))                  # descriptor inexistente: no se puede ubicar ⇒ violación
+    assert box.violations == ["os.remove"]
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="dir_fd solo se resuelve vía /proc (Linux)")
+def test_dir_fd_relative_operations_outside_the_root_are_violations(tmp_path):
+    import os
+    root, outside = tmp_path / "oracle", tmp_path / "fuera"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "x.md").write_text("x", encoding="utf-8")
+    fd = os.open(outside, os.O_RDONLY)
+    try:
+        with S._OracleSandbox(root) as box:
+            with pytest.raises(S.SandboxViolation):
+                os.remove("x.md", dir_fd=fd)
+    finally:
+        os.close(fd)
+    assert box.violations == ["os.remove"] and (outside / "x.md").exists()
+
+
 def test_reference_network_is_blocked(shadow, tmp_path, monkeypatch):
     import socket
     pool, cat, resp = _env(tmp_path)

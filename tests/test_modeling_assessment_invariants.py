@@ -83,7 +83,13 @@ SANCTIONED_WEB_INTEGRATION = {
 SANCTIONED_READ_ONLY_CONSUMERS = {
     Path("tools/catalog/reassessment/baseline.py"): {"profile", "shadow", "dependency_signature"},
 }
-SANCTIONED_CONSUMERS = SANCTIONED_WEB_INTEGRATION | set(SANCTIONED_READ_ONLY_CONSUMERS)
+# Adopción VanHaus (HCA-3.1 / HCA-4/6): adaptadores del motor remoto, nombrados y con superficie MÍNIMA (funciones públicas puras: selección/firma
+# del pool y validación del sobre). No usan presentación, persistencia ni símbolos privados del paquete (lo fijan los tests R-I2b).
+SANCTIONED_ENGINE_ADAPTERS = {
+    Path("webapp/services/assessment_shadow.py"): {"shadow"},
+    Path("webapp/services/assessment_remote.py"): {"profile", "shadow"},
+}
+SANCTIONED_CONSUMERS = SANCTIONED_WEB_INTEGRATION | set(SANCTIONED_READ_ONLY_CONSUMERS) | set(SANCTIONED_ENGINE_ADAPTERS)
 
 
 def test_ri2_legacy_never_imports_new_package():
@@ -205,7 +211,7 @@ def test_ri2b_external_code_never_touches_private_package_symbols():
 
 def test_ri2b_integration_imports_only_the_supported_public_modules():
     for p, tree in _external_package_consumers().items():
-        allowed = SANCTIONED_READ_ONLY_CONSUMERS.get(p, SUPPORTED_INTEGRATION_MODULES)
+        allowed = SANCTIONED_READ_ONLY_CONSUMERS.get(p) or SANCTIONED_ENGINE_ADAPTERS.get(p) or SUPPORTED_INTEGRATION_MODULES
         assert _package_surface_violations(tree, allowed) == [], str(p)
 
 

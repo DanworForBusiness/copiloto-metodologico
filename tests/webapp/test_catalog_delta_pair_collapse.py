@@ -159,7 +159,7 @@ def test_user_facing_artifact_count_follows_the_logical_lineage_objects(tmp_path
     c.cookies.set(auth_service.COOKIE_NAME, auth_service.create_session({"email": "t@d.com", "name": "T", "first_name": "T", "family_name": "U"}))
     hero = c.get(f"/catalog/flow?flow={e.entry_id}&pack=datasphere_core", headers={"HX-Request": "true"}).text
     tile = c.get("/catalog/domain?dominio=Dom").text
-    assert "<span>4 artefactos</span>" in hero and '<p class="catalog-card__meta">4 artefactos' in tile      # hero y tile = lógico
+    assert "<span class=\"catalog-meta-item\">4 artefactos</span>" in hero and '<p class="catalog-card__meta">4 artefactos' in tile      # hero y tile = lógico
     assert "5 artefactos" not in hero + tile
     assert len(e.artefactos) == 5                                                                      # el conteo físico NO se toca (Assessment / evidencia / fingerprints)
 
