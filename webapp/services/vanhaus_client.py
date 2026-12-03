@@ -24,12 +24,12 @@ Taxonomía técnica del consumidor (API-D09, solo clasificación; NO resuelve el
   Ningún fallo técnico es un juicio ni un ND.
 Las pruebas inyectan un transporte simulado (``httpx.MockTransport``) sin relajar estas validaciones.
 
-CAP-01.B — transporte gzip OPCIONAL y acotado (``Content-Encoding: gzip``; los contratos JSON ``v1`` NO cambian):
-  * ``VANHAUS_TRANSPORT_ENCODING``: ``identity`` (por defecto; comportamiento histórico, sin consulta de capacidades) | ``gzip`` (opt-in);
-  * con ``gzip`` el cliente consulta ``GET /api/v1/capabilities`` (``service-capabilities/v1``, autenticado) ANTES de construir el request y fija
-    un ``TransportPlan``: gzip SOLO si el servidor lo declara; límites = mínimo entre los del consumidor (wire 16 MiB, decodificado 64 MiB
-    experimental) y los declarados. Un servidor sin el endpoint (404) es identity-only. El plan se decide ANTES de enviar y se registra: no hay
-    reintentos, ni downgrade tras un fallo, ni doble ejecución;
+CAP-01.B / CIS-01 — negociación AUTOMÁTICA del transporte (``Content-Encoding: gzip``; los contratos JSON ``v1`` NO cambian):
+  * el cliente consulta SIEMPRE ``GET /api/v1/capabilities`` (``service-capabilities/v1``, autenticado) ANTES de construir el request y fija un
+    ``TransportPlan``: gzip si el servidor lo declara, identity si no. Los límites son EXACTAMENTE los anunciados por el servicio (cuerpo transmitido,
+    cuerpo decodificado, cantidad y tamaño de archivos): el consumidor no fija ni recorta dimensionamiento. Un servidor sin el endpoint (404) es
+    identity-only sin límites locales (el servicio decide). El plan se decide ANTES de enviar y se registra: no hay reintentos, ni downgrade tras un
+    fallo, ni doble ejecución;
   * el cuerpo JSON (y por lo tanto ``request_digest`` y las firmas) es el MISMO en ambas representaciones; gzip es determinista
     (``mtime=0``, nivel 6). Rechazo local por capacidad: ``LIMIT_EXCEEDED`` (``DECODED_BODY_TOO_LARGE`` / ``BODY_TOO_LARGE``) sin conexión.
 """
@@ -84,14 +84,11 @@ RESPONSE_INVALID = "RESPONSE_INVALID"
 REQUEST_INVALID = "REQUEST_INVALID"
 LIMIT_EXCEEDED = "LIMIT_EXCEEDED"                                          # CAP-01.B: rechazo LOCAL por capacidad, antes de conectar
 
-# CAP-01.B — transporte
+# CAP-01.B — transporte (negociado; CIS-01)
 ENCODING_IDENTITY, ENCODING_GZIP = "identity", "gzip"
-TRANSPORT_ENCODINGS = (ENCODING_IDENTITY, ENCODING_GZIP)
 MIB = 1024 * 1024
-HUB_MAX_WIRE_BYTES = 16 * MIB                                              # techo del consumidor para los bytes transmitidos
-HUB_MAX_DECODED_BYTES = 64 * MIB                                           # techo EXPERIMENTAL del cuerpo JSON decodificado (D1)
 GZIP_LEVEL = 6
-CAP_NOT_REQUESTED, CAP_GZIP, CAP_NO_GZIP, CAP_ABSENT = "NOT_REQUESTED", "GZIP_ADVERTISED", "GZIP_NOT_ADVERTISED", "CAPABILITIES_ABSENT"
+CAP_GZIP, CAP_NO_GZIP, CAP_ABSENT = "GZIP_ADVERTISED", "GZIP_NOT_ADVERTISED", "CAPABILITIES_ABSENT"
 
 # Motivos (``reason``) estables
 NOT_JSON, CONTRACT_MISMATCH, OPERATION_MISSING = "NOT_JSON", "CONTRACT_MISMATCH", "OPERATION_MISSING"
@@ -123,11 +120,9 @@ class Settings:
     base_url: str
     client_id: str
     client_secret: str
-    transport_encoding: str = ENCODING_IDENTITY                           # CAP-01.B: identity (por defecto) | gzip (opt-in, requiere capacidad)
 
     def __repr__(self) -> str:                                            # nunca expone el secret
-        return (f"Settings(base_url={self.base_url!r}, client_id={self.client_id!r}, client_secret=<redacted>, "
-                f"transport_encoding={self.transport_encoding!r})")
+        return f"Settings(base_url={self.base_url!r}, client_id={self.client_id!r}, client_secret=<redacted>)"
 
 
 @dataclass(frozen=True)
@@ -142,19 +137,22 @@ class Response:
 
 @dataclass(frozen=True)
 class TransportPlan:
-    """Representación y límites decididos ANTES de construir y enviar (CAP-01.B). ``max_decoded_bytes`` limita el cuerpo JSON; ``max_wire_bytes``
-    los bytes transmitidos. Identity: ambos iguales al límite de transporte."""
+    """Representación y límites decididos ANTES de construir y enviar, tal como los anuncia el servicio (CIS-01). ``max_decoded_bytes`` limita el
+    cuerpo JSON; ``max_wire_bytes`` los bytes transmitidos; ``max_files`` / ``max_file_bytes`` el pool. ``None`` = el servicio no anunció límites
+    (sin capacidades): el consumidor no inventa uno y el servicio decide."""
     encoding: str
-    max_wire_bytes: int
-    max_decoded_bytes: int
+    max_wire_bytes: int | None
+    max_decoded_bytes: int | None
     capability: str
+    max_files: int | None = None
+    max_file_bytes: int | None = None
 
     def record(self) -> dict:
         return {"encoding": self.encoding, "capability": self.capability, "max_wire_bytes": self.max_wire_bytes,
                 "max_decoded_bytes": self.max_decoded_bytes}
 
 
-IDENTITY_PLAN = TransportPlan(ENCODING_IDENTITY, HUB_MAX_WIRE_BYTES, HUB_MAX_WIRE_BYTES, CAP_NOT_REQUESTED)
+ABSENT_PLAN = TransportPlan(ENCODING_IDENTITY, None, None, CAP_ABSENT)
 
 
 def _visible_ascii(v: str) -> bool:
@@ -207,16 +205,13 @@ def settings_from_config() -> tuple[Settings | None, str | None]:
     representables en HTTP Basic. Las credenciales M2M se exigen SIEMPRE (también en desarrollo) y se configuran por entorno."""
     url, cid, secret = config.VANHAUS_API_BASE_URL, config.VANHAUS_CLIENT_ID, config.VANHAUS_CLIENT_SECRET
     if not (url and cid and secret):
-        return None, "INCOMPLETE"
-    encoding = (getattr(config, "VANHAUS_TRANSPORT_ENCODING", "") or ENCODING_IDENTITY).strip().lower()
-    if encoding not in TRANSPORT_ENCODINGS:
-        return None, "TRANSPORT_ENCODING_INVALID"                          # fail closed: nunca se adivina una representación
+        return None, "CONFIG_INCOMPLETE"
     base = _destination(url)
     if base is None:
         return None, "DESTINATION_NOT_AUTHORIZED"
     if not _visible_ascii(cid) or ":" in cid or not _visible_ascii(secret):
         return None, "CREDENTIALS_NOT_REPRESENTABLE"
-    return Settings(base_url=base, client_id=cid, client_secret=secret, transport_encoding=encoding), None
+    return Settings(base_url=base, client_id=cid, client_secret=secret), None
 
 
 # ─────────────────────────── validación de respuestas ───────────────────────────
@@ -363,18 +358,17 @@ class VanHausClient:
         return doc
 
     def transport_plan(self) -> TransportPlan:
-        """Plan de transporte (CAP-01.B). Identity por configuración ⇒ ``IDENTITY_PLAN`` sin tráfico. Gzip por configuración ⇒ capacidades:
-        gzip SOLO si el servidor lo declara; si no, identity explícito (registrado). Lanza ``VanHausError`` si la consulta falla."""
-        if self._settings.transport_encoding != ENCODING_GZIP:
-            return IDENTITY_PLAN
+        """Plan de transporte NEGOCIADO (CIS-01): una consulta autenticada de capacidades; gzip si el servidor lo declara, identity si no; límites =
+        los anunciados (sin techos del consumidor). Sin endpoint (404) ⇒ ``ABSENT_PLAN``. Lanza ``VanHausError`` si la consulta falla (401, 5xx,
+        red, respuesta inválida): sirve también de validación temprana de autenticación y disponibilidad."""
         caps = self.capabilities()
         if caps is None:
-            return TransportPlan(ENCODING_IDENTITY, HUB_MAX_WIRE_BYTES, HUB_MAX_WIRE_BYTES, CAP_ABSENT)
+            return ABSENT_PLAN
         tr = caps["transport"]
-        wire = min(HUB_MAX_WIRE_BYTES, tr["max_body_bytes"])
+        wire, files, file_bytes = tr["max_body_bytes"], tr["max_files"], tr["max_file_bytes"]
         if ENCODING_GZIP in tr["request_content_encodings"]:
-            return TransportPlan(ENCODING_GZIP, wire, max(wire, min(HUB_MAX_DECODED_BYTES, tr["max_decoded_body_bytes"])), CAP_GZIP)
-        return TransportPlan(ENCODING_IDENTITY, wire, wire, CAP_NO_GZIP)
+            return TransportPlan(ENCODING_GZIP, wire, max(wire, tr["max_decoded_body_bytes"]), CAP_GZIP, files, file_bytes)
+        return TransportPlan(ENCODING_IDENTITY, wire, wire, CAP_NO_GZIP, files, file_bytes)
 
     def post(self, endpoint: str, body: bytes, response_contract: str, *, plan: TransportPlan | None = None) -> Response:
         """Transporte compartido. ``endpoint`` y ``response_contract`` deben ser un par de ``ENDPOINTS``; si no, ``CONFIG_INVALID`` SIN conexión.
@@ -387,7 +381,7 @@ class VanHausClient:
         if plan is not None:
             stats = {**plan.record(), "decoded_bytes": len(body), "wire_bytes": None, "compress_s": None}
             self.last_transport = stats
-            if len(body) > plan.max_decoded_bytes:
+            if plan.max_decoded_bytes is not None and len(body) > plan.max_decoded_bytes:
                 stats["rejected"] = "DECODED_BODY_TOO_LARGE"
                 raise VanHausError(LIMIT_EXCEEDED, reason="DECODED_BODY_TOO_LARGE")
             if plan.encoding == ENCODING_GZIP:
@@ -396,7 +390,7 @@ class VanHausClient:
                 stats["compress_s"] = round(time.perf_counter() - tc, 4)
                 headers["Content-Encoding"] = ENCODING_GZIP
             stats["wire_bytes"] = len(wire)
-            if len(wire) > plan.max_wire_bytes:
+            if plan.max_wire_bytes is not None and len(wire) > plan.max_wire_bytes:
                 stats["rejected"] = "BODY_TOO_LARGE"
                 raise VanHausError(LIMIT_EXCEEDED, reason="BODY_TOO_LARGE")
         try:

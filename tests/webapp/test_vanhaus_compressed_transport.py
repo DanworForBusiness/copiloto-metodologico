@@ -1,10 +1,11 @@
-"""CAP-01.B — transporte gzip OPCIONAL y acotado en el cliente compartido de VanHaus (Catalog, AD_HOC, GOVERNED). Transporte SIMULADO y evidencia SINTÉTICA.
+"""CAP-01.B / CIS-01 C — transporte NEGOCIADO en el cliente compartido de VanHaus (Catalog, AD_HOC, GOVERNED). Transporte SIMULADO y evidencia SINTÉTICA.
 
-* identity por defecto: sin consulta de capacidades y bytes idénticos al camino histórico;
-* gzip solo si el servidor lo declara (``service-capabilities/v1``); 404 ⇒ identity-only; fallos de la consulta ⇒ ``REMOTE_CAPABILITIES:*`` SIN enviar;
+* sin variable de codificación: toda operación consulta ``service-capabilities/v1`` y usa gzip si el servidor lo declara, identity si no;
+  404 ⇒ identity sin límites locales; fallos de la consulta ⇒ ``REMOTE_CAPABILITIES:*`` SIN enviar;
+* los límites son los ANUNCIADOS por el servicio (sin techos fijos del consumidor: ni 16, ni 44, ni 64 MiB);
 * el JSON decodificado (y por lo tanto ``request_digest`` y las firmas) es el MISMO en ambas representaciones;
-* pre-chequeos: límite DECODIFICADO (64 MiB) y límite de transporte (16 MiB) distinguidos; un request > 16 MiB en JSON pero admisible en gzip NO
-  se rechaza por el límite histórico; rechazo local por capacidad sin conexión; sin reintentos, downgrade ni doble ejecución; sin LOCAL.
+* pre-chequeos: límite DECODIFICADO y límite de transporte distinguidos; rechazo local por capacidad sin conexión; sin reintentos, downgrade ni
+  doble ejecución; sin LOCAL.
 """
 from __future__ import annotations
 
@@ -19,20 +20,19 @@ import pytest
 import config
 from tests.webapp.test_assessment_service import ACME, entry
 from tests.webapp.test_datasphere_assessment import SECRET  # noqa: F401
-from tests.webapp.test_vanhaus_assessment_shadow import fake_export, shadow_env  # noqa: F401
-from tests.webapp.test_vanhaus_assessment_shadow import _vals
+from tests.webapp.vanhaus_fixtures import _vals, fake_export, remote_env  # noqa: F401
 from tests.webapp.test_vanhaus_catalog_remote import CLIENT as CAT_CLIENT
 from tests.webapp.test_vanhaus_catalog_remote import _forbid_local_catalog, _md_tree, _oracle, remote  # noqa: F401
 from tests.webapp.test_vanhaus_governed_remote import _forbid_local_engine, _local_reference, _remote_cfg
-from tests.webapp.test_vanhaus_governed_shadow import V7, _envelope_core, _ok, _records, _remote_operation, _ruleset, env  # noqa: F401
+from tests.webapp.vanhaus_governed_fixtures import V7, _envelope_core, _ok, _records, _remote_operation, _ruleset, env  # noqa: F401
 from tests.webapp.test_vanhaus_remote_operational import _adhoc_operation, _forbid_local, _remote_adhoc_cfg, _remote_records
 from webapp.services import assessment_remote as RM
 from webapp.services import assessment_service as asvc
-from webapp.services import assessment_shadow as SH
 from webapp.services import catalog_remote as CR
 from webapp.services import catalog_request_adapter as A
 from webapp.services import datasphere_assessment_service as dsvc
 from webapp.services import vanhaus_client as vh
+from webapp.services import vanhaus_request as VR
 from webapp.services import vanhaus_telemetry as TL
 
 import test_catalog_projection as TP
@@ -80,8 +80,8 @@ class Server:
         return [r for r in self.requests if r[0] == "GET"]
 
 
-def _gzip_mode(monkeypatch, value="gzip"):
-    monkeypatch.setattr(config, "VANHAUS_TRANSPORT_ENCODING", value)
+GZIP_CAPS, IDENTITY_CAPS = caps(), caps(encodings=("identity",))
+SERVER_CAPS = {"identity": IDENTITY_CAPS, "gzip": GZIP_CAPS}          # la representación la decide lo que ANUNCIA el servidor, no el consumidor
 
 
 def _settings(**kw):
@@ -89,44 +89,40 @@ def _settings(**kw):
 
 
 # ═══════════════════════════ cliente: plan, límites, compatibilidad ═══════════════════════════
-def test_configuration_is_identity_by_default_and_fails_closed_on_unknown_values(monkeypatch):
+def test_there_is_no_consumer_encoding_setting_and_the_transition_variable_is_ignored(monkeypatch):
     for k, v in {"VANHAUS_API_BASE_URL": "https://engine.vanhaus.co", "VANHAUS_CLIENT_ID": "danwor-hub-test", "VANHAUS_CLIENT_SECRET": "s" * 40}.items():
         monkeypatch.setattr(config, k, v)
-    for value, expected in (("", "identity"), ("identity", "identity"), ("GZIP", "gzip"), ("gzip", "gzip")):
-        _gzip_mode(monkeypatch, value)
-        assert vh.settings_from_config()[0].transport_encoding == expected
-    for bad in ("br", "deflate", "gzip,identity", "auto"):
-        _gzip_mode(monkeypatch, bad)
-        assert vh.settings_from_config() == (None, "TRANSPORT_ENCODING_INVALID")
+    monkeypatch.setenv("VANHAUS_TRANSPORT_ENCODING", "br")                              # valor que antes cerraba la configuración: ahora inerte
+    s, why = vh.settings_from_config()
+    assert why is None and not hasattr(s, "transport_encoding") and not hasattr(config, "VANHAUS_TRANSPORT_ENCODING")
+    srv = Server(None, capabilities=caps())
+    assert _REAL(s, transport=httpx.MockTransport(srv.handler)).transport_plan().encoding == "gzip"
 
 
-def test_identity_plan_has_no_capability_request_and_sends_the_historical_bytes():
+def test_without_plan_the_client_keeps_the_identity_bytes():
     seen = []
 
     def h(r):
         seen.append(r)
         return httpx.Response(200, json={"contract": "assessment-response/v1", "execution_id": "e", "operation": {
             "operation_version": "assessment-operation/v1", "execution": {"status": "SUCCEEDED"}}})
-    c = _REAL(_settings(), transport=httpx.MockTransport(h))
-    plan = c.transport_plan()
-    assert plan == vh.IDENTITY_PLAN and seen == []
-    r = c.assess(b'{"a":1}', plan=plan)
-    assert [x.method for x in seen] == ["POST"] and seen[0].content == b'{"a":1}' and "content-encoding" not in seen[0].headers
-    assert r.transport == {**plan.record(), "decoded_bytes": 7, "wire_bytes": 7, "compress_s": None}
-    legacy = _REAL(_settings(), transport=httpx.MockTransport(h)).assess(b'{"a":1}')          # sin plan: camino histórico intacto
+    legacy = _REAL(_settings(), transport=httpx.MockTransport(h)).assess(b'{"a":1}')
     assert legacy.transport is None and seen[-1].content == b'{"a":1}' and "content-encoding" not in seen[-1].headers
+    r = _REAL(_settings(), transport=httpx.MockTransport(h)).assess(b'{"a":1}', plan=vh.ABSENT_PLAN)    # 404: identity sin límites locales
+    assert r.transport == {**vh.ABSENT_PLAN.record(), "decoded_bytes": 7, "wire_bytes": 7, "compress_s": None}
 
 
 @pytest.mark.parametrize("capabilities,status,expected", [
     (caps(), 200, ("gzip", 16 * MIB, 64 * MIB, vh.CAP_GZIP)),
     (caps(max_body=8 * MIB, max_decoded=32 * MIB), 200, ("gzip", 8 * MIB, 32 * MIB, vh.CAP_GZIP)),     # mínimo consumidor/servidor
-    (caps(max_body=64 * MIB, max_decoded=64 * MIB), 200, ("gzip", 16 * MIB, 64 * MIB, vh.CAP_GZIP)),   # el consumidor nunca supera sus techos
+    (caps(max_body=64 * MIB, max_decoded=128 * MIB), 200, ("gzip", 64 * MIB, 128 * MIB, vh.CAP_GZIP)),  # SIN techo del consumidor (CIS-01 C)
     (caps(encodings=("identity",)), 200, ("identity", 16 * MIB, 16 * MIB, vh.CAP_NO_GZIP)),
-    (None, 404, ("identity", 16 * MIB, 16 * MIB, vh.CAP_ABSENT)),                                       # servidor identity-only (sin endpoint)
+    (caps(encodings=("identity",), max_body=48 * MIB), 200, ("identity", 48 * MIB, 48 * MIB, vh.CAP_NO_GZIP)),
+    (None, 404, ("identity", None, None, vh.CAP_ABSENT)),                                               # servidor sin endpoint de capacidades
 ])
-def test_gzip_is_used_only_when_explicitly_advertised(capabilities, status, expected):
+def test_gzip_is_used_only_when_explicitly_advertised_with_the_announced_limits(capabilities, status, expected):
     srv = Server(None, capabilities=capabilities, caps_status=status)
-    plan = _REAL(_settings(transport_encoding="gzip"), transport=httpx.MockTransport(srv.handler)).transport_plan()
+    plan = _REAL(_settings(), transport=httpx.MockTransport(srv.handler)).transport_plan()
     assert (plan.encoding, plan.max_wire_bytes, plan.max_decoded_bytes, plan.capability) == expected and len(srv.gets) == 1 and srv.posts == []
 
 
@@ -137,13 +133,13 @@ def test_gzip_is_used_only_when_explicitly_advertised(capabilities, status, expe
 def test_capability_failures_never_send_the_operation(status, capabilities, code):
     srv = Server(None, capabilities=capabilities, caps_status=status)
     with pytest.raises(vh.VanHausError) as e:
-        _REAL(_settings(transport_encoding="gzip"), transport=httpx.MockTransport(srv.handler)).transport_plan()
+        _REAL(_settings(), transport=httpx.MockTransport(srv.handler)).transport_plan()
     assert e.value.code == code and srv.posts == []
 
 
 def test_gzip_body_is_deterministic_and_decodes_to_the_same_json():
     srv = Server(lambda path, body: _ok({"operation_version": "assessment-operation/v1", "execution": {"status": "SUCCEEDED"}}), capabilities=caps())
-    c = _REAL(_settings(transport_encoding="gzip"), transport=httpx.MockTransport(srv.handler))
+    c = _REAL(_settings(), transport=httpx.MockTransport(srv.handler))
     body = json.dumps({"contract": "assessment-request/v1", "pool": {"files": [{"path": "x", "content_b64": "QUFB" * 1000}]}}).encode()
     plan = c.transport_plan()
     r1, r2 = c.assess(body, plan=plan), c.assess(body, plan=plan)
@@ -154,7 +150,7 @@ def test_gzip_body_is_deterministic_and_decodes_to_the_same_json():
 
 def test_local_capacity_rejections_happen_before_any_connection():
     srv = Server(lambda *a: pytest.fail("no debe enviarse"), capabilities=caps(max_body=1 * MIB, max_decoded=2 * MIB))
-    c = _REAL(_settings(transport_encoding="gzip"), transport=httpx.MockTransport(srv.handler))
+    c = _REAL(_settings(), transport=httpx.MockTransport(srv.handler))
     plan = c.transport_plan()
     with pytest.raises(vh.VanHausError) as e:
         c.assess(b"x" * (2 * MIB + 1), plan=plan)
@@ -176,19 +172,18 @@ def test_telemetry_keeps_transport_metadata_and_nothing_else():
 # ═══════════════════════════ A/B: equivalencia identity ≡ gzip por camino ═══════════════════════════
 def _adhoc_run(monkeypatch, mode):
     _remote_adhoc_cfg(monkeypatch)
-    _gzip_mode(monkeypatch, mode)
-    srv = Server(lambda path, body: _ok(_adhoc_operation(body)), capabilities=caps()).install(monkeypatch)
+    srv = Server(lambda path, body: _ok(_adhoc_operation(body)), capabilities=SERVER_CAPS[mode]).install(monkeypatch)
     calls = _forbid_local(monkeypatch)
     out = dsvc.run(_vals(), SECRET)
     rec = dsvc.load_result(out.result_id)
     return out, rec, srv, calls
 
 
-def test_adhoc_gzip_equals_identity(monkeypatch, shadow_env):
+def test_adhoc_gzip_equals_identity(monkeypatch, remote_env):
     out_i, rec_i, srv_i, calls_i = _adhoc_run(monkeypatch, "identity")
     out_g, rec_g, srv_g, calls_g = _adhoc_run(monkeypatch, "gzip")
     assert out_i.state == out_g.state == "SUCCESS" and calls_i == calls_g == []
-    assert [p[2] for p in srv_i.posts] == [None] and [p[2] for p in srv_g.posts] == ["gzip"] and len(srv_g.gets) == 1 and srv_i.gets == []
+    assert [p[2] for p in srv_i.posts] == [None] and [p[2] for p in srv_g.posts] == ["gzip"] and len(srv_g.gets) == len(srv_i.gets) == 1
     ji, jg = json.loads(srv_i.posts[0][3]), json.loads(srv_g.posts[0][3])
     ji.pop("client_ref"), jg.pop("client_ref")
     assert ji == jg                                                                       # misma evidencia DECODIFICADA
@@ -208,8 +203,7 @@ def test_governed_gzip_equals_identity_and_local(env, monkeypatch):
     results = {}
     for mode in ("identity", "gzip"):
         _remote_cfg(monkeypatch)
-        _gzip_mode(monkeypatch, mode)
-        srv = Server(lambda path, body: _ok(_remote_operation(body)), capabilities=caps()).install(monkeypatch)
+        srv = Server(lambda path, body: _ok(_remote_operation(body)), capabilities=SERVER_CAPS[mode]).install(monkeypatch)
         local = _forbid_local_engine(monkeypatch)
         st = asvc.generate(e, force=True)
         env_doc = asvc._load_envelope("Acme", st.terminal_am)
@@ -229,12 +223,10 @@ def test_catalog_gzip_equals_identity_and_the_generator(remote, monkeypatch, tmp
     response = TP._response(oracle, CAT_CLIENT)
     trees = {}
     for mode in ("identity", "gzip"):
-        _gzip_mode(monkeypatch, mode)
-
         def operate(path, body):
             assert path == "/api/v1/catalog" and json.loads(body)["contract"] == "catalog-request/v1"
             return httpx.Response(200, json={**response, "execution_id": "exec-cat"}, headers={"X-VanHaus-Execution-Id": "exec-cat"})
-        srv = Server(operate, capabilities=caps()).install(monkeypatch)
+        srv = Server(operate, capabilities=SERVER_CAPS[mode]).install(monkeypatch)
         calls = _forbid_local_catalog(monkeypatch)
         out = tmp_path / f"catalog-{mode}"
         CR.regenerate(pool, out)
@@ -267,16 +259,13 @@ def test_builder_prechecks_use_the_decoded_limit_of_the_plan(tmp_path):
     assert e.value.reason == "BODY_TOO_LARGE_ESTIMATED"
     build = A.build_catalog_request(pool_root=pool, catalog_root=tmp_path / "cat", only_clients=["Grande"], max_body_bytes=64 * MIB)
     assert 16 * MIB < len(build.body) <= 64 * MIB and len(gzip.compress(build.body, 6, mtime=0)) < 16 * MIB
-    files, conns = SH.pool_files(pool, "Grande", "General")
-    with pytest.raises(SH._Limit):
-        SH.build_request_governed(pool, "Grande", "General", terminal_am="X", ruleset=V7, ratified=[], governed_names=None)
-    body, sizes, _f, _c = SH.build_request_governed(pool, "Grande", "General", terminal_am="X", ruleset=V7, ratified=[], governed_names=None,
-                                                    max_body_bytes=64 * MIB)
-    assert sizes["body_bytes"] == len(body) > 16 * MIB
+    with pytest.raises(VR.RequestLimit):                                                # límite ANUNCIADO menor: rechazo local
+        VR.build_request_governed(pool, "Grande", "General", terminal_am="X", ruleset=V7, ratified=[], governed_names=None, max_body_bytes=16 * MIB)
+    body, sizes, _f = VR.build_request_governed(pool, "Grande", "General", terminal_am="X", ruleset=V7, ratified=[], governed_names=None)
+    assert sizes["body_bytes"] == len(body) > 16 * MIB                                  # sin límite anunciado, el consumidor no inventa uno
 
 
-def test_catalog_over_16_mib_json_is_admitted_with_gzip_and_rejected_without(remote, monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "VANHAUS_REMOTE_CLIENTS", "Grande")
+def test_catalog_over_the_announced_wire_limit_is_admitted_with_gzip_and_rejected_without(remote, monkeypatch, tmp_path):
     pool = _big_pool(tmp_path / "pool", "Grande")
     sent = []
 
@@ -284,8 +273,7 @@ def test_catalog_over_16_mib_json_is_admitted_with_gzip_and_rejected_without(rem
         sent.append(len(body))
         return httpx.Response(503, json={"contract": "service-error/v1", "error": {"code": "ENGINE_BUSY"}})
     for mode, expected in (("identity", "REQUEST:LIMIT_EXCEEDED:BODY_TOO_LARGE_ESTIMATED"), ("gzip", "ENGINE_BUSY:503")):
-        _gzip_mode(monkeypatch, mode)
-        Server(operate, capabilities=caps()).install(monkeypatch)
+        Server(operate, capabilities=SERVER_CAPS[mode]).install(monkeypatch)
         _forbid_local_catalog(monkeypatch)
         with pytest.raises(CR.CatalogRemoteError) as e:
             CR._remote_client(pool, tmp_path / "out", "Grande", None)
@@ -296,10 +284,8 @@ def test_catalog_over_16_mib_json_is_admitted_with_gzip_and_rejected_without(rem
 
 
 def test_server_without_gzip_keeps_identity_limits_and_never_downgrades_after_failure(remote, monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "VANHAUS_REMOTE_CLIENTS", "Grande")
     pool = _big_pool(tmp_path / "pool", "Grande")
-    _gzip_mode(monkeypatch)
-    srv = Server(lambda *a: pytest.fail("no debe enviarse"), capabilities=caps(encodings=("identity",))).install(monkeypatch)
+    srv = Server(lambda *a: pytest.fail("no debe enviarse"), capabilities=IDENTITY_CAPS).install(monkeypatch)
     with pytest.raises(CR.CatalogRemoteError) as e:
         CR._remote_client(pool, tmp_path / "out", "Grande", None)
     assert e.value.code == "REQUEST:LIMIT_EXCEEDED:BODY_TOO_LARGE_ESTIMATED" and srv.posts == [] and len(srv.gets) == 1
@@ -307,7 +293,6 @@ def test_server_without_gzip_keeps_identity_limits_and_never_downgrades_after_fa
 
 def test_remote_capability_failure_is_a_technical_failure_without_operation(env, monkeypatch):
     _remote_cfg(monkeypatch)
-    _gzip_mode(monkeypatch)
     srv = Server(lambda *a: pytest.fail("no debe enviarse"), capabilities=None, caps_status=401).install(monkeypatch)
     local = _forbid_local_engine(monkeypatch)
     st = asvc.generate(entry("Acme", ACME))

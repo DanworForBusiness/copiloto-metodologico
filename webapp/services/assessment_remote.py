@@ -1,8 +1,8 @@
-"""REMOTE controlado del Assessment GOVERNED (HCA-4/6): VanHaus es el EJECUTOR metodológico de la operación; el Hub conserva identidad, autorización,
+"""REMOTE del Assessment (GOVERNED y AD_HOC): el servicio metodológico externo es el EJECUTOR de la operación; el Hub conserva identidad, autorización,
 ratificaciones, persistencia y publicación.
 
-Alcance y habilitación (``vanhaus_adoption``): ``VANHAUS_ASSESSMENT_MODE=REMOTE`` + camino ``GOVERNED`` + cliente en ``VANHAUS_REMOTE_CLIENTS`` (autorización
-EXPRESA). Solo ``assessment_service.generate`` (A/B/E). Una reconstrucción con ``connection_spaces`` fijado queda excluida (contingencia).
+Habilitación (CIS-01, ``vanhaus_adoption.resolve``): configuración de integración completa y válida ⇒ REMOTE para todos los clientes que el Hub gobierna;
+ausente ⇒ LOCAL (``probe`` devuelve ``None``); parcial o inválida ⇒ error explícito ``CONFIG_INVALID:<motivo>`` (nunca LOCAL implícito). Sin fallback LOCAL.
 
 Camino satisfactorio (el motor LOCAL NO corre: ni ``_engine_assess`` ni ``_structural_for`` ni ``_derive_judgment``):
  1. Gobernanza de reemplazo del Hub ANTES de transmitir (misma semántica que ``judgment_for_replacement``): transición en curso ⇒ abstención sin tráfico;
@@ -29,7 +29,8 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
-EXECUTOR_REMOTE, EXECUTOR_LOCAL_FALLBACK = "VANHAUS_REMOTE", "LOCAL_FALLBACK"
+EXECUTOR_REMOTE = "VANHAUS_REMOTE"
+EXECUTOR_LOCAL_FALLBACK = "LOCAL_FALLBACK"          # solo lectura de sobres HISTÓRICOS (el fallback LOCAL explícito se retiró en CIS-01)
 PROVENANCE_CONTRACT = "execution-provenance/v1"
 PATH_GOVERNED, PARITY_MODE = "GOVERNED", "BASELINE_PARITY"
 
@@ -79,15 +80,18 @@ class RemoteGoverned:
     domain_code: str | None = None               # solo DOMAIN_OUTCOME: código LOCAL equivalente (AM_NOT_TERMINAL / POOL_UNAVAILABLE / ROOT_NOT_IN_EVIDENCE)
 
 
-def probe(client: str, client_dir: str, *, connection_spaces: Any = None) -> dict | None:
-    """Contenedor REMOTE si aplica a este cliente (solo configuración en memoria; sin I/O ni red); ``None`` si no aplica (LOCAL/SHADOW intactos)."""
+def _probe() -> dict | None:
+    """Contenedor REMOTE según el ejecutor de la operación (sin red): ``None`` = LOCAL; ``excluded`` = error explícito de configuración."""
     from webapp.services import vanhaus_adoption as adoption
-    if not adoption.assessment_path_remote(PATH_GOVERNED):
+    ex = adoption.resolve()
+    if ex.local:
         return None
-    allowed = adoption.remote_authorized_clients()
-    if not (client_dir in allowed or client in allowed):
-        return None
-    return {"fallback": adoption.remote_fallback(), "excluded": None}     # HCA-4/6B: connection_spaces se transporta (actualización gobernada)
+    return {"excluded": ex.error_code}                                   # None si REMOTE; CONFIG_INVALID:<motivo> si INVALID
+
+
+def probe(client: str, client_dir: str, *, connection_spaces: Any = None) -> dict | None:
+    """Contenedor REMOTE GOVERNED (todos los clientes gobernados; ``connection_spaces`` se transporta en la actualización gobernada)."""
+    return _probe()
 
 
 def _record(rec: dict) -> None:
@@ -98,15 +102,14 @@ def _record(rec: dict) -> None:
         log.warning("vanhaus_remote registro omitido: %s", type(exc).__name__)
 
 
-def _transport_plan(client: Any, rec: dict) -> Any:
-    """CAP-01.B: plan de transporte del cliente compartido (identity por defecto; gzip solo con capacidad declarada). Un fallo de la consulta de
-    capacidades es un fallo técnico ``REMOTE_<code>`` SIN enviar la operación (sin downgrade ni reintento)."""
-    from webapp.services import vanhaus_client as vh
+def _transport_plan(rec: dict, transport: Any = None) -> Any:
+    """Plan de transporte NEGOCIADO de la operación (CIS-01): el de la validación temprana del ámbito, o una consulta de capacidades. Un fallo es un
+    fallo técnico ``CAPABILITIES:<código>`` SIN enviar la operación (sin downgrade ni reintento)."""
+    from webapp.services import vanhaus_adoption as adoption
     try:
-        plan = client.transport_plan()
-    except vh.VanHausError as exc:
-        code = exc.code if exc.http_status is None else f"{exc.code}:{exc.http_status}"
-        raise _fail(rec, f"CAPABILITIES:{code}", error=exc.as_record()) from None
+        plan = adoption.transport_plan(transport=transport)
+    except adoption.PreflightError as exc:
+        raise _fail(rec, exc.code, error=exc.error) from None
     rec["transport"] = plan.record()
     return plan
 
@@ -158,9 +161,9 @@ def execute(res: Any, am: str, previous: dict | None, *, probe_info: dict, trans
     from tools.catalog.modeling_assessment import profile as ma_profile
     from tools.catalog.modeling_assessment import shadow as ma_shadow
     from webapp.services import assessment_service as asvc
-    from webapp.services import assessment_shadow as SH
     from webapp.services import judgment_decisions as jd
     from webapp.services import vanhaus_client as vh
+    from webapp.services import vanhaus_request as VR
 
     t0 = time.perf_counter()
     rec: dict[str, Any] = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "path": PATH_GOVERNED, "executor": EXECUTOR_REMOTE,
@@ -186,7 +189,7 @@ def execute(res: Any, am: str, previous: dict | None, *, probe_info: dict, trans
             if consumed and not asvc.judgment_is_current_version(prev_judgment):
                 raise asvc.ReplacementAbstained("PREVIOUS_JUDGMENT_NOT_CURRENT")
         rec["sizes"]["ratified_contracts"] = len(consumed)
-        if SH._write_lock_held() and not allow_write_lock:              # fuera de la unidad de publicación: jamás red con el writer_lock retenido
+        if VR.write_lock_held() and not allow_write_lock:              # fuera de la unidad de publicación: jamás red con el writer_lock retenido
             raise _fail(rec, WRITE_LOCK_HELD)
         settings, why = vh.settings_from_config()
         if settings is None:
@@ -197,17 +200,17 @@ def execute(res: Any, am: str, previous: dict | None, *, probe_info: dict, trans
         governed_names = asvc._governed_for(pool, res.client_dir) or None
         rec["sizes"]["governed_names"] = len(governed_names or {})
         client = vh.VanHausClient(settings, transport=transport)
-        plan = _transport_plan(client, rec)                                # CAP-01.B: representación y límites ANTES de construir
+        plan = _transport_plan(rec, transport)                             # CIS-01: representación y límites negociados ANTES de construir
         # 2. request GOVERNED (pieza homologada HCA-3.1) + firma LOCAL de la evidencia EXACTA enviada
         try:
             tb = time.perf_counter()
-            body, sizes, files, _conn = SH.build_request_governed(pool, res.client_dir, res.domain_dir, terminal_am=am, ruleset=ruleset,
-                                                                  ratified=consumed, governed_names=governed_names, client_ref=rec["client_ref"],
-                                                                  connection_spaces=connection_spaces, max_body_bytes=plan.max_decoded_bytes)
+            body, sizes, files = VR.build_request_governed(pool, res.client_dir, res.domain_dir, terminal_am=am, ruleset=ruleset,
+                                                           ratified=consumed, governed_names=governed_names, client_ref=rec["client_ref"],
+                                                           connection_spaces=connection_spaces, **VR.limits_of(plan))
             local_sig = ma_shadow.pool_signature(pool, files)
             rec["sizes"].update(sizes)
             rec["durations_s"]["build"] = round(time.perf_counter() - tb, 3)
-        except SH._Limit as exc:
+        except VR.RequestLimit as exc:
             raise _fail(rec, f"{LIMIT_EXCEEDED}:{exc.reason}") from None
         except Exception as exc:  # noqa: BLE001
             raise _fail(rec, f"{POOL_UNAVAILABLE}:{type(exc).__name__}") from None
@@ -297,6 +300,20 @@ def failure_message(code: str) -> str:
     return FAILURE_MESSAGE.format(code=code.split(":", 1)[0])
 
 
+PREFLIGHT_MESSAGES = {
+    "CONFIG_INVALID": ("La integración con el motor metodológico está configurada de forma incompleta o inválida ({detail}). No se inició la "
+                       "adquisición de evidencia. Avisá al equipo."),
+    "CAPABILITIES": ("El motor metodológico no está disponible o rechazó la autenticación ({detail}). No se inició la adquisición de evidencia; "
+                     "reintentá más tarde y, si persiste, avisá al equipo."),
+}
+
+
+def preflight_message(code: str) -> str:
+    """Mensaje visible de la validación temprana (CIS-01 D): ``CONFIG_INVALID:<motivo>`` o ``CAPABILITIES:<código>``. Sin datos sensibles."""
+    head, _, detail = code.partition(":")
+    return PREFLIGHT_MESSAGES.get(head, FAILURE_MESSAGE).format(detail=detail or head, code=head)
+
+
 # ═══════════════════════════ AD_HOC REMOTE (HCA-4/6B) ═══════════════════════════
 # Diagnóstico Datasphere: la EXTRACCIÓN sigue siendo del Hub (extractor + credenciales SAP del usuario, workspace efímero); VanHaus ejecuta Assessment y
 # Judgment AD_HOC sobre la evidencia ya extraída (NO es la extracción conectada autónoma U4/F3-C). El Juicio remoto se PERSISTE en el resultado (24 h):
@@ -316,14 +333,8 @@ class RemoteAdhoc:
 
 
 def probe_adhoc(client: str, client_dir: str) -> dict | None:
-    """Contenedor REMOTE AD_HOC si aplica (REMOTE efectivo + camino AD_HOC + cliente autorizado); ``None`` en otro caso (LOCAL/SHADOW intactos)."""
-    from webapp.services import vanhaus_adoption as adoption
-    if not adoption.assessment_path_remote(PATH_AD_HOC):
-        return None
-    allowed = adoption.remote_authorized_clients()
-    if not (client_dir in allowed or client in allowed):
-        return None
-    return {"fallback": adoption.remote_fallback()}
+    """Contenedor REMOTE AD_HOC (todos los clientes gobernados); ``None`` = LOCAL; ``excluded`` = error explícito de configuración."""
+    return _probe()
 
 
 def _record_adhoc(rec: dict) -> None:
@@ -341,8 +352,8 @@ def execute_adhoc(pool: Path, client_dir: str, *, root_object: str, root_type: s
     from tools.catalog.modeling_assessment import profile as ma_profile
     from tools.catalog.modeling_assessment import shadow as ma_shadow
     from webapp.services import assessment_service as asvc
-    from webapp.services import assessment_shadow as SH
     from webapp.services import vanhaus_client as vh
+    from webapp.services import vanhaus_request as VR
 
     t0 = time.perf_counter()
     ref = operation_id if operation_id and len(operation_id) <= 64 and operation_id.isalnum() else uuid.uuid4().hex
@@ -357,16 +368,16 @@ def execute_adhoc(pool: Path, client_dir: str, *, root_object: str, root_type: s
         ruleset = asvc.active_ruleset()
         rec["ruleset"] = ruleset
         client = vh.VanHausClient(settings, transport=transport)
-        plan = _transport_plan(client, rec)                                # CAP-01.B
+        plan = _transport_plan(rec, transport)                             # CIS-01: el de la validación temprana (sin consulta redundante)
         try:
             tb = time.perf_counter()
-            body, sizes = SH.build_request(pool, client_dir, root_object=root_object, root_type=root_type, evidence_scope=evidence_scope,
-                                           ruleset=ruleset, client_ref=ref, max_body_bytes=plan.max_decoded_bytes)
-            files, _conns = SH.pool_files(pool, client_dir)
+            body, sizes = VR.build_request(pool, client_dir, root_object=root_object, root_type=root_type, evidence_scope=evidence_scope,
+                                           ruleset=ruleset, client_ref=ref, **VR.limits_of(plan))
+            files, _conns = VR.pool_files(pool, client_dir)
             local_sig = ma_shadow.pool_signature(pool, files)
             rec["sizes"].update(sizes)
             rec["durations_s"]["build"] = round(time.perf_counter() - tb, 3)
-        except SH._Limit as exc:
+        except VR.RequestLimit as exc:
             raise _fail(rec, f"{LIMIT_EXCEEDED}:{exc.reason}") from None
         except Exception as exc:  # noqa: BLE001
             raise _fail(rec, f"{POOL_UNAVAILABLE}:{type(exc).__name__}") from None

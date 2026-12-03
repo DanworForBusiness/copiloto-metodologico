@@ -727,28 +727,25 @@ def _materialize_live_connections(pool_dir: Path, values: "FormValues", client_s
 
 
 def _adhoc_remote(values: "FormValues", client_dir: str, pool: Path, result: Any, scope: dict, op_id: str, trace: list[str]) -> tuple[dict | None, Outcome | None]:
-    """HCA-4/6B: ``(None, None)`` si REMOTE AD_HOC no aplica (LOCAL/SHADOW intactos); ``({"result": RemoteAdhoc}, None)`` si VanHaus ejecutó
-    satisfactoriamente; ``({"fallback_provenance": …}, None)`` si falló y el fallback LOCAL es EXPLÍCITO; ``(None, Outcome FAILED)`` si falló sin
-    fallback (código ``REMOTE_*``: nunca ND) o si el motor devolvió un desenlace de dominio (mismos códigos que LOCAL)."""
+    """``(None, None)`` si el ejecutor es LOCAL; ``({"result": RemoteAdhoc}, None)`` si el servicio ejecutó satisfactoriamente; ``(None, Outcome FAILED)``
+    si falló (código ``REMOTE_*``: nunca ND, nunca LOCAL implícito) o si el motor devolvió un desenlace de dominio (mismos códigos que LOCAL)."""
     from webapp.services import assessment_remote as RM
+    from webapp.services import vanhaus_adoption as adoption
     try:
         probe = RM.probe_adhoc(values.client, client_dir)
-    except Exception as exc:  # noqa: BLE001 — con REMOTE configurado, un fallo del probe NO cae en LOCAL en silencio
-        if (getattr(config, "VANHAUS_ASSESSMENT_MODE", "") or "").strip().upper() != "REMOTE":
+    except Exception as exc:  # noqa: BLE001 — con un ejecutor no LOCAL, un fallo del probe NO cae en LOCAL en silencio
+        if adoption.resolve().local:
             return None, None
         log.error("datasphere_assessment op=%s probe REMOTE falló: %s", op_id, type(exc).__name__)
-        probe = {"fallback": "NONE", "probe_error": True}
+        probe = {"excluded": RM.PROBE_ERROR}
     if probe is None:
         return None, None
     try:
-        if probe.get("probe_error"):
-            raise RM.RemoteFailure(RM.PROBE_ERROR)
+        if probe.get("excluded"):
+            raise RM.RemoteFailure(probe["excluded"])
         out = RM.execute_adhoc(pool, client_dir, root_object=values.root_object, root_type=result.root_type, evidence_scope=scope, operation_id=op_id)
     except RM.RemoteFailure as exc:
         log.warning("datasphere_assessment op=%s REMOTE no ejecutado: %s", op_id, exc.code)
-        if probe.get("fallback") == "LOCAL":
-            return {"fallback_provenance": {"contract": RM.PROVENANCE_CONTRACT, "executor": RM.EXECUTOR_LOCAL_FALLBACK, "remote_error": exc.code,
-                                            "remote_execution_id": exc.execution_id}}, None
         return None, Outcome("FAILED", f"REMOTE_{exc.code}", RM.failure_message(exc.code), trace=trace, operation_id=op_id,
                              duration_s=result.duration_s, stage="assessment", title=TITLE_ASSESSMENT)
     if out.state == RM.DOMAIN_OUTCOME:
@@ -758,11 +755,27 @@ def _adhoc_remote(values: "FormValues", client_dir: str, pool: Path, result: Any
     return {"result": out}, None
 
 
+def _remote_preflight(op_id: str) -> Outcome | None:
+    """CIS-01 D: con el ejecutor REMOTE (o una configuración inválida), valida configuración, autenticación y disponibilidad del servicio ANTES de
+    adquirir evidencia SAP. ``None`` = se puede continuar (LOCAL, o REMOTE verificado: el plan negociado queda en el ámbito). No garantiza la
+    disponibilidad durante toda la ejecución."""
+    from webapp.services import assessment_remote as RM
+    from webapp.services import vanhaus_adoption as adoption
+    try:
+        adoption.preflight()
+    except adoption.PreflightError as exc:
+        log.warning("datasphere_assessment op=%s status=FAILED stage=preflight code=REMOTE_%s", op_id, exc.code)
+        return Outcome("FAILED", f"REMOTE_{exc.code}", RM.preflight_message(exc.code), operation_id=op_id, stage="assessment",
+                       title=TITLE_ASSESSMENT)
+    return None
+
+
 def run(values: FormValues, client_secret: str, *, user_email: str = "", on_line=None, on_phase=None) -> Outcome:
     """OBS-01 B3: ``_run`` dentro de un colector de métricas de VanHaus; el bloque compacto final va al log operativo (en vivo y traza), también
     en fallos. Sin llamadas a VanHaus (LOCAL) no se agrega nada."""
+    from webapp.services import vanhaus_adoption as adoption
     from webapp.services import vanhaus_observability as OBS
-    with OBS.collecting():
+    with adoption.operation_scope(), OBS.collecting():                 # CIS-01: un único ejecutor (y plan de transporte) para toda la operación
         outcome = _run(values, client_secret, user_email=user_email, on_line=on_line, on_phase=on_phase)
         trace = outcome.trace if isinstance(getattr(outcome, "trace", None), list) else None
         OBS.emit(OBS.drain(), trace=trace, on_line=on_line)
@@ -792,6 +805,9 @@ def _run(values: FormValues, client_secret: str, *, user_email: str = "", on_lin
         urllib.parse.quote(client_secret, safe=""), urllib.parse.quote_plus(client_secret)) if s))
     workspace: Path | None = None
     try:
+        early = _remote_preflight(op_id)                                        # CIS-01 D: validación temprana ANTES de la adquisición SAP
+        if early is not None:
+            return early
         try:
             work_root, _results = _dirs()
         except AdhocStorageError:
@@ -849,14 +865,11 @@ def _run(values: FormValues, client_secret: str, *, user_email: str = "", on_lin
             _code = getattr(exc, "code", type(exc).__name__)
             _msg = getattr(exc, "message", "")
             log.warning("datasphere_assessment op=%s materializacion de conexiones OMITIDA (SOURCE sin acreditar) space=%s code=%s msg=%s", op_id, values.space, _code, _msg)
-        # HCA-4/6B: AD_HOC REMOTE (cliente autorizado): VanHaus ejecuta Assessment + Judgment sobre la evidencia YA extraída (la extracción sigue siendo del Hub).
-        local_provenance = None
+        # AD_HOC REMOTE: el servicio ejecuta Assessment + Judgment sobre la evidencia YA extraída (la extracción sigue siendo del Hub).
         remote_out, remote_outcome = _adhoc_remote(values, client_dir, workspace / "pool", result, scope, op_id, trace)
-        if remote_outcome is not None:                                          # fallo REMOTE (sin fallback) o desenlace de dominio: misma forma que LOCAL
+        if remote_outcome is not None:                                          # fallo REMOTE o desenlace de dominio: misma forma que LOCAL
             return remote_outcome
-        if remote_out is not None and remote_out.get("fallback_provenance"):
-            local_provenance = remote_out["fallback_provenance"]                # fallback LOCAL EXPLÍCITO: el motor LOCAL corre y queda trazado
-        elif remote_out is not None:
+        if remote_out is not None:
             rr = remote_out["result"]
             from webapp.services import vanhaus_observability as OBS
             OBS.emit(OBS.drain(), trace=trace, on_line=on_line)                 # OBS-01 B3: el log persistido del resultado lleva el bloque final
@@ -879,17 +892,7 @@ def _run(values: FormValues, client_secret: str, *, user_email: str = "", on_lin
             return Outcome("FAILED", code, ERROR_MESSAGES.get(code, ERROR_MESSAGES["ASSESSMENT_FAILED"]), trace=trace, operation_id=op_id,
                            duration_s=result.duration_s, stage="assessment", title=TITLE_ASSESSMENT)
         result_id = save_result(profile, client_display=values.client, client_dir=client_dir, terminal_am=values.root_object,
-                                owner=user_email, execution_log=trace, space=values.space, evidence_extensions=extensions or None,
-                                execution_provenance=local_provenance)
-        # API-3.1 SHADOW (solo comparación, AD_HOC): resultado LOCAL ya persistido y pool aún vivo. En LOCAL (por defecto) no se importa ni se lee nada.
-        if config.VANHAUS_ASSESSMENT_MODE == "SHADOW":
-            try:
-                from webapp.services import assessment_shadow
-                assessment_shadow.after_adhoc(pool=workspace / "pool", client_dir=client_dir, client_display=values.client,
-                                              root_object=values.root_object, root_type=result.root_type, evidence_scope=scope,
-                                              local_profile=profile, local_extensions=extensions, result_id=result_id, operation_id=op_id)
-            except Exception as exc:  # noqa: BLE001 — Shadow jamás afecta el resultado LOCAL
-                log.warning("datasphere_assessment op=%s shadow omitido: %s", op_id, type(exc).__name__)
+                                owner=user_email, execution_log=trace, space=values.space, evidence_extensions=extensions or None)
         if on_phase is not None:
             on_phase(PHASE_DONE)
         log.info("datasphere_assessment op=%s user=%s client=%s space=%s model=%s status=SUCCESS duration=%.1fs files=%s",

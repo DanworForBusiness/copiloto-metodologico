@@ -15,7 +15,7 @@ from tests.webapp.test_assessment_service import ACME, entry
 from tests.webapp.test_governed_update_replay import _stale_candidate, core  # noqa: F401
 from tests.webapp.test_assessment_decision_replay import world  # noqa: F401
 from tests.webapp.test_vanhaus_governed_remote import _forbid_local_engine, _remote_cfg
-from tests.webapp.test_vanhaus_governed_shadow import V7, _ok, _remote_operation, _ruleset, _transport, env  # noqa: F401
+from tests.webapp.vanhaus_governed_fixtures import V7, _cfg, _ok, _remote_operation, _ruleset, _transport, env  # noqa: F401
 from tools.catalog import publication_txn
 from webapp.services import assessment_remote as RM
 from webapp.services import assessment_service as svc
@@ -40,7 +40,7 @@ def _remote_world(core, monkeypatch, judgment, *, ratified=None, fail=None):
     doc = {**core.state["doc"], "assessment_state": "ASSESSED", "scope": {**(core.state["doc"].get("scope") or {}), "pool_signature": "sig"}}
     prev = core.state["previous"]
     sent = []
-    monkeypatch.setattr(svc, "_governed_remote_probe", lambda res: {"fallback": "NONE", "excluded": None})
+    monkeypatch.setattr(svc, "_governed_remote_probe", lambda res: {"excluded": None})
 
     def fake_execute(res, am, previous, *, probe_info, transport=None, connection_spaces=None, allow_write_lock=False):
         sent.append({"am": am, "previous": previous is prev, "allow_write_lock": allow_write_lock})
@@ -127,8 +127,7 @@ def _core_env(env_doc):
 
 def test_publication_preparation_runs_remote_under_the_writer_lock_and_writes_nothing(env, monkeypatch):
     _ruleset(monkeypatch, V7)
-    from tests.webapp.test_vanhaus_governed_shadow import _cfg
-    _cfg(monkeypatch, mode="")
+    _cfg(monkeypatch, remote=False)
     e = entry("Acme", ACME)
     local = svc.prepare_regeneration(e)
     _remote_cfg(monkeypatch)
@@ -157,8 +156,7 @@ def test_publication_preparation_failure_rolls_back_without_writing(env, monkeyp
 
 
 def test_publication_preparation_abstains_before_traffic_during_a_ruleset_activation(env, monkeypatch):
-    from tests.webapp.test_vanhaus_governed_shadow import _cfg
-    _cfg(monkeypatch, mode="")
+    _cfg(monkeypatch, remote=False)
     e = entry("Acme", ACME)
     svc.generate(e)
     env_doc = svc._load_envelope("Acme", "4AM_ACME")

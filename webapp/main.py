@@ -3283,6 +3283,11 @@ def _catalog_flow_page(request: Request, cliente: str = "", dominio: str = "", f
     # HTMX → solo el fragmento (actualiza #content sin salir del módulo ni perder
     # el panel derecho). Navegación directa → página completa con shell + nav.
     tmpl = "partials/catalog_flow_content.html" if request.headers.get("HX-Request") else "catalog_flow.html"
+    catalog_back_url = None
+    if tmpl == "catalog_flow.html":                                     # UX-POSTPUB-01: entrada directa ⇒ «← Volver» a la pestaña Catálogo (navegación existente)
+        from webapp.services import assistant_navigation as _nav
+        _open = _nav._open_catalog_action(selected)
+        catalog_back_url = _open[1] if _open else f"/?pack={quote(selected)}"
     return templates.TemplateResponse(
         request=request, name=tmpl,
         context={
@@ -3307,6 +3312,7 @@ def _catalog_flow_page(request: Request, cliente: str = "", dominio: str = "", f
                 entry, findings=(ah_view or {}).get("governance_findings"), assessed=bool((ah_view or {}).get("has_profile"))),
             "catalog_kind": "domain",
             "catalog_ref": f"{entry.cliente} · {entry.dominio}",
+            "catalog_back_url": catalog_back_url,
             **lineage_ctx,
         },
     )

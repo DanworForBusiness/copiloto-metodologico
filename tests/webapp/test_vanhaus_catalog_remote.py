@@ -1,4 +1,4 @@
-"""HCA-4/6B — Catalog REMOTE (E) y composición Catalog + Assessment (F). Sin VanHaus ni red: el motor se simula detrás del ``VanHausClient`` REAL
+"""HCA-4/6B / CIS-01 — Catalog REMOTE (E) y composición Catalog + Assessment (F). Sin VanHaus ni red: el motor se simula detrás del ``VanHausClient`` REAL
 (``httpx.MockTransport``). La respuesta de Catalog se arma desde el Markdown del generador (helper homologado de HCA-2B) y la de Assessment con la
 composición GOVERNED simulada de HCA-3.1. En el camino REMOTE el generador metodológico LOCAL (``generate_all`` / ``process_folder`` /
 ``evaluate_compliance``) y el motor de Assessment LOCAL fallan si se invocan."""
@@ -20,7 +20,8 @@ from webapp.services import vanhaus_adoption as AD
 from webapp.services import vanhaus_client as vh
 
 import test_catalog_projection as TP
-from tests.webapp.test_vanhaus_governed_shadow import _remote_operation
+from tests.webapp.vanhaus_fixtures import caps_doc, clear_integration, set_integration, transport_for
+from tests.webapp.vanhaus_governed_fixtures import _remote_operation
 
 CLIENT = TP.CLIENT
 VH_SECRET = "vh-SYNTHETIC-secret-000"
@@ -35,10 +36,7 @@ def _fresh_warnings():
 
 @pytest.fixture()
 def remote(monkeypatch, tmp_path):
-    for k, v in {"VANHAUS_CATALOG_MODE": "REMOTE", "VANHAUS_REMOTE_CLIENTS": CLIENT, "VANHAUS_REMOTE_FALLBACK": "", "VANHAUS_ASSESSMENT_MODE": "",
-                 "VANHAUS_SHADOW_CLIENTS": "", "VANHAUS_API_BASE_URL": "https://engine.vanhaus.co", "VANHAUS_CLIENT_ID": "danwor-hub-test",
-                 "VANHAUS_CLIENT_SECRET": VH_SECRET}.items():
-        monkeypatch.setattr(config, k, v)
+    set_integration(monkeypatch, secret=VH_SECRET)                    # las ÚNICAS tres variables: REMOTE para todo cliente gobernado
     tel = tmp_path / "telemetry"
     monkeypatch.setattr(asvc, "cache_dir", lambda: tel)
     return tel
@@ -61,9 +59,11 @@ class Engine:
                               headers={"X-VanHaus-Execution-Id": "exec-asm"})
 
 
-def _install(monkeypatch, engine):
+def _install(monkeypatch, engine, *, caps=None):
     real = vh.VanHausClient
-    monkeypatch.setattr(vh, "VanHausClient", lambda s, transport=None: real(s, transport=httpx.MockTransport(engine.handler)))
+    mock, seen = transport_for(engine.handler, caps=caps)            # capacidades negociadas antes de cada operación (CIS-01 C)
+    monkeypatch.setattr(vh, "VanHausClient", lambda s, transport=None: real(s, transport=mock))
+    return seen
 
 
 def _forbid_local_catalog(monkeypatch):
@@ -171,15 +171,43 @@ def test_superseded_domains_proposed_by_the_engine_are_removed_like_the_generato
     assert not (out / CLIENT / "General").exists() and _md_tree(out) == _md_tree(oracle)
 
 
-def test_non_authorized_clients_stay_on_the_local_generator(remote, monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "VANHAUS_REMOTE_CLIENTS", "OtroCliente")
+def test_without_integration_every_client_stays_on_the_local_generator(remote, monkeypatch, tmp_path):
+    clear_integration(monkeypatch)
     pool = TP._two_cubes(tmp_path / "pool")
     engine = Engine(None)
-    _install(monkeypatch, engine)
+    seen = _install(monkeypatch, engine)
     out = tmp_path / "catalog"
     assert not CR.applies(pool, None)
     dsp.regenerate_catalog_from_pool(pool, out)
-    assert engine.calls == [] and _md_tree(out) == _md_tree(_oracle(tmp_path, pool))
+    assert engine.calls == [] and not seen.caps and _md_tree(out) == _md_tree(_oracle(tmp_path, pool))
+
+
+def test_transition_variables_do_not_condition_the_catalog(remote, monkeypatch, tmp_path):
+    for name, value in (("VANHAUS_CATALOG_MODE", "LOCAL"), ("VANHAUS_REMOTE_CLIENTS", "OtroCliente"), ("VANHAUS_REMOTE_FALLBACK", "LOCAL")):
+        monkeypatch.setenv(name, value)
+    pool = TP._two_cubes(tmp_path / "pool")
+    engine = Engine(TP._response(_oracle(tmp_path, pool), CLIENT))
+    _install(monkeypatch, engine)
+    _forbid_local_catalog(monkeypatch)
+    assert CR.applies(pool, None)
+    CR.regenerate(pool, tmp_path / "catalog")
+    assert engine.calls == ["/api/v1/catalog"]
+
+
+def test_partial_configuration_is_an_explicit_error_without_traffic_or_local_generation(remote, monkeypatch, tmp_path):
+    set_integration(monkeypatch, cid="")
+    pool = TP._two_cubes(tmp_path / "pool")
+    out = _oracle(tmp_path, pool, "catalog")
+    (pool / CLIENT / "views" / "1VR_NUEVA.json").write_text(json.dumps(TP._view("1VR_NUEVA", "TA_VENTAS")), encoding="utf-8")
+    before = TP._snapshot(out)
+    engine = Engine(None)
+    seen = _install(monkeypatch, engine)
+    calls = _forbid_local_catalog(monkeypatch)
+    assert CR.applies(pool, None)                                     # no se degrada a LOCAL en silencio
+    with pytest.raises(CR.CatalogRemoteError) as e:
+        dsp.regenerate_catalog_from_pool(pool, out)
+    assert e.value.code == "CONFIG_INVALID:CONFIG_INCOMPLETE" and engine.calls == [] and not seen.caps and calls == []
+    assert TP._snapshot(out) == before
 
 
 def test_publication_hook_dispatches_to_remote_under_the_writer_lock(remote, monkeypatch, tmp_path):
@@ -195,13 +223,28 @@ def test_publication_hook_dispatches_to_remote_under_the_writer_lock(remote, mon
     assert calls == [] and engine.calls == ["/api/v1/catalog"] and _md_tree(out) == _md_tree(oracle)
 
 
-def test_explicit_local_fallback_regenerates_locally_and_says_so(remote, monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "VANHAUS_REMOTE_FALLBACK", "LOCAL")
+def test_unavailable_service_fails_explicitly_without_fallback(remote, monkeypatch, tmp_path):
     pool = TP._two_cubes(tmp_path / "pool")
-    _install(monkeypatch, Engine(None, fail=lambda r: httpx.Response(504, text="x")))
-    out = tmp_path / "catalog"
-    summary = CR.regenerate(pool, out)
-    assert "[LOCAL_FALLBACK]" in summary and _md_tree(out) == _md_tree(_oracle(tmp_path, pool))
+    out = _oracle(tmp_path, pool, "catalog")
+    (pool / CLIENT / "views" / "1VR_NUEVA.json").write_text(json.dumps(TP._view("1VR_NUEVA", "TA_VENTAS")), encoding="utf-8")
+    before = TP._snapshot(out)
+    engine = Engine(None)
+    seen = _install(monkeypatch, engine, caps=httpx.Response(503, text="down"))
+    calls = _forbid_local_catalog(monkeypatch)
+    with pytest.raises(CR.CatalogRemoteError) as e:
+        CR.regenerate(pool, out)
+    assert e.value.code == "CAPABILITIES:HTTP_ERROR:503" and engine.calls == [] and len(seen.caps) == 1 and calls == []
+    assert TP._snapshot(out) == before
+
+
+def test_announced_limits_are_respected_without_a_hardcoded_cap(remote, monkeypatch, tmp_path):
+    pool = TP._two_cubes(tmp_path / "pool")
+    engine = Engine(TP._response(_oracle(tmp_path, pool), CLIENT))
+    _install(monkeypatch, engine, caps=caps_doc(max_files=1))
+    _forbid_local_catalog(monkeypatch)
+    with pytest.raises(CR.CatalogRemoteError) as e:
+        CR.regenerate(pool, tmp_path / "catalog")
+    assert e.value.code.startswith("REQUEST:LIMIT_EXCEEDED") and engine.calls == []
 
 
 # ═══════════════════════════ F: composición Catalog + Assessment (una evidencia, dos ejecuciones VanHaus) ═══════════════════════════
@@ -210,7 +253,6 @@ def test_catalog_and_governed_assessments_both_run_on_vanhaus_from_the_same_pool
     # sin cambios) no la mapea de vuelta; con «Cliente_Sint» la etapa de Assessments fallaría igual en LOCAL (POOL_UNAVAILABLE). Se elige un
     # nombre que ambas resoluciones comparten, para acreditar la composición y no esa limitación preexistente.
     client = "ClienteComp"
-    monkeypatch.setattr(config, "VANHAUS_REMOTE_CLIENTS", client)
     pool = tmp_path / "pool"
     c = pool / client
     for t, v, am, label in (("TA_VENTAS", "1VR_VENTAS", "AM_VENTAS", "Ventas"), ("TA_STOCK", "1VR_STOCK", "AM_STOCK", "Stock")):
@@ -223,8 +265,6 @@ def test_catalog_and_governed_assessments_both_run_on_vanhaus_from_the_same_pool
     monkeypatch.setenv("DANWOR_CATALOG_DIR", str(cat))
     monkeypatch.setenv("DANWOR_GOVERNED_ASSESSMENTS_DIR", str(tmp_path / "governed"))
     monkeypatch.setenv(publication_txn.LOCK_DIR_ENV, str(tmp_path / "locks"))
-    monkeypatch.setattr(config, "VANHAUS_ASSESSMENT_MODE", "REMOTE")
-    monkeypatch.setattr(config, "VANHAUS_ASSESSMENT_PATHS", "GOVERNED")
     engine = Engine(TP._response(oracle, client))
     _install(monkeypatch, engine)
     cat_calls = _forbid_local_catalog(monkeypatch)

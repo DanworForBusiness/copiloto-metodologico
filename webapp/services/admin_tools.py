@@ -515,10 +515,11 @@ def _run_catalog_generation(graph_token: str = "") -> tuple[str, list[str]]:
         data_products_gen = importlib.reload(data_products_gen)
 
         def _run_generators(src_dir: str) -> str:
-            from webapp.services import catalog_remote      # HCA-4/6B: Catalog REMOTE para clientes autorizados; el resto, el generador de siempre
+            from webapp.services import catalog_remote      # CIS-01: ejecutor REMOTE ⇒ el servicio construye el Catálogo; LOCAL ⇒ el generador de siempre
+            from webapp.services import vanhaus_adoption as adoption
             if catalog_remote.applies(Path(src_dir), None):
                 from webapp.services import vanhaus_observability as OBS
-                with OBS.collecting():                      # OBS-01 B3: bloque final de métricas/diagnóstico de VanHaus en la salida de la operación
+                with adoption.operation_scope(), OBS.collecting():   # un único ejecutor y plan para toda la regeneración; OBS-01 B3
                     try:
                         parts = [catalog_remote.regenerate(src_dir, out)]
                     finally:

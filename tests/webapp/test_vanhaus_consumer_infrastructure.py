@@ -1,5 +1,5 @@
-"""HCA-1 — Infraestructura compartida del consumidor VanHaus: cliente (fachadas Assessment / Catalog), taxonomía API-D09 del consumidor, configuración
-por capacidad y telemetría. Solo transporte SIMULADO (``httpx.MockTransport``) y datos sintéticos: sin red, sin engine.vanhaus.co, sin credenciales reales.
+"""HCA-1 / CIS-01 — Infraestructura compartida del consumidor VanHaus: cliente (fachadas Assessment / Catalog), taxonomía API-D09 del consumidor,
+resolución del ejecutor (CIS-01 A/B), validación temprana (CIS-01 D) y telemetría. Solo transporte SIMULADO (``httpx.MockTransport``) y datos sintéticos: sin red, sin engine.vanhaus.co, sin credenciales reales.
 Las formas de respuesta replican los contratos efectivos de VanHaus @ 9f77764d (``catalog-response/v1`` → ``catalog-operation/v1`` → ``catalog-build/v2``;
 ``assessment-response/v1`` → ``assessment-operation/v1``; ``service-error/v1``).
 """
@@ -14,10 +14,9 @@ import httpx
 import pytest
 
 import config
-from tests.webapp.test_vanhaus_assessment_shadow import (VH_SECRET, _ok, _records, _remote_operation, _transport, _vals,  # noqa: F401
-                                                         fake_export, shadow_env)
 from tests.webapp.test_datasphere_assessment import SECRET
-from webapp.services import assessment_shadow as SH
+from tests.webapp.vanhaus_fixtures import (VH_SECRET, VH_URL, _ok, _remote_operation, _transport, _vals, caps_doc, clear_integration,  # noqa: F401
+                                           fake_export, remote_env, set_integration, transport_for)
 from webapp.services import datasphere_assessment_service as svc
 from webapp.services import vanhaus_adoption as AD
 from webapp.services import vanhaus_client as vh
@@ -273,91 +272,158 @@ def test_error_record_metadata_is_non_sensitive():
     assert VH_SECRET not in str(e.value) and VH_SECRET not in repr(SETTINGS)
 
 
-# ─────────────────────────── configuración por capacidad ───────────────────────────
-def _cfg(monkeypatch, *, mode="", paths="", catalog=""):
-    monkeypatch.setattr(config, "VANHAUS_ASSESSMENT_MODE", mode)
-    monkeypatch.setattr(config, "VANHAUS_ASSESSMENT_PATHS", paths)
-    monkeypatch.setattr(config, "VANHAUS_CATALOG_MODE", catalog)
+# ─────────────────────────── resolución del ejecutor (CIS-01 A/B) ───────────────────────────
+INTEGRATION = ("VANHAUS_API_BASE_URL", "VANHAUS_CLIENT_ID", "VANHAUS_CLIENT_SECRET")
+TRANSITION = {"VANHAUS_ASSESSMENT_MODE": "SHADOW", "VANHAUS_ASSESSMENT_PATHS": "GOVERNED", "VANHAUS_CATALOG_MODE": "LOCAL",
+              "VANHAUS_REMOTE_CLIENTS": "OtroCliente", "VANHAUS_REMOTE_FALLBACK": "LOCAL", "VANHAUS_SHADOW_CLIENTS": "Acme",
+              "VANHAUS_TRANSPORT_ENCODING": "br"}
 
 
-def test_local_is_the_default_for_every_capability(monkeypatch):
-    _cfg(monkeypatch)
-    d = AD.describe()
-    assert (d["assessment"]["effective"], d["catalog"]["effective"]) == ("LOCAL", "LOCAL")
-    assert d["assessment"]["paths"] == ["AD_HOC"] and d["hooks"] == {"assessment_ad_hoc": True, "assessment_governed": True, "catalog": False}
-    assert not AD.assessment_path_shadow("AD_HOC")
+def test_only_the_three_integration_variables_exist_in_configuration():
+    assert all(hasattr(config, n) for n in INTEGRATION)
+    assert all(not hasattr(config, n) for n in TRANSITION) and set(AD.OBSOLETE_VARIABLES) == set(TRANSITION)
 
 
-def test_capabilities_are_independent(monkeypatch):
-    _cfg(monkeypatch, mode="SHADOW", catalog="")
-    assert AD.assessment_mode().effective == "SHADOW" and AD.catalog_mode().effective == "LOCAL"
-    _cfg(monkeypatch, mode="", catalog="SHADOW")
-    assert AD.assessment_mode().effective == "LOCAL" and AD.catalog_mode().effective == "SHADOW"
+def test_without_integration_every_capability_is_local(monkeypatch):
+    clear_integration(monkeypatch)
+    ex = AD.resolve()
+    assert (ex.kind, ex.problem, ex.error_code) == (AD.LOCAL, None, None) and ex.local and not ex.remote
+    assert AD.describe() == {"executor": "LOCAL", "problem": None, "capabilities": [], "obsolete_variables_present": []}
 
 
-@pytest.mark.parametrize("variable,setter", [("VANHAUS_ASSESSMENT_MODE", lambda m: dict(mode=m)), ("VANHAUS_CATALOG_MODE", lambda m: dict(catalog=m))])
-@pytest.mark.parametrize("value,problem", [("REMOTE", "REMOTE_NOT_AUTHORIZED"), ("SHADOWX", "MODE_INVALID"), ("ON", "MODE_INVALID")])
-def test_remote_or_invalid_mode_is_local_with_a_single_warning(monkeypatch, caplog, variable, setter, value, problem):
-    _cfg(monkeypatch, **setter(value))
-    caplog.set_level(logging.WARNING, logger="webapp.services.vanhaus_adoption")
-    for _ in range(5):
-        m = AD.assessment_mode() if variable == "VANHAUS_ASSESSMENT_MODE" else AD.catalog_mode()
-        assert (m.effective, m.problem) == ("LOCAL", problem)
-    warnings = [r for r in caplog.records if variable in r.getMessage()]
-    assert len(warnings) == 1 and value in warnings[0].getMessage()
+def test_complete_configuration_is_remote_for_every_capability(monkeypatch):
+    set_integration(monkeypatch)
+    ex = AD.resolve()
+    assert ex.remote and ex.error_code is None
+    assert AD.describe()["capabilities"] == ["assessment:AD_HOC", "assessment:GOVERNED", "catalog"]
 
 
-@pytest.mark.parametrize("paths,ad_hoc,governed", [("", True, False), ("AD_HOC", True, False), ("GOVERNED", False, True), ("ad_hoc; governed", True, True)])
-def test_assessment_paths(monkeypatch, paths, ad_hoc, governed):
-    _cfg(monkeypatch, mode="SHADOW", paths=paths)
-    assert (AD.assessment_path_shadow("AD_HOC"), AD.assessment_path_shadow("GOVERNED")) == (ad_hoc, governed)
+@pytest.mark.parametrize("present", [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (1, 0, 1), (0, 1, 1)])
+def test_partial_configuration_is_invalid_with_a_single_error_log(monkeypatch, caplog, present):
+    url, cid, secret = (v if on else "" for v, on in zip((VH_URL, "danwor-hub-test", VH_SECRET), present))
+    set_integration(monkeypatch, url, cid, secret)
+    caplog.set_level(logging.INFO, logger="webapp.services.vanhaus_adoption")
+    for _ in range(4):
+        ex = AD.resolve()
+        assert (ex.kind, ex.error_code) == (AD.INVALID, "CONFIG_INVALID:CONFIG_INCOMPLETE")
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and VH_SECRET not in caplog.text
 
 
-def test_invalid_paths_keep_assessment_local_with_a_single_warning(monkeypatch, caplog):
-    _cfg(monkeypatch, mode="SHADOW", paths="AD_HOC,EVERYTHING")
-    caplog.set_level(logging.WARNING, logger="webapp.services.vanhaus_adoption")
+@pytest.mark.parametrize("url,cid,problem", [("https://evil.example.com", "danwor-hub-test", "DESTINATION_NOT_AUTHORIZED"),
+                                             ("http://engine.vanhaus.co", "danwor-hub-test", "DESTINATION_NOT_AUTHORIZED"),
+                                             (VH_URL, "a:b", "CREDENTIALS_NOT_REPRESENTABLE")])
+def test_invalid_configuration_is_an_explicit_error_never_local_or_remote(monkeypatch, url, cid, problem):
+    set_integration(monkeypatch, url, cid, VH_SECRET)
+    ex = AD.resolve()
+    assert (ex.kind, ex.problem, ex.error_code) == (AD.INVALID, problem, f"CONFIG_INVALID:{problem}")
+    seen = _transport(monkeypatch, lambda r: pytest.fail("sin tráfico"))
+    with pytest.raises(AD.PreflightError) as e:
+        AD.preflight()
+    assert e.value.code == f"CONFIG_INVALID:{problem}" and not seen and not seen.caps
+
+
+@pytest.mark.parametrize("integration", [False, True])
+def test_transition_variables_never_condition_resolution_and_are_reported_once(monkeypatch, caplog, integration):
+    (set_integration if integration else clear_integration)(monkeypatch)
+    expected = AD.resolve().kind
+    for name, value in TRANSITION.items():
+        monkeypatch.setenv(name, value)
+    caplog.set_level(logging.INFO, logger="webapp.services.vanhaus_adoption")
     for _ in range(3):
-        m = AD.assessment_mode()
-        assert (m.effective, m.problem) == ("LOCAL", "PATHS_INVALID") and not AD.assessment_path_shadow("AD_HOC")
-    assert len([r for r in caplog.records if "VANHAUS_ASSESSMENT_PATHS" in r.getMessage()]) == 1
+        assert AD.resolve().kind == expected
+    infos = [r for r in caplog.records if "ignoradas" in r.getMessage()]
+    assert len(infos) == 1 and infos[0].levelno == logging.INFO and all(n in infos[0].getMessage() for n in TRANSITION)
+    assert sorted(AD.describe()["obsolete_variables_present"]) == sorted(TRANSITION)
+    assert all(v not in infos[0].getMessage() for v in ("OtroCliente", "Acme"))                 # nombres, nunca valores
+
+
+def test_operation_scope_pins_the_executor_for_the_whole_operation(monkeypatch):
+    set_integration(monkeypatch)
+    with AD.operation_scope() as outer:
+        clear_integration(monkeypatch)                                                          # cambio de configuración a mitad de camino
+        assert AD.resolve().remote
+        with AD.operation_scope() as inner:
+            assert inner is outer and AD.resolve().remote
+    assert AD.resolve().local
 
 
 def test_describe_has_no_destination_credentials_or_client_names(monkeypatch):
-    _cfg(monkeypatch, mode="SHADOW", catalog="REMOTE")
-    monkeypatch.setattr(config, "VANHAUS_SHADOW_CLIENTS", "Acme;ClienteSecreto")
-    monkeypatch.setattr(config, "VANHAUS_CLIENT_SECRET", VH_SECRET)
+    set_integration(monkeypatch)
+    monkeypatch.setenv("VANHAUS_SHADOW_CLIENTS", "Acme;ClienteSecreto")
     text = json.dumps(AD.describe())
-    for forbidden in (VH_SECRET, "Acme", "ClienteSecreto", "engine.vanhaus.co"):
+    for forbidden in (VH_SECRET, "Acme", "ClienteSecreto", "engine.vanhaus.co", "danwor-hub-test"):
         assert forbidden not in text
-    assert AD.describe()["technical_selection_size"] == 2
 
 
-# ─────────────────────────── AD_HOC end to end: sin tráfico fuera de SHADOW AD_HOC ───────────────────────────
-@pytest.mark.parametrize("mode,paths,catalog", [("SHADOW", "GOVERNED", ""), ("SHADOW", "BOGUS", ""), ("REMOTE", "", ""), ("", "", "SHADOW"),
-                                               ("LOCAL", "AD_HOC", "SHADOW")])
-def test_no_remote_traffic_unless_ad_hoc_shadow_is_effective(monkeypatch, shadow_env, mode, paths, catalog):
-    _cfg(monkeypatch, mode=mode, paths=paths, catalog=catalog)
-    seen = _transport(monkeypatch, lambda r: _ok(_remote_operation(r.content)))
+# ─────────────────────────── validación temprana y negociación (CIS-01 C/D) ───────────────────────────
+def test_preflight_is_a_no_op_for_local(monkeypatch):
+    clear_integration(monkeypatch)
+    seen = _transport(monkeypatch, lambda r: pytest.fail("sin tráfico"))
+    assert AD.preflight().local and not seen and not seen.caps
+
+
+def test_preflight_negotiates_once_and_the_operation_reuses_the_plan(monkeypatch):
+    set_integration(monkeypatch)
+    seen = _transport(monkeypatch, lambda r: pytest.fail("sin operación"), caps=caps_doc(max_body=1000, max_decoded=5000))
+    with AD.operation_scope():
+        assert AD.preflight().remote
+        plan = AD.transport_plan()
+        assert AD.transport_plan() is plan and len(seen.caps) == 1
+        assert (plan.encoding, plan.max_wire_bytes, plan.max_decoded_bytes) == ("gzip", 1000, 5000)       # límites ANUNCIADOS, sin techos propios
+    AD.transport_plan()
+    assert len(seen.caps) == 2                                                                  # fuera del ámbito no hay plan heredado
+
+
+@pytest.mark.parametrize("caps,code", [
+    (httpx.Response(401, json={"contract": "service-error/v1", "error": {"code": "UNAUTHORIZED"}}), "CAPABILITIES:UNAUTHORIZED:401"),
+    (httpx.Response(503, text="down"), "CAPABILITIES:HTTP_ERROR:503"),
+    (httpx.Response(200, json={"contract": "otro"}), "CAPABILITIES:RESPONSE_INVALID:200"),
+])
+def test_preflight_failures_are_explicit_and_stable(monkeypatch, caps, code):
+    set_integration(monkeypatch)
+    seen = _transport(monkeypatch, lambda r: pytest.fail("sin operación"), caps=caps)
+    with pytest.raises(AD.PreflightError) as e:
+        AD.preflight()
+    assert e.value.code == code and len(seen.caps) == 1 and VH_SECRET not in json.dumps(e.value.error or {})
+
+
+def test_absent_capabilities_endpoint_is_identity_without_local_limits(monkeypatch):
+    set_integration(monkeypatch)
+    _transport(monkeypatch, lambda r: pytest.fail("sin operación"), caps=httpx.Response(404, json={"detail": "Not Found"}))
+    assert AD.transport_plan() == vh.ABSENT_PLAN
+
+
+# ─────────────────────────── AD_HOC end to end: validación ANTES de la extracción SAP ───────────────────────────
+def test_adhoc_without_integration_has_no_remote_traffic(monkeypatch, remote_env):
+    clear_integration(monkeypatch)
+    seen = _transport(monkeypatch, lambda r: pytest.fail("sin tráfico"))
     out = svc.run(_vals(), SECRET)
-    assert out.state == "SUCCESS" and seen == [] and _records() == []
+    assert out.state == "SUCCESS" and not seen and not seen.caps and remote_env["exports"] == 1
 
 
-def test_ad_hoc_504_with_retry_after_is_an_integration_failure_and_local_is_intact(monkeypatch, shadow_env):
-    _cfg(monkeypatch, mode="SHADOW")
+@pytest.mark.parametrize("setup,caps,code", [
+    (lambda mp: set_integration(mp, cid=""), None, "REMOTE_CONFIG_INVALID:CONFIG_INCOMPLETE"),
+    (lambda mp: set_integration(mp, url="https://evil.example.com"), None, "REMOTE_CONFIG_INVALID:DESTINATION_NOT_AUTHORIZED"),
+    (set_integration, httpx.Response(401, json={"contract": "service-error/v1", "error": {"code": "UNAUTHORIZED"}}),
+     "REMOTE_CAPABILITIES:UNAUTHORIZED:401"),
+    (set_integration, httpx.Response(503, text="down"), "REMOTE_CAPABILITIES:HTTP_ERROR:503"),
+])
+def test_adhoc_fails_before_the_sap_extraction_when_the_executor_cannot_run(monkeypatch, remote_env, setup, caps, code):
+    setup(monkeypatch)
+    seen = _transport(monkeypatch, lambda r: pytest.fail("sin operación"), caps=caps)
+    out = svc.run(_vals(), SECRET)
+    assert out.state == "FAILED" and out.error_code == code and not out.result_id
+    assert remote_env["exports"] == 0 and not seen                                               # ninguna extracción costosa, ninguna operación
+    assert VH_SECRET not in " ".join(out.trace)
+
+
+def test_adhoc_504_during_the_operation_is_a_failure_without_local_fallback(monkeypatch, remote_env):
+    set_integration(monkeypatch)
     seen = _transport(monkeypatch, lambda r: httpx.Response(504, content=b"<html>Gateway Timeout</html>", headers={"Retry-After": "5"}))
     out = svc.run(_vals(), SECRET)
-    assert out.state == "SUCCESS" and len(seen) == 1
-    (rec,) = _records()
-    assert (rec["comparison"], rec["error_code"]) == (SH.INTEGRATION_FAILURE, "HTTP_ERROR:504")
-    assert rec["contract"] == TL.RECORD_V1 and set(rec) == TL.V1_KEYS                      # esquema AD_HOC congelado
-
-
-def test_ad_hoc_explicit_paths_ad_hoc_matches_like_the_default(monkeypatch, shadow_env):
-    _cfg(monkeypatch, mode="SHADOW", paths="AD_HOC,GOVERNED")
-    _transport(monkeypatch, lambda r: _ok(_remote_operation(r.content)))
-    assert svc.run(_vals(), SECRET).state == "SUCCESS"
-    (rec,) = _records()
-    assert rec["comparison"] == SH.MATCH and rec["path"] == "AD_HOC"
+    assert out.state == "FAILED" and out.error_code.startswith("REMOTE_") and "504" in out.error_code and len(seen) == 1
+    assert remote_env["exports"] == 1 and len(seen.caps) == 1 and not out.result_id
 
 
 # ─────────────────────────── telemetría ───────────────────────────

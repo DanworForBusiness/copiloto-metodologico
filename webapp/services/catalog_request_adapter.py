@@ -337,9 +337,11 @@ def retired_context(catalog_root: Path, scope: frozenset[str]) -> tuple[dict[str
 # ─────────────────────────── construcción ───────────────────────────
 def build_catalog_request(*, pool_root: Path, catalog_root: Path, only_clients: list[str] | tuple[str, ...], reactivate: list[str] | tuple[str, ...] = (),
                           client_ref: str | None = None, curation_policy: str = OMIT, allow_full_curation: bool = False,
-                          max_body_bytes: int = MAX_BODY_BYTES, max_files: int = MAX_FILES, max_file_bytes: int = MAX_FILE_BYTES) -> CatalogRequestBuild:
+                          max_body_bytes: int | None = MAX_BODY_BYTES, max_files: int | None = MAX_FILES,
+                          max_file_bytes: int | None = MAX_FILE_BYTES) -> CatalogRequestBuild:
     """``catalog-request/v1`` determinista para los clientes de ``only_clients`` (claves ``client_dir`` del generador). Solo lectura; sin red.
-    ``curation_policy``: ``OMIT`` (por defecto, sin transferencia de curaduría) o ``FULL`` (requiere ``allow_full_curation=True``; uso sintético)."""
+    ``curation_policy``: ``OMIT`` (por defecto, sin transferencia de curaduría) o ``FULL`` (requiere ``allow_full_curation=True``; uso sintético).
+    Límites: el camino REMOTE pasa los ANUNCIADOS por el servicio (CIS-01); ``None`` = no anunciado (sin pre-chequeo local de ese límite)."""
     clients = tuple(only_clients or ())
     if not clients or any(not _visible(c) or "/" in c or "\\" in c or c.startswith(".") for c in clients) or len(set(clients)) != len(clients):
         raise CatalogRequestError(SCOPE_INVALID)
@@ -356,15 +358,15 @@ def build_catalog_request(*, pool_root: Path, catalog_root: Path, only_clients: 
 
     # evidencia: pre-chequeo por stat ANTES de leer
     selected, excluded = select_evidence(Path(pool_root), scope)
-    if len(selected) > max_files:
+    if max_files is not None and len(selected) > max_files:
         raise CatalogRequestError(LIMIT_EXCEEDED, "TOO_MANY_FILES")
     try:
         sizes = [p.stat().st_size for _rel, p in selected]
     except OSError:
         raise CatalogRequestError(EVIDENCE_UNREADABLE, "STAT") from None
-    if any(s > max_file_bytes for s in sizes):
+    if max_file_bytes is not None and any(s > max_file_bytes for s in sizes):
         raise CatalogRequestError(LIMIT_EXCEEDED, "FILE_TOO_LARGE")
-    if sum(_b64_len(s) for s in sizes) > max_body_bytes:
+    if max_body_bytes is not None and sum(_b64_len(s) for s in sizes) > max_body_bytes:
         raise CatalogRequestError(LIMIT_EXCEEDED, "BODY_TOO_LARGE_ESTIMATED")
 
     # contexto
@@ -386,7 +388,7 @@ def build_catalog_request(*, pool_root: Path, catalog_root: Path, only_clients: 
             raw = p.read_bytes()                                 # bytes EXACTOS: nunca se normalizan
         except OSError:
             raise CatalogRequestError(EVIDENCE_UNREADABLE, "READ") from None
-        if len(raw) > max_file_bytes:
+        if max_file_bytes is not None and len(raw) > max_file_bytes:
             raise CatalogRequestError(LIMIT_EXCEEDED, "FILE_TOO_LARGE")
         files.append({"path": rel, "content_b64": base64.b64encode(raw).decode("ascii")})
         file_bytes += len(raw)
@@ -396,7 +398,7 @@ def build_catalog_request(*, pool_root: Path, catalog_root: Path, only_clients: 
     if client_ref is not None:
         doc["client_ref"] = client_ref
     body = json.dumps(doc, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
-    if len(body) > max_body_bytes:
+    if max_body_bytes is not None and len(body) > max_body_bytes:
         raise CatalogRequestError(LIMIT_EXCEEDED, "BODY_TOO_LARGE")
     from webapp.services import vanhaus_client as vh                # SOLO su verificación pura de forma (sin red)
     try:

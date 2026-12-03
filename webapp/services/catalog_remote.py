@@ -1,8 +1,9 @@
 """Catalog REMOTE (HCA-4/6B): VanHaus es el EJECUTOR de la construcción metodológica del Catálogo de Dominios; el Hub conserva gobierno, curaduría,
 presentación, manifiesto incremental, poda, APIs y persistencia.
 
-Sustituye a ``generate_catalog.generate_all`` (congelado: NO se modifica ni se invoca para los clientes REMOTE) con la MISMA firma y la misma orquestación
-institucional, y la usa SOLO para los clientes que no están autorizados (siguen LOCAL):
+Sustituye a ``generate_catalog.generate_all`` (congelado: NO se modifica ni se invoca con el ejecutor REMOTE) con la MISMA firma y la misma orquestación
+institucional. Ejecutor (CIS-01, ``vanhaus_adoption.resolve``): REMOTE ⇒ todos los clientes del alcance; LOCAL ⇒ este módulo no aplica (generador de
+siempre); configuración inválida ⇒ ``CatalogRemoteError(CONFIG_INVALID:<motivo>)`` sin escribir nada.
   1. Agrupación por ``(cliente, dominio)`` idéntica a ``generate_all`` (mismas primitivas: ``_client_domain_for``, ``CATALOG_IGNORED_DIRS``, ``DP_*``).
   2. Manifiesto incremental (``.catalog_manifest.json``): mismas entradas ``{cliente, dominio, signature}`` (``_files_signature``) y la misma regla de salto
      (firma igual + salidas existentes + generador igual). Un cliente sin cambios NO genera solicitud.
@@ -12,7 +13,7 @@ institucional, y la usa SOLO para los clientes que no están autorizados (siguen
      motor aplicadas como lo hacía el generador (``rmtree`` de dominios superados con ``flujo_*.md``) → poda institucional (``_prune_stale_domain_outputs``).
   4. ``_sync_apis`` y guardado del manifiesto, igual que el generador.
 Cualquier fallo de un cliente ANTES de escribir ⇒ ``CatalogRemoteError`` (el llamador —unidad de publicación o administración— no escribe nada de ese
-cliente: se conservan los activos válidos). ``VANHAUS_REMOTE_FALLBACK=LOCAL`` (explícito) ⇒ ese cliente se regenera con ``generate_all`` y queda trazado.
+cliente: se conservan los activos válidos). Nunca hay fallback LOCAL.
 Concurrencia: corre dentro del ``writer_lock`` que ya retienen los llamadores (publicación / administración), igual que ``generate_all``.
 """
 from __future__ import annotations
@@ -28,7 +29,7 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
-EXECUTOR_REMOTE, EXECUTOR_LOCAL_FALLBACK = "VANHAUS_REMOTE", "LOCAL_FALLBACK"
+EXECUTOR_REMOTE = "VANHAUS_REMOTE"
 
 
 class CatalogRemoteError(RuntimeError):
@@ -45,12 +46,10 @@ def _gc():
 
 
 def remote_clients(client_keys: set[str]) -> set[str]:
-    """Clientes (``client_dir`` del generador) para los que el Catálogo es REMOTE: modo efectivo + autorización expresa por cliente."""
+    """Clientes (``client_dir`` del generador) cuyo Catálogo construye el servicio: TODOS los del alcance con un ejecutor no LOCAL (REMOTE o configuración
+    inválida, que falla de forma explícita); ninguno con LOCAL. Sin allowlists: la autorización es la institucional existente."""
     from webapp.services import vanhaus_adoption as adoption
-    if not adoption.catalog_remote_effective():
-        return set()
-    allowed = adoption.remote_authorized_clients()
-    return {c for c in client_keys if c in allowed or c.replace("_", " ") in allowed}
+    return set() if adoption.resolve().local else set(client_keys)
 
 
 def _groups(inbound_root: Path) -> dict[tuple[str, str], dict]:
@@ -75,7 +74,7 @@ def _groups(inbound_root: Path) -> dict[tuple[str, str], dict]:
 def applies(inbound_root: Path, only_clients: set[str] | None) -> bool:
     """¿Algún cliente del alcance va por REMOTE? (sin I/O de red)."""
     from webapp.services import vanhaus_adoption as adoption
-    if not adoption.catalog_remote_effective():
+    if adoption.resolve().local:
         return False
     keys = {c.replace(" ", "_") for c, _d in _groups(Path(inbound_root))}
     if only_clients is not None:
@@ -103,20 +102,25 @@ def _remote_client(inbound_root: Path, out_root: Path, client: str, reactivate: 
     rec: dict[str, Any] = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "path": None, "executor": EXECUTOR_REMOTE, "client_ref": ref,
                            "case": {"client_dir": client}, "ruleset": None, "execution_id": None, "comparison": None, "error_code": None, "error": None,
                            "signatures": {}, "diff_paths": [], "durations_s": {}, "sizes": {}}
+    from webapp.services import vanhaus_adoption as adoption
     try:
+        executor = adoption.resolve()
+        if executor.error_code:
+            raise CatalogRemoteError(executor.error_code)
         settings, why = vh.settings_from_config()
         if settings is None:
             raise CatalogRemoteError(f"CONFIG_INVALID:{why}")
         vclient = vh.VanHausClient(settings, transport=transport)
         try:
-            plan = vclient.transport_plan()                               # CAP-01.B: representación y límites ANTES de construir
-        except vh.VanHausError as exc:
-            rec["error"] = exc.as_record()
-            raise CatalogRemoteError("CAPABILITIES:" + (exc.code if exc.http_status is None else f"{exc.code}:{exc.http_status}")) from None
+            plan = adoption.transport_plan(transport=transport)            # CIS-01: el plan negociado de la operación (sin consulta redundante)
+        except adoption.PreflightError as exc:
+            rec["error"] = exc.error
+            raise CatalogRemoteError(exc.code) from None
         rec["transport"] = plan.record()
+        limits = {"max_body_bytes": plan.max_decoded_bytes, "max_files": plan.max_files, "max_file_bytes": plan.max_file_bytes}
         try:
             build = A.build_catalog_request(pool_root=inbound_root, catalog_root=out_root, only_clients=[client], reactivate=sorted(reactivate or ()),
-                                            client_ref=ref, max_body_bytes=plan.max_decoded_bytes)
+                                            client_ref=ref, **limits)
         except A.CatalogRequestError as exc:
             raise CatalogRemoteError(f"REQUEST:{exc.code}" + (f":{exc.reason}" if exc.reason else "")) from None
         rec["sizes"] = {"files": build.counters["files"], "file_bytes": build.counters["file_bytes"], "body_bytes": build.counters["body_bytes"]}
@@ -185,8 +189,7 @@ def _apply(out_root: Path, client: str, proj: Any) -> dict:
 
 
 def regenerate(inbound_root, out_root, *, only_clients: set[str] | None = None, reactivate: set[str] | None = None, transport: Any = None) -> str:
-    """Misma firma y semántica institucional que ``generate_all``; clientes autorizados por VanHaus, el resto LOCAL. Lanza ``CatalogRemoteError``."""
-    from webapp.services import vanhaus_adoption as adoption
+    """Misma firma y semántica institucional que ``generate_all``, con el servicio metodológico como ejecutor. Lanza ``CatalogRemoteError``."""
     gc = _gc()
     inbound_root, out_root = Path(inbound_root), Path(out_root)
     groups = _groups(inbound_root)
@@ -195,10 +198,7 @@ def regenerate(inbound_root, out_root, *, only_clients: set[str] | None = None, 
     all_keys = {c.replace(" ", "_") for c, _d in groups}
     scope = all_keys if only_clients is None else all_keys & set(only_clients)
     remote = remote_clients(scope)
-    local = scope - remote
     lines: list[str] = []
-    if local:                                                             # clientes no autorizados: el generador institucional de siempre
-        lines.append(str(gc.generate_all(inbound_root, out_root, only_clients=local, reactivate=reactivate)))
     generator_sig = gc._catalog_generator_signature()
     manifest = gc._load_catalog_manifest(out_root)
     force_all = manifest.get("generator_sha256") != generator_sig
@@ -221,16 +221,7 @@ def regenerate(inbound_root, out_root, *, only_clients: set[str] | None = None, 
             skipped += len(sigs)
             lines.append(f"[OK] {client}: sin cambios (REMOTE no solicitado; manifiesto incremental)")
             continue
-        try:
-            proj, rec = _remote_client(inbound_root, out_root, client, reactivate, transport=transport)
-        except CatalogRemoteError as exc:
-            if adoption.remote_fallback() == "LOCAL":                       # fallback EXPLÍCITO (HCA-D23: nunca automático en producción)
-                lines.append(f"[LOCAL_FALLBACK] {client}: el motor metodológico no ejecutó ({exc.code}); generador LOCAL")
-                lines.append(str(gc.generate_all(inbound_root, out_root, only_clients={client}, reactivate=reactivate)))
-                manifest = gc._load_catalog_manifest(out_root)
-                entries.update({k: v for k, v in manifest.get("flows", {}).items() if k.split("/")[0].replace(" ", "_") == client})
-                continue
-            raise
+        proj, rec = _remote_client(inbound_root, out_root, client, reactivate, transport=transport)
         counts = _apply(out_root, client, proj)
         for (c, d) in cgroups:
             entries[f"{c}/{d}"] = {"cliente": c.replace("_", " "), "dominio": d.replace("_", " "), "signature": sigs[f"{c}/{d}"]}
@@ -241,7 +232,7 @@ def regenerate(inbound_root, out_root, *, only_clients: set[str] | None = None, 
         if remote else 0
     apis = gc._sync_apis(inbound_root, out_root) if remote else 0
     if remote:
-        current = gc._load_catalog_manifest(out_root)                     # conserva entradas que el pase LOCAL haya escrito
+        current = gc._load_catalog_manifest(out_root)                     # conserva las entradas de clientes fuera del alcance
         merged = {**current.get("flows", {}), **{k: v for k, v in entries.items() if k.split("/")[0].replace(" ", "_") in remote}}
         gc._save_catalog_manifest(out_root, {**current, "generator_sha256": generator_sig, "flows": merged})
     summary = f"Catálogo regenerado ({generated} flujo(s) REMOTE, {skipped} sin cambios):"
