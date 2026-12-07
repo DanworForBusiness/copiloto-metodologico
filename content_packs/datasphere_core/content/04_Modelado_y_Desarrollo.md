@@ -240,6 +240,16 @@ Antes hablamos de la etapa de **Publicación** — el momento en que el dato se 
 
 > Regla Danwor: la ingesta (`1`) mantiene el dato crudo como tabla remota o local. Si hay renombrado semántico, joins, limpieza, armonización o preparación, ya no es Capa 1: corresponde a Capa 2 o superior.
 
+{{callout: title="Excepción tecnológica: destino autogenerado" tone="note" icon="🧭"}}
+Algunos mecanismos generan el objeto destino y no permiten controlar su nombre. Por ejemplo, SAP documenta que un Replication Flow con origen REST nombra la tabla como `<conexión>_<acción>_<entidad>` y no admite renombrarla ni mapearla a una tabla existente. En ese caso:
+- La convención de capa 1 se mantiene y el objeto conserva su responsabilidad de Ingesta: dato crudo, sin transformar.
+- La excepción se documenta con evidencia del mecanismo, de su restricción, del rol arquitectónico del objeto y de su trazabilidad (qué flujo lo produce).
+- No se crean tablas, persistencias ni vistas de paso solo para reproducir el prefijo `1TR_`.
+- La capa 2 interviene únicamente si existe una responsabilidad real de armonización, normalización o consumo; sus objetos siguen la convención habitual.
+
+No es una autorización general para apartarse de la convención: aplica solo cuando el producto impide nombrar el destino. El nombre de la conexión, que se propaga al destino, se cuida desde [Configuración de Espacios](/modules/01_Arquitectura_y_Conectividad?pack={{pack}}#configuracion-de-espacios).
+{{/callout}}
+
 **Origen:** (sufijo de 3 letras, solo para capa de ingesta)
 
 | Código | Origen |
@@ -272,7 +282,7 @@ Salvo por la capa de ingesta donde se mantiene la convencion de nombre del orige
 
 | Objeto | Interpretación |
 |---|---|
-| `1TT_SAP_T151T` | Capa 1 · Tabla · Origen SAP · T151T (textos grupos cliente) |
+| `1TR_SAP_T151T` | Capa 1 · Tabla · Relacional · Origen SAP · T151T (textos grupos cliente) |
 | `2VD_CLIENTES_CABECERA` | Capa 2 · Vista · Dimensión Clientes Cabecera (armonización) |
 | `3VF_TOPLINE_SPM` | Capa 3 · Vista Fact · Topline para SPM (data product reutilizable) |
 | `3VD_CUSTOMER_PBI` | Capa 3 · Vista · Dimensión Customer exclusiva de Power BI (gobernada) |
@@ -337,7 +347,7 @@ El Árbol de Decisión orienta normalmente en **dos preguntas**. Si falta defini
 
 
 ## {dw-black}Flujos de {dw-gold}Datos
-{{section_meta: keywords="replication flow, data flow, transformation flow, flujos de datos datasphere, diferencia replication flow data flow transformation flow, carga delta, captura delta, delta capture, vista SQL en flujo de transformación, runtime HANA Spark, materializar tabla local, cuándo usar transformation flow, transformation flow vs data flow, tabla local delta, transformation flow HDLF, movimiento HANA HDLF, mover datos hacia HDLF, integración HANA data lake, flujo de transformación SQL, data flow no soporta delta, data flow HDLF, replication flow delta, qué flujo usar"}}
+{{section_meta: keywords="replication flow, data flow, transformation flow, flujos de datos datasphere, diferencia replication flow data flow transformation flow, carga delta, captura delta, delta capture, vista SQL en flujo de transformación, runtime HANA Spark, materializar tabla local, cuándo usar transformation flow, transformation flow vs data flow, tabla local delta, transformation flow HDLF, movimiento HANA HDLF, mover datos hacia HDLF, integración HANA data lake, flujo de transformación SQL, data flow no soporta delta, data flow HDLF, replication flow delta, qué flujo usar, primera ejecución replication flow, carga inicial histórica, lastRunTime, initial and delta REST, replication flow REST, detener replication flow, stop run replication flow, recuperación replication flow"}}
 {{section_exclude: "nombro, nombre, como se llama, cómo se llama, como llamo, cómo llamo, llamar objeto, prefijo, naming, convención, puntero delta, delta byelement, delta.byelement"}}
 {{support: Replication Flow="https://help.sap.com/docs/SAP_DATASPHERE/c8a54ee704e94e15926551293243fd1d/25e2bd7a70d44ac5b05e844f9e913471.html?locale=es-ES&version=LATEST" Data Flow="https://help.sap.com/docs/SAP_DATASPHERE/c8a54ee704e94e15926551293243fd1d/e30fd1417e954577baae3246ea470c3f.html?locale=es-ES&version=LATEST" Transformation Flow="https://help.sap.com/docs/SAP_DATASPHERE/c8a54ee704e94e15926551293243fd1d/f7161e6c20204672ac4a6d90c81762e4.html?locale=es-ES&version=LATEST" Comparativa oficial="https://help.sap.com/docs/SAP_DATASPHERE/c8a54ee704e94e15926551293243fd1d/34ae0a2ea6e94483b19f632a2843d56d.html?locale=en-US&version=LATEST"}}
 
@@ -361,6 +371,12 @@ La documentación oficial es explícita: Replication Flow y Transformation Flow 
 | **Cuándo usarlo** | Ingesta desde orígenes soportados y necesidad incremental; también exportar hacia HDLFS externo (Parquet) para archiving o interoperabilidad | Python en HANA o fuentes no admitidas por TF cuando DF directo es viable; sin delta y sin imponer una adquisición separada | Persistencia con transformación mantenible + delta, incluida materialización hacia el HDLF del propio espacio |
 
 > Para adquisición de Replication Flow y captura de cambios (CDC) desde el sistema origen — puntero delta, ODP-CDS, Change_Type/Change_Date y la semántica de los cambios — ver [Extracción vía API Corporativa →](/modules/03_Integracion_y_Estrategia_de_Datos?pack={{pack}}#extraccion-via-api-corporativa) en el módulo 03.
+
+**Primera ejecución y delta.** El modo de carga declara qué ejecuta el flujo, no qué registros entrega el origen. Con un origen REST, SAP documenta un único modo, *Initial and Delta*, cuya incrementalidad depende de un filtro de la API que use el placeholder `${lastRunTime}`: en la primera ejecución ese placeholder toma un valor del año 2000, así que la carga inicial recupera todo el histórico que el filtro admita y conviene dimensionarla antes de correrla; sin ese filtro, cada ejecución delta vuelve a procesar todos los registros disponibles. Que el monitor registre operaciones delta no prueba que haya cambios: lo que cada ejecución trae depende del contrato del origen (ver los tres planos en [Extracción vía API Corporativa](/modules/03_Integracion_y_Estrategia_de_Datos?pack={{pack}}#extraccion-via-api-corporativa)), y en el Object Store los datos se consolidan con el merge.
+
+**Recuperarse de una falla no es detener y volver a ejecutar.** La recuperación de la tabla de arriba se refiere a reanudar después de una falla. Detener un Replication Flow y ejecutarlo de nuevo puede implicar una carga inicial completa —Datasphere lo advierte al hacerlo—, con impacto en las referencias incrementales, el consumo del origen y el merge. Con origen REST, además, SAP no admite pausar, reanudar ni reintentar objetos individuales. Por eso el arranque, la detención y la recuperación se definen en la estrategia operativa del flujo.
+
+{{support: REST como fuente de Replication Flow="https://help.sap.com/docs/SAP_DATASPHERE/c8a54ee704e94e15926551293243fd1d/cc0fad818e9b4d409c43969195d3fd82.html?locale=en-US" Placeholders dinámicos="https://help.sap.com/docs/SAP_DATASPHERE/be5967d099974c69b77f4549425ca4c0/1e05f8338caf48c29c2a3440530f8255.html?locale=en-US"}}
 
 ### Transformation Flow
 
@@ -391,7 +407,7 @@ Orientativo para revisar la calidad del modelo antes de promover al siguiente am
 | **Separación de capas** | ¿Cada vista consume solo de la capa inmediatamente anterior? |
 | **Reutilización** | ¿Las derivaciones, conversiones, textos y reglas comunes se resuelven en un contrato gobernado reutilizable, evitando duplicaciones innecesarias aguas abajo? |
 | **Tipo semántico** | ¿Todos los objetos finales tienen el tipo semántico correcto (Fact / Dimension / Relacional)? |
-| **Naming** | ¿Los nombres siguen el patrón `<Capa><Artefacto><Variante>_<Origen>_<libreConLineamientosPosibles>`? |
+| **Naming** | ¿Los nombres siguen el patrón `<Capa><Artefacto><Variante>_<Origen>_<libreConLineamientosPosibles>` o, si el mecanismo autogenera el destino, está documentada la excepción de capa 1? |
 | **Persistencia** | ¿La persistencia está justificada (alto volumen, SLA, transformación costosa) y es compatible con los DAC del linaje ([ver Dónde aplicar DAC](/modules/02_Seguridad_y_Gobernanza?pack={{pack}}#donde-aplicar-dac))? |
 | **Tipo de vista** | ¿Se prioriza SQL estándar cuando resuelve adecuadamente la transformación y se documenta una justificación concreta para la alternativa gráfica, conforme al marco Danwor? |
 | **Claves** | ¿Las vistas dimensionales tienen clave única definida? |

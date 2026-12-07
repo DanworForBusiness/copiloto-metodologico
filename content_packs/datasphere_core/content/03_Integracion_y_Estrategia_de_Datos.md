@@ -55,7 +55,7 @@ scope: |
   Cubre extracción e integración desde sistemas origen hacia SAP Datasphere:
   frameworks ODP y ABAP CDS, mecanismos de extracción (Full/Delta/CDC),
   estrategias de integración (federación vs persistencia vs híbrido),
-  tipos de conexión (DP Agent, Cloud Connector, SDA), y clean core aplicado
+  tipos de conexión (DP Agent, Cloud Connector, SDA, API REST vía Custom Connection Type), y clean core aplicado
   a extracción. No cubre modelado dentro de Datasphere ni configuración
   de espacios o conexiones en la UI de Datasphere.
   ODP-SAPI: extractores tradicionales de BW (ej: 0CUSTOMER_ATTR, 0MATERIAL_ATTR)
@@ -77,7 +77,7 @@ scope: |
   gobernanza, estabilidad, semántica, rendimiento y futuros upgrades, y proponer una
   alternativa equivalente mediante APIs/extractores liberados, CDS o patrones ODP.
 guardrails:
-  - "DP Agent legacy no significa obsoleto ni inválido: sigue siendo válido cuando el contexto lo requiere, pero no debe elegirse por defecto si existen capacidades nativas modernas vía SCC/HTTPS/ABAP SQL que reduzcan operación, mantenimiento y acoplamiento."
+  - "DP Agent legacy no significa obsoleto ni inválido: sigue siendo válido cuando el contexto lo requiere, pero no debe elegirse por defecto si existen capacidades nativas modernas vía SCC/HTTPS/ABAP SQL que reduzcan operación, mantenimiento y acoplamiento. El mismo criterio aplica a orígenes que exponen una API REST: priorizar la ingesta nativa (Custom Connection Type + Replication Flow hacia el Object Store) cuando satisface los requisitos funcionales y no funcionales, sin invalidar Generic HTTP/API Tasks o Integration Suite cuando exista una necesidad acreditada. Entre una API sincrónica y una asincrónica no hay preferencia absoluta: la eficiencia de extracción se evalúa junto con la arquitectura completa de integración y persistencia."
   - "Desacoplar y encapsular contratos de integración es una práctica recomendada. El anti-pattern no es desacoplar, sino consumir contratos SAP funcionales directamente sin una capa gobernada/customer-managed, o encapsular sin ownership, versionado y SLA."
   - "La extracción directa de tablas base no debe presentarse como recomendación. Si el cliente la espera, explicar por qué no conviene y ofrecer alternativas gobernadas mediante APIs/extractores liberados, CDS u ODP."
   - "Extracción CDS/ODP: CDS DDIC-based es el baseline productivo por compatibilidad amplia con el framework ODP. La incrementalidad avanzada (CDC con mapping) requiere validar SAP_BASIS >= 7.56 y Nota SAP 3534086 antes de prometerla en Replication Flows; si no se cumple, usar delta byElement con timestamp confiable o full según criticidad, volumen y capacidad de recarga."
@@ -210,7 +210,7 @@ intent_assets:
 
 Una API (Application Programming Interface) es una **interfaz de acceso**: un contrato técnico que define *qué* datos u operaciones expone un sistema y *cómo* consumirlos, sin que quien consume necesite conocer la implementación interna. Su valor es **desacoplar**: el origen puede cambiar por dentro mientras el contrato se mantiene estable para quien lo usa.
 
-En SAP, «API» abarca mecanismos distintos, no un único estilo técnico: una CDS View liberada para extracción, un extractor ODP-SAPI, un servicio OData o una API REST son todas interfaces de origen, con contratos y capacidades diferentes. No todas son REST ni OData, y un extractor ODP-SAPI **no es** una API REST: cada una tiene su protocolo, su semántica y sus condiciones de delta. Para cómo se resuelve el contrato en SAP, ver [Extracción vía API Corporativa](#extraccion-via-api-corporativa); para elegir la interfaz de extracción según el caso, usá el árbol:
+En SAP, «API» abarca mecanismos distintos, no un único estilo técnico: una CDS View liberada para extracción, un extractor ODP-SAPI, un servicio OData o una API REST son todas interfaces de origen, con contratos y capacidades diferentes. No todas son REST ni OData, y un extractor ODP-SAPI **no es** una API REST: cada una tiene su protocolo, su semántica y sus condiciones de delta. Para cómo se resuelve el contrato en SAP, ver [Extracción vía API Corporativa](#extraccion-via-api-corporativa); para orígenes que exponen una API REST, ver [Tipos de Conexión](#tipos-de-conexion); para elegir la interfaz de extracción según el caso, usá el árbol:
 
 {{tree_button: Opciones de Extracción}}
 
@@ -295,6 +295,8 @@ Que un activo figure en Business Accelerator Hub no demuestra por sí solo:
 
 **Es el punto de partida del contrato: la decisión de extracción se valida con evidencia en la etapa siguiente.**
 {{/callout}}
+
+Cuando el origen es una API, esa evidencia incluye su **contrato de extracción**: autenticación, estructura y claves de la respuesta, semántica de los filtros y sus valores por defecto, formatos de los parámetros, paginación, volumetría y cuotas de consumo. Conviene validarlo antes de crear los artefactos que dependen de él (conexión, Replication Flow, tabla destino), porque varios de ellos no se pueden modificar después de desplegados.
 
 ## {dw-black}Arquitectura de {dw-gold}Integración
 {{section_meta: keywords="arquitectura integración, arquitectura de integración, diagrama integración, componentes integración, flujo integración, cómo integra datasphere, landscape integración, visión general integración"}}
@@ -402,6 +404,8 @@ Del lado del Replication Flow que consume esta CDS: en modo Initial + Delta, Dat
 1. **Capacidad:** si el mecanismo soporta delta (CDC, `delta.byElement` o la cola delta del extractor) en el release y la conexión disponibles.
 2. **Semántica:** qué representa cada cambio entregado — el estado actualizado de un registro, un movimiento aditivo, una reversa o una eliminación.
 3. **Persistencia:** cómo interpreta y persiste esos cambios el proceso de replicación en el destino.
+
+Los tres planos aplican también cuando el origen es una API, donde intervienen mecanismos complementarios que no conviene confundir: el **contrato del origen** acredita qué registros devuelve para una ventana temporal (por ejemplo, si su filtro opera sobre la fecha de alta o sobre la de modificación); el **Replication Flow** ejecuta y transfiere de forma recurrente; y la **consolidación en destino** hace efectivos los cambios transferidos (en el Object Store, mediante el merge, ver [Coexistencia de Paradigmas](/modules/01_Arquitectura_y_Conectividad?pack={{pack}}#coexistencia-de-paradigmas)). Activar un modo de carga con delta no garantiza por sí solo que el origen entregue únicamente registros nuevos o modificados; cómo se comporta la primera ejecución y el delta se detalla en [Flujos de Datos](/modules/04_Modelado_y_Desarrollo?pack={{pack}}#flujos-de-datos).
 
 La estrategia debe contemplar claves, actualizaciones, movimientos aditivos, reversas y eliminaciones según la semántica real del extractor y las capacidades del destino. SAP documenta escenarios condicionados de replicación incremental para objetos ODP sin clave primaria declarada, con destino a un espacio estándar de SAP Datasphere, mediante configuración de columnas clave (🔗[SAP Help](https://help.sap.com/docs/SAP_DATASPHERE/c8a54ee704e94e15926551293243fd1d/3f70579c92434f4f88471bba2bd70893.html?locale=en-US&version=LATEST)). Su aplicabilidad debe verificarse según origen, conexión, versión y destino, garantizando unicidad, ausencia de nulos y consistencia del resultado.
 
@@ -521,7 +525,7 @@ Es fundamental no verlas como alternativas (una u otra), sino que coexisten y tr
 | **Propósito** | Evitar replicar datos innecesarios y mantenerlos en el sistema origen para garantizar consistencia. | Centralizar datos para un acceso más rápido y personalizado en Datasphere. | Almacenar grandes volúmenes de datos históricos a bajo costo, habilitando procesamiento Spark y consumo analítico vía SQL on Files o HANA Space | 
 | **Casos de Uso Típicos** | Acceso en tiempo real. Datos cambiantes. Evitar costos de replicacion | Análisis de alto volumen. Combinar múltiples fuentes. Disponibilidad independiente del origen. | Alto volumen de datos históricos. Procesamiento medallion (Bronze/Silver/Gold). Datos compartidos vía Delta Sharing (BDC). Casos donde el costo HANA in-memory no se justifica |
 | **Ventajas** | Datos siempre actualizados. Reducción de costos de almacenamiento. | Rendimiento optimizado para análisis. Menor latencia en consultas. Personalización de datos según los modelos analíticos | Costo de storage significativamente menor. Escalabilidad sin impacto en memoria HANA. Procesamiento distribuido con Spark. Compatibilidad nativa con ecosistemas lakehouse (Databricks, Delta Sharing) |
-| **Limitaciones** | Dependencia del sistema origen (latencia, disponibilidad). Limitaciones en las transformaciones y uniones. Consultas complejas pueden ser lentas. | Almacenamiento (Licenciamiento/Capacity Units). Necesidad de sincronización y monitoreo. Potencial consistencia si los datos cambian rápidamente. | Requiere mínimo 128GB de memoria HANA habilitados (Nota SAP 3648786). Sin separación de ambientes DEV/QA/PRD en el storage (el lifecycle se gestiona desde los flujos). Mayor latencia que HANA in-memory para consultas analíticas frecuentes. El ciclo de vida del dato depende del flujo que lo genera, no del objeto en sí |
+| **Limitaciones** | Dependencia del sistema origen (latencia, disponibilidad). Limitaciones en las transformaciones y uniones. Consultas complejas pueden ser lentas. | Almacenamiento (Licenciamiento/Capacity Units). Necesidad de sincronización y monitoreo. Potencial consistencia si los datos cambian rápidamente. | Requiere mínimo 128GB de memoria HANA habilitados (Nota SAP 3648786). Sin separación de ambientes DEV/QA/PRD en el storage (el lifecycle se gestiona desde los flujos). Mayor latencia que HANA in-memory para consultas analíticas frecuentes. El ciclo de vida del dato depende del flujo que lo genera, no del objeto en sí. Los datos transferidos quedan disponibles recién después del merge (ver [Coexistencia de Paradigmas](/modules/01_Arquitectura_y_Conectividad?pack={{pack}}#coexistencia-de-paradigmas)) |
 | **Role en Danwor** | Acceso al Dato | Construccion del Data Product | Lakehouse / Aterrizaje BDC-ready |
 
 ### Del tipo del runtime al tipo del contrato
@@ -539,11 +543,27 @@ Te ayudamos a identificar el enfoque de Integración en SAP Datasphere a través
 {{tree_button: Federación vs Persistencia vs Híbrido}}
 
 ## {dw-black}Tipos de {dw-gold}Conexión
-{{section_meta: keywords="tipos de conexiones, qué conexión usar, conexión datasphere, DP agent cloud connector SDA, SQL service RFC, conexión SAP datasphere, cómo conectar datasphere, árbol conexiones"}}
-{{support: SAP Help="https://help.sap.com/docs/SAP_DATASPHERE/be5967d099974c69b77f4549425ca4c0/94562426f30c475286f50a1e2b45e743.html?locale=en-US"}}
-La elección del **tipo de conexión** (DP Agent, Cloud Connector, SDA, ABAP SQL service, RFC) depende de compatibilidades y limitaciones técnicas según origen, release y modalidad. La matriz oficial de tipos de conexión soportados está en el 🔗[SAP Help](https://help.sap.com/docs/SAP_DATASPHERE/be5967d099974c69b77f4549425ca4c0/94562426f30c475286f50a1e2b45e743.html?locale=en-US). Para decidir el **mecanismo de extracción** asociado, usá el árbol de la sección *Estrategia de Extracción*. Un parámetro puntual de una tabla remota (por ejemplo, *Streaming Read* del ABAPAdapter, ver [Tablas Remotas →](#tablas-remotas)) depende siempre del mecanismo de provisión efectivamente elegido, nunca del nombre lógico de la conexión.
+{{section_meta: keywords="tipos de conexiones, qué conexión usar, conexión datasphere, DP agent cloud connector SDA, SQL service RFC, conexión SAP datasphere, cómo conectar datasphere, árbol conexiones, API REST, REST API, custom connection type, conexión REST, integrar API REST, ingesta REST, SaaS, generic HTTP, API task, integration suite, orquestar API, API sincrónica, API asincrónica, REST object store, REST replication flow"}}
+{{support: SAP Help="https://help.sap.com/docs/SAP_DATASPHERE/be5967d099974c69b77f4549425ca4c0/94562426f30c475286f50a1e2b45e743.html?locale=en-US" Custom Connection Type="https://help.sap.com/docs/SAP_DATASPHERE/be5967d099974c69b77f4549425ca4c0/9c582ca295164a538cb61b7e7beb6719.html?locale=en-US" REST como fuente de Replication Flow="https://help.sap.com/docs/SAP_DATASPHERE/c8a54ee704e94e15926551293243fd1d/cc0fad818e9b4d409c43969195d3fd82.html?locale=en-US"}}
+La elección del **tipo de conexión** (DP Agent, Cloud Connector, SDA, ABAP SQL service, RFC) depende de compatibilidades y limitaciones técnicas según origen, release y modalidad. La matriz oficial de tipos de conexión soportados está en el 🔗[SAP Help](https://help.sap.com/docs/SAP_DATASPHERE/be5967d099974c69b77f4549425ca4c0/94562426f30c475286f50a1e2b45e743.html?locale=en-US). Para orígenes SAP, el **mecanismo de extracción** asociado se decide con el árbol de la sección *Estrategia de Extracción*. Un parámetro puntual de una tabla remota (por ejemplo, *Streaming Read* del ABAPAdapter, ver [Tablas Remotas →](#tablas-remotas)) depende siempre del mecanismo de provisión efectivamente elegido, nunca del nombre lógico de la conexión.
 
 {{tree_button: Opciones de Extracción}}
+
+Cuando el origen expone una **API REST** (por ejemplo, una aplicación SaaS), la elección parte de la capacidad que el caso necesita:
+
+{{callout: title="Orquestar no es ingerir" tone="punch" icon="🔌"}}
+Que Datasphere pueda invocar una API no significa que pueda persistir su respuesta de forma nativa. Primero se define si hace falta **orquestar** la API o **ingerir y persistir** sus datos; después, el mecanismo.
+{{/callout}}
+
+| Mecanismo | Qué resuelve | Qué validar |
+|---|---|---|
+| **Custom Connection Type (REST) + Replication Flow** | Ingesta y persistencia nativas: la respuesta JSON se replica a Local Tables (File) del Object Store, sin componentes de integración adicionales | Disponible solo en espacios de archivos y con carga *Initial and Delta* (documentado por SAP). La API debe ofrecer una respuesta sincrónica con clave, paginación y cuotas compatibles con la volumetría |
+| **Generic HTTP + API Tasks** | Orquestación de la API: invocación, seguimiento de trabajos asincrónicos y recepción del resultado | Persistir ese resultado (por ejemplo, un archivo comprimido) es un paso aparte que debe resolverse y acreditarse |
+| **Integration Suite u otro componente de integración** | Orquestación, transformación y entrega fuera de Datasphere | Se justifica cuando las capacidades nativas no cubren el requisito o el contenido estándar adoptado lo exige; suma operación y acoplamiento |
+
+El criterio es el de [Integración Legacy vs. Moderna](#integracion-legacy-vs-moderna): priorizar la capacidad nativa cuando satisface los requisitos funcionales y no funcionales, sin descartar un componente adicional cuando existe una necesidad acreditada. Entre una API **sincrónica** y una **asincrónica** no hay preferencia absoluta: la asincrónica puede rendir más con grandes volúmenes, pero exigir orquestación, descompresión y persistencia adicionales; la sincrónica suele ser más simple y nativa, pero queda limitada por el tamaño de página, las cuotas de consumo y las ventanas de procesamiento. La eficiencia de extracción se evalúa junto con la arquitectura completa de integración y persistencia.
+
+Antes de crear la conexión, validá el contrato de extracción de la API ([Descubrimiento de contratos SAP](#descubrimiento-de-contratos-sap)). Los modos de carga del Replication Flow se tratan en [Flujos de Datos](/modules/04_Modelado_y_Desarrollo?pack={{pack}}#flujos-de-datos); la operación del Object Store, en [Coexistencia de Paradigmas](/modules/01_Arquitectura_y_Conectividad?pack={{pack}}#coexistencia-de-paradigmas); y el nombre técnico de la conexión, en [Configuración de Espacios](/modules/01_Arquitectura_y_Conectividad?pack={{pack}}#configuracion-de-espacios).
 
 ## {dw-black}Referencia {dw-gold}Técnica
 Las vistas CDS habilitadas para extracción son una API estándar clean core para integrar S/4HANA con SAP Datasphere vía ODP/ABAP_CDS. Lo primero es decidir **qué patrón** aplica según la tabla origen; el código es referencia ilustrativa que baja del template mantenido.
