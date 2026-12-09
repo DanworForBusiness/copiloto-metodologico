@@ -14,6 +14,7 @@ import types
 import pytest
 
 import tools.catalog.DSP_CLI_Export_Lineage as DSP
+from tests.cli_output_fakes import deliver_via_output_file, split_output_arg
 from tools.catalog.connectivity_governance import (
     CheckStatus,
     CliConnectionSource,
@@ -37,9 +38,9 @@ class FakeRun:
         self.calls = []
 
     def __call__(self, cmd, **kwargs):
-        ds_args = list(cmd[1:])            # cmd = [launcher, *ds_args]
+        ds_args, out_path = split_output_arg(cmd[1:])   # cmd = [launcher, *ds_args(, --output <archivo>)]; los dobles ven los argumentos lógicos
         self.calls.append({"ds_args": ds_args, "timeout": kwargs.get("timeout")})
-        return self.handler(ds_args, kwargs)
+        return deliver_via_output_file(self.handler(ds_args, kwargs), out_path)   # el «JSON de datos» sale por el archivo, como el CLI real
 
 
 def _make_source(monkeypatch, tmp_path, handler, **kw):

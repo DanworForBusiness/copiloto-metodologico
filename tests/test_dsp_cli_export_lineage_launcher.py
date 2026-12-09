@@ -5,6 +5,7 @@ import subprocess
 
 import pytest
 
+from tests.cli_output_fakes import deliver_via_output_file, split_output_arg
 from tools.catalog import DSP_CLI_Export_Lineage as dsp
 
 
@@ -72,13 +73,14 @@ def test_direct_receives_exact_args_and_preserves_cwd_env_home(monkeypatch, tmp_
 
     def fake_run(cmd, **kwargs):
         calls.append((cmd, kwargs))
-        return completed(cmd, stdout="[]")
+        return deliver_via_output_file(completed(cmd, stdout="[]"), split_output_arg(cmd)[1])
 
     monkeypatch.setattr(dsp.subprocess, "run", fake_run)
     args = ["objects", "views", "list", "--space", "DSDEV", "--top", "200", "--skip", "0"]
 
     assert cli._run(args, expect_json=True) == []
-    assert calls[0][0] == [*cli.launcher.command, *args]
+    assert calls[0][0][:-2] == [*cli.launcher.command, *args]          # los argumentos lógicos llegan EXACTOS y en el mismo orden…
+    assert calls[0][0][-2] == "--output"                                # …seguidos del canal de datos (--output <archivo>)
     assert calls[0][1]["cwd"] == cli.project_root
     assert calls[0][1]["env"]["HOME"] == str(cli.home_dir)
     assert calls[0][1]["capture_output"] is True
@@ -90,10 +92,10 @@ def test_direct_start_failure_falls_back_once(monkeypatch, tmp_path):
     calls = []
 
     def fake_run(cmd, **kwargs):
-        calls.append(cmd)
+        calls.append(split_output_arg(cmd)[0])
         if cmd[0] == "node":
             raise FileNotFoundError("node disappeared")
-        return completed(cmd, stdout="[]")
+        return deliver_via_output_file(completed(cmd, stdout="[]"), split_output_arg(cmd)[1])
 
     monkeypatch.setattr(dsp.subprocess, "run", fake_run)
     assert cli._run(["objects", "views", "list"], expect_json=True) == []
@@ -151,7 +153,7 @@ def test_malformed_json_is_preserved_as_functional_error_without_retry(monkeypat
 
     def fake_run(cmd, **kwargs):
         calls.append(cmd)
-        return completed(cmd, stdout="{not-json")
+        return deliver_via_output_file(completed(cmd, stdout="{not-json"), split_output_arg(cmd)[1])
 
     monkeypatch.setattr(dsp.subprocess, "run", fake_run)
     with pytest.raises(dsp.DatasphereCliError, match="Expected JSON but could not parse CLI output"):

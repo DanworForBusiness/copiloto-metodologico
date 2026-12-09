@@ -637,6 +637,7 @@ def test_stdout_with_html_like_text_travels_as_data(owner, fake_export):
     ("PRECHECK_OAUTH_401 - OAuth rechazó las credenciales (HTTP 401).", "AUTHENTICATION_FAILED"),
     ("PRECHECK_OAUTH_NETWORK_ERROR - No se pudo contactar el endpoint OAuth.", "OAUTH_ENDPOINT_UNREACHABLE"),
     ("PRECHECK_AUTH_ERROR - No se pudo validar acceso al Space.", "SPACE_ACCESS_FAILED"),
+    ("CLI_OUTPUT_UNPARSEABLE - Expected JSON but could not parse CLI output for: datasphere objects analytic-models list.", "CLI_OUTPUT_UNPARSEABLE"),   # interpretación ≠ permisos
     ("boom", "EXTRACTION_FAILED")])
 def test_backend_messages_are_preserved_and_failures_are_normalized(owner, fake_export, monkeypatch, message, code):
     monkeypatch.setattr(dsp.DatasphereCli, "authorization_preflight", lambda self, space: (_ for _ in ()).throw(dsp.DatasphereCliError(message)))

@@ -1,0 +1,210 @@
+{
+ "openapi": "3.0.3",
+ "info": {
+  "title": "Contract fixture (schema-only subset)",
+  "description": "Subconjunto minimo del documento de descubrimiento del CLI para el test de contrato de --output. Sin datos de negocio.",
+  "contact": {
+   "name": "SAP SE",
+   "url": "https://www.sap.com/products/data-warehouse-cloud/get-started.html"
+  },
+  "license": {
+   "name": "SAP FREEWARE LICENSE",
+   "url": "https://tools.hana.ondemand.com/sap-freeware-license.txt"
+  },
+  "version": "2024.23.45",
+  "x-document-version": "__DOC_VERSION__"
+ },
+ "tags": [
+  {
+   "name": "objects",
+   "description": "manage modeling objects"
+  },
+  {
+   "name": "objects analytic-models",
+   "description": "manage analytic models"
+  },
+  {
+   "name": "objects analytic-models create",
+   "description": "create an object from a JSON file or input string"
+  },
+  {
+   "name": "objects analytic-models list",
+   "description": "output a list of the objects in JSON format"
+  },
+  {
+   "name": "objects analytic-models read",
+   "description": "read the JSON definition of an object"
+  },
+  {
+   "name": "objects analytic-models update",
+   "description": "update the properties of an object from a JSON file or input string"
+  },
+  {
+   "name": "objects analytic-models delete",
+   "description": "delete an object"
+  }
+ ],
+ "externalDocs": {
+  "description": "\"Create, Save, Read, Update, and Delete Spaces via the Command Line\" on help.sap.com",
+  "url": "https://help.sap.com/docs/SAP_DATASPHERE/9f804b8efa8043539289f42f372c4862/5eac5b71e2d34c32b63f3d8d47a0b1d0.html"
+ },
+ "paths": {
+  "/dwaas-core/api/v1/spaces/{space}/analyticmodels": {
+   "parameters": [
+    {
+     "$ref": "#/components/parameters/SpacePath"
+    }
+   ],
+   "get": {
+    "operationId": "objects analytic-models list",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/ListTechnicalNames"
+     },
+     {
+      "$ref": "#/components/parameters/ListFilter"
+     },
+     {
+      "$ref": "#/components/parameters/ListSelect"
+     },
+     {
+      "$ref": "#/components/parameters/ListTop"
+     },
+     {
+      "$ref": "#/components/parameters/ListSkip"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK"
+     }
+    }
+   }
+  },
+  "/dwaas-core/api/v1/spaces/{space}/analyticmodels/{technicalName}": {
+   "parameters": [
+    {
+     "$ref": "#/components/parameters/SpacePath"
+    },
+    {
+     "$ref": "#/components/parameters/TechNamePath"
+    }
+   ],
+   "get": {
+    "operationId": "objects analytic-models read",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/ObjectContentHeader"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK"
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "parameters": {
+   "ListFilter": {
+    "name": "filter",
+    "in": "query",
+    "description": "filter the li/repository/remotesst using standard OData filter syntax. Example: --filter \"status eq Deployed\"",
+    "required": false,
+    "allowEmptyValue": false,
+    "schema": {
+     "type": "string",
+     "example": "filter(Search.search(query='SCOPE:SEARCH_DESIGN (technical_type:EQ:DWC_REMOTE_TABLE OR technical_type:EQ:DWC_LOCAL_TABLE OR (technical_type:EQ:DWC_VIEW AND business_type:NE:DWC_CUBE))"
+    }
+   },
+   "ListSelect": {
+    "name": "select",
+    "in": "query",
+    "description": "choose the properties to include in the list. Example: --select \"technicalName,status\"",
+    "required": false,
+    "allowEmptyValue": false,
+    "schema": {
+     "type": "string",
+     "example": "technicalName,status",
+     "default": "technicalName"
+    }
+   },
+   "ListSkip": {
+    "name": "skip",
+    "in": "query",
+    "description": "exclude the first <skip> objects when creating the list",
+    "required": false,
+    "allowEmptyValue": false,
+    "schema": {
+     "type": "number",
+     "example": 0,
+     "default": 0
+    }
+   },
+   "ListTechnicalNames": {
+    "name": "technicalNames",
+    "in": "query",
+    "description": "filter the list using technical names. Example: --technical-names \"MY_OBJECT1,MY_OBJECT2\"",
+    "required": false,
+    "allowEmptyValue": false,
+    "schema": {
+     "type": "string",
+     "example": "MY_OBJECT1,MY_OBJECT2"
+    }
+   },
+   "ListTop": {
+    "name": "top",
+    "in": "query",
+    "description": "restrict the list to the first <top> objects",
+    "required": false,
+    "allowEmptyValue": false,
+    "schema": {
+     "type": "number",
+     "example": 20,
+     "default": 25
+    }
+   },
+   "ObjectContentHeader": {
+    "name": "accept",
+    "in": "header",
+    "description": "return all content or only design-time or run-time content",
+    "required": true,
+    "allowEmptyValue": false,
+    "schema": {
+     "type": "string",
+     "enum": [
+      "application/vnd.sap.datasphere.object.content+json",
+      "application/vnd.sap.datasphere.object.content.design-time+json",
+      "application/vnd.sap.datasphere.object.content.run-time+json",
+      "application/vnd.sap.datasphere.object.content.simplified+json"
+     ],
+     "default": "application/vnd.sap.datasphere.object.content+json",
+     "example": "application/vnd.sap.datasphere.object.content+json"
+    }
+   },
+   "SpacePath": {
+    "name": "space",
+    "in": "path",
+    "description": "space ID",
+    "required": true,
+    "allowEmptyValue": false,
+    "schema": {
+     "type": "string",
+     "example": "MY_SPACE_1"
+    }
+   },
+   "TechNamePath": {
+    "name": "technicalName",
+    "in": "path",
+    "description": "technical name of an object",
+    "required": true,
+    "allowEmptyValue": false,
+    "schema": {
+     "type": "string",
+     "example": "MY_OBJECT"
+    }
+   }
+  }
+ }
+}
