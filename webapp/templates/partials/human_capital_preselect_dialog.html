@@ -1,0 +1,6 @@
+{# Diálogo ÚNICO de «Preseleccionar» (CCHH → Candidatos): MISMO `<dialog class="dw-confirm busqueda-dialog">` que «Agregar candidato desde el Banco» del detalle de la búsqueda. Vive FUERA de los
+   fragmentos que se reemplazan; su contenido (`human_capital_preselect_dialog_content.html`) se pide por demanda al accionar. Lo incluyen la ficha del candidato y Base de CVs. #}
+<dialog class="dw-confirm busqueda-dialog" id="hc-preselect-dialog" aria-labelledby="hc-preselect-title">
+  <div id="hc-preselect-content"></div>
+</dialog>
+{% include "partials/busqueda_picker_search_script.html" %}

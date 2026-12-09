@@ -180,6 +180,11 @@
      (`human_capital_candidates_selection.js`, sessionStorage) porque este panel se reemplaza entero en cada filtro/orden/página. Reusa `.filter-toolbar-card` (borde/padding del Hub),
      `.btn-primary` y el «✕ Limpiar» compartido (`.whatsnew-filter__clear`, tools.css). «Compartir perfiles» abre el diálogo de `profiles.html`; no hay exportación ni descarga de documentos. #}
   {% call selection_bar("hc", "Selección de candidatos") %}
+      {# «Preseleccionar»: incorpora la selección a una búsqueda con la operación existente de Búsquedas (diálogo `#hc-preselect-dialog`, ver profiles.html). Sin el tope de Compartir/Descargar. #}
+      <button type="button" class="btn-secondary" data-hc-preselect-open>
+        <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+        Preseleccionar
+      </button>
       <button type="button" class="btn-primary" data-hc-share-open>
         <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg>
         Compartir perfiles

@@ -74,6 +74,13 @@
            el diálogo compartido (data-dw-confirm-form -> submit intercept).
            `display:contents` (`.dw-inline-form`) para que el botón participe de
            la MISMA botonera flex, sin romper la fila. #}
+        {# «Preseleccionar» (a la izquierda de «Dar de baja»): abre el selector de búsquedas en el diálogo compartido `#hc-preselect-dialog` (opener `[data-dialog-open]` del Hub + HTMX); la
+           incorporación es la MISMA operación que «Agregar candidato» del detalle de la búsqueda. #}
+        <button type="button" class="btn-secondary" data-hc-preselect-single data-dialog-open="hc-preselect-dialog"
+                hx-post="/cchh/candidatos/preseleccionar" hx-vals='{"profile_ids": "{{ form_values.profile_id }}"}' hx-target="#hc-preselect-content" hx-swap="innerHTML">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          Preseleccionar
+        </button>
         {% if documents %}
         {# CON documentos activos: diálogo contextual (casilla desmarcada «Eliminar también los documentos de SharePoint»). #}
         <button type="button" class="btn-danger" data-hc-baja-open data-dialog-open="hc-baja-dialog" data-action="/cchh/candidatos/{{ form_values.profile_id }}/eliminar{{ rc.qs }}"
@@ -95,6 +102,7 @@
     </section>
 
     {% if documents %}{% include "partials/human_capital_baja_dialog.html" %}{% endif %}
+    {% include "partials/human_capital_preselect_dialog.html" %}
     {% include "partials/human_capital_profile_edit_form.html" %}
     {% include "partials/human_capital_profile_documents_panel.html" %}
   </main>

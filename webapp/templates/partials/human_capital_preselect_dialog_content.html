@@ -1,0 +1,85 @@
+{# Contenido del diálogo «Preseleccionar» (CCHH → Candidatos: ficha del candidato o selección múltiple). Se pide POR DEMANDA (POST /cchh/candidatos/preseleccionar, solo ids) y vive en el MISMO
+   contenedor `<dialog class="dw-confirm busqueda-dialog">` que «Agregar candidato desde el Banco» del detalle de la búsqueda, con su MISMO selector (buscador `.hc-profile-filters` + tabla
+   `.busqueda-picker` + acción de fila `.table-action-btn`) pero en la dirección inversa: se elige la BÚSQUEDA. Incorporar usa la operación existente (`add_candidate_to_busqueda`): estado inicial,
+   elegibilidad y no-duplicación son las de siempre. `mode`: "picker" (selector) | "result" (resultado de la incorporación). #}
+{% if mode == "picker" %}
+<div class="dw-confirm__body">
+  <h2 class="dw-confirm__title" id="hc-preselect-title">Preseleccionar en una búsqueda</h2>
+  {% if candidates | length == 1 %}
+  <p class="field-hint">Elegí la búsqueda a la que querés incorporar a <strong>{{ candidates[0].name }}</strong>. Queda en <strong>Preselección</strong>, igual que al agregarlo desde la búsqueda.</p>
+  {% elif candidates %}
+  <p class="field-hint">Elegí la búsqueda a la que querés incorporar a los <strong>{{ candidates | length }} candidatos seleccionados</strong>. Quedan en <strong>Preselección</strong>, igual que al agregarlos desde la búsqueda.</p>
+  {% endif %}
+  {% if blocked %}<p class="field-hint field-hint--warn" data-preselect-blocked>{% if blocked | length == 1 %}{{ blocked[0].name }} está marcado «No reconsiderar» y no se va a incorporar.{% else %}{{ blocked | length }} candidatos marcados «No reconsiderar» no se van a incorporar.{% endif %}</p>{% endif %}
+</div>
+<div data-preselect-ids hidden>{% for c in candidates %}<input type="hidden" name="profile_ids" value="{{ c.profile_id }}">{% endfor %}</div>
+{% if error %}
+<div class="busqueda-picker"><p class="field-hint field-hint--warn" data-preselect-error>{{ error }}</p></div>
+{% elif not candidates %}
+<div class="busqueda-picker"><p class="field-hint" data-preselect-empty-selection>Los candidatos seleccionados ya no están disponibles en el Banco.</p></div>
+{% elif not busquedas %}
+<div class="busqueda-picker"><p class="field-hint" data-preselect-no-busquedas>No hay búsquedas activas que admitan candidatos.</p></div>
+{% else %}
+<div class="busqueda-picker busqueda-picker--search">
+  <form class="hc-profile-filters" role="search" data-picker-search onsubmit="return false">
+    <div class="feedback-field feedback-field--wide">
+      <label for="hc-preselect-q">Buscar</label>
+      <input id="hc-preselect-q" type="text" autocomplete="off" placeholder="Puesto, área…" data-picker-q>
+    </div>
+  </form>
+</div>
+<div class="busqueda-picker">
+  <table class="dashboard-table">
+    <colgroup><col class="left"><col class="left" style="width:120px"><col class="left" style="width:120px"><col style="width:96px"></colgroup>
+    <thead><tr><th class="left">Búsqueda</th><th class="left">Desde</th><th class="left">Candidatos</th><th class="center">Acción</th></tr></thead>
+    <tbody>
+      {% for b in busquedas %}
+      {% set all_in = b.ya_incluidos >= (candidates | length) %}
+      <tr data-picker-row data-search="{{ b.search }}" data-preselect-busqueda="{{ b.busqueda_id }}">
+        <td class="left"><div class="dw-idcell"><span class="dw-idcell__name">{{ b.nombre_puesto }}</span>{% if b.area_departamento %}<span class="dw-idcell__meta">{{ b.area_departamento }}</span>{% endif %}</div></td>
+        <td class="left">{{ b.fecha_apertura | fecha_dmy }}</td>
+        <td class="left">{{ b.candidatos | length }}{% if b.ya_incluidos %} <span class="status-badge status-badge--count" data-preselect-already>{{ 'Ya incluido' if candidates | length == 1 else b.ya_incluidos ~ ' ya incluido' ~ ('' if b.ya_incluidos == 1 else 's') }}</span>{% endif %}</td>
+        <td class="center">
+          {% if all_in %}
+          <span class="field-hint">—</span>
+          {% else %}
+          <button type="button" class="table-action-btn chart-tooltip-anchor busqueda-picker__add" aria-label="Preseleccionar en {{ b.nombre_puesto }}"
+                  hx-post="/cchh/candidatos/preseleccionar/{{ b.busqueda_id }}" hx-include="#hc-preselect-content [data-preselect-ids] input"
+                  hx-target="#hc-preselect-content" hx-swap="innerHTML">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            <span class="chart-tooltip" aria-hidden="true"><p>Preseleccionar en esta búsqueda</p></span>
+          </button>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="field-hint" data-picker-empty hidden>No encontramos búsquedas con ese criterio.</p>
+</div>
+{% endif %}
+<div class="dw-confirm__actions">
+  <form method="dialog"><button type="submit" class="btn-secondary">Cerrar</button></form>
+</div>
+{% else %}
+{% set r = result %}
+<div class="dw-confirm__body" data-preselect-result>
+  <h2 class="dw-confirm__title" id="hc-preselect-title">{% if r %}Preselección en «{{ r.busqueda.nombre_puesto }}»{% else %}Preseleccionar en una búsqueda{% endif %}</h2>
+  {% if error %}
+  <p class="dw-confirm__msg" data-preselect-error>{{ error }}</p>
+  {% else %}
+  {% if r.added %}<p class="dw-confirm__msg" data-preselect-added="{{ r.added | length }}">{% if r.added | length == 1 %}Se incorporó a <strong>{{ r.added[0].name }}</strong> en Preselección.{% else %}Se incorporaron <strong>{{ r.added | length }} candidatos</strong> en Preselección.{% endif %}</p>{% endif %}
+  {% if r.already %}<p class="field-hint" data-preselect-already="{{ r.already | length }}">{% if r.already | length == 1 %}{{ r.already[0].name }} ya estaba asociado a esta búsqueda (no se duplicó).{% else %}{{ r.already | length }} candidatos ya estaban asociados a esta búsqueda (no se duplicaron).{% endif %}</p>{% endif %}
+  {% set problems = r.rejected + r.failed %}
+  {% if problems %}
+  <p class="field-hint field-hint--warn" data-preselect-problems="{{ problems | length }}">{{ problems | length }} candidato{{ ' no se pudo' if problems | length == 1 else 's no se pudieron' }} incorporar:</p>
+  <ul class="field-hint">{% for p in problems %}<li><strong>{{ p.name }}</strong>: {{ p.reason }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if not r.added and not r.already and not problems %}<p class="dw-confirm__msg">No hubo candidatos para incorporar.</p>{% endif %}
+  {% endif %}
+</div>
+<div class="dw-confirm__actions">
+  <form method="dialog"><button type="submit" class="btn-secondary">Cerrar</button></form>
+  {% if r %}<a class="btn-primary" href="/cchh/busquedas/{{ r.busqueda.busqueda_id }}" data-preselect-go>Ir a la búsqueda</a>{% endif %}
+</div>
+{% endif %}
