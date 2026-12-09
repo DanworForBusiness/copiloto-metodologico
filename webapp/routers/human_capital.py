@@ -1394,7 +1394,7 @@ def human_capital_profiles_preselect_dialog(request: Request, profile_ids: list[
 
 
 @router.post("/cchh/candidatos/preseleccionar/{busqueda_id}", response_class=HTMLResponse, include_in_schema=False)
-def human_capital_profiles_preselect(request: Request, busqueda_id: str, profile_ids: list[str] = Form([])):
+def human_capital_profiles_preselect_apply(request: Request, busqueda_id: str, profile_ids: list[str] = Form([])):
     """Incorpora la selección a la búsqueda elegida con la MISMA operación que «Agregar candidato» del detalle de la búsqueda (`add_candidate_to_busqueda`, mismo actor y mismo evento de
     actividad). No duplica: quien ya tiene postulación activa se informa como «ya asociado». Devuelve el resultado en el mismo diálogo."""
     redirect = _require_human_capital_session(request)
