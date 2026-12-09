@@ -11242,7 +11242,7 @@ Handoff para continuidad entre agentes. Es el único documento de estado de este
 
 ## Datasphere CLI — canal de datos separado del de diagnóstico (`--output`) — 2026-12-08
 
-**Estado: IMPLEMENTADO EN LOCAL / PENDIENTE DE HOMOLOGACIÓN DEL OWNER** (rama `fix/datasphere-cli-output-channel`, sin push/PR/merge/deploy hasta nuevo GO). Código: `tools/catalog/DSP_CLI_Export_Lineage.py` (`DatasphereCli._run`). Pruebas: `tests/test_dsp_cli_output_channel.py` (unitarias) y `tests/test_dsp_cli_output_channel_contract.py` (CLI real + tenant falso en loopback; fixture solo-esquema `tests/fixtures/datasphere_cli_discovery_min.json`).
+**Estado: HOMOLOGADO EN LOCAL POR EL OWNER (2026-12-08, localhost:8082, Assessment real sobre el candidato `ae5f22cc`) y PUBLICADO por GO del owner** (rama `fix/datasphere-cli-output-channel` → PR contra `main`; el merge a `main` despliega solo en DigitalOcean). **Pendiente: homologación productiva del Assessment por el owner tras el deploy.** El código es el del candidato homologado; el único cambio posterior es esta actualización de estado. Código: `tools/catalog/DSP_CLI_Export_Lineage.py` (`DatasphereCli._run`). Pruebas: `tests/test_dsp_cli_output_channel.py` (unitarias) y `tests/test_dsp_cli_output_channel_contract.py` (CLI real + tenant falso en loopback; fixture solo-esquema `tests/fixtures/datasphere_cli_discovery_min.json`).
 
 ### Incidente y causa raíz (acreditada en producción)
 - Síntoma transversal: `PRECHECK_AUTH_ERROR` → `SPACE_ACCESS_FAILED` («Expected JSON but could not parse CLI output … objects analytic-models list --space CALIDAD --top 1»), con OAuth 200 y login OK. No tuvo relación causal con el Engine VanHaus (la adquisición es local al Hub; `/api/v1/capabilities` solo fija el transporte hacia el Engine).
