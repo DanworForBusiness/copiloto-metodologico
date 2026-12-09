@@ -211,7 +211,7 @@ Antes hablamos de la etapa de **Publicación** — el momento en que el dato se 
 {{section_meta: keywords="convención nombres, naming convention, convención de nombres datasphere, prefijo artefacto, nomenclatura datasphere, naming artefactos, nombre vista, nombre tabla, nombre objeto datasphere, SAP DSP EDB TXT API, notación camello, CamelCase datasphere, prefijo 1 2 3, cómo nombrar objetos, estándar nombres, convencion nombres danwor, prefijo de vista, prefijo de tabla, prefijo para una vista, que prefijo, qué prefijo, prefijo vista, prefijo tabla, como llamo, cómo llamo, como se llama, cómo se llama un objeto, llamar objeto, llamar una tabla, sufijo, sufijo PBI, sufijo power bi, sufijo _PBI, 3V, 2V, 1T, prefijo data flow, prefijo de data flow, nombre data flow"}}
 
 {{subtitle: no-gap}}
-> El patrón de nomenclatura Danwor garantiza trazabilidad, linaje y consistencia entre ambientes:
+> El patrón de nomenclatura Danwor garantiza trazabilidad, linaje y consistencia entre ambientes (al cierre, las consideraciones especiales para destinos generados automáticamente):
 
 ```<Capa><Artefacto><Variante>_<Origen>_<libreConLineamientosPosibles>```
 
@@ -239,16 +239,6 @@ Antes hablamos de la etapa de **Publicación** — el momento en que el dato se 
 - `H` — Jerarquia
 
 > Regla Danwor: la ingesta (`1`) mantiene el dato crudo como tabla remota o local. Si hay renombrado semántico, joins, limpieza, armonización o preparación, ya no es Capa 1: corresponde a Capa 2 o superior.
-
-{{callout: title="Excepción tecnológica: destino autogenerado" tone="note" icon="🧭"}}
-Algunos mecanismos generan el objeto destino y no permiten controlar su nombre. Por ejemplo, SAP documenta que un Replication Flow con origen REST nombra la tabla como `<conexión>_<acción>_<entidad>` y no admite renombrarla ni mapearla a una tabla existente. En ese caso:
-- La convención de capa 1 se mantiene y el objeto conserva su responsabilidad de Ingesta: dato crudo, sin transformar.
-- La excepción se documenta con evidencia del mecanismo, de su restricción, del rol arquitectónico del objeto y de su trazabilidad (qué flujo lo produce).
-- No se crean tablas, persistencias ni vistas de paso solo para reproducir el prefijo `1TR_`.
-- La capa 2 interviene únicamente si existe una responsabilidad real de armonización, normalización o consumo; sus objetos siguen la convención habitual.
-
-No es una autorización general para apartarse de la convención: aplica solo cuando el producto impide nombrar el destino. El nombre de la conexión, que se propaga al destino, se cuida desde [Configuración de Espacios](/modules/01_Arquitectura_y_Conectividad?pack={{pack}}#configuracion-de-espacios).
-{{/callout}}
 
 **Origen:** (sufijo de 3 letras, solo para capa de ingesta)
 
@@ -314,6 +304,17 @@ Una misma información puede exponerse de tres formas, y el naming lo refleja:
 Clave: el **shaping de negocio** (reagrupaciones, filtros, subsets) para un consumidor **sigue siendo Capa 3** — una capa de *ownership* por consumidor (`3V..._PBI`), gobernada y con dueño. La Capa 4 es solo el último eslabón **técnico e irreusable**; nunca una Capa 4 "vacía" por completitud.
 {{/callout}}
 
+### Destinos generados automáticamente
+
+La convención es obligatoria donde existe control del nombre técnico. Algunos mecanismos, en cambio, generan el objeto destino y no permiten nombrarlo: por ejemplo, un Replication Flow con origen REST nombra su tabla como `<conexión>_<acción>_<entidad>` (ver [Integración APIs REST](/modules/03_Integracion_y_Estrategia_de_Datos?pack={{pack}}#integracion-apis-rest)). En ese caso:
+
+- El destino conserva su nombre físico solo si la restricción del mecanismo está acreditada.
+- Su responsabilidad arquitectónica de capa 1 no desaparece: sigue siendo Ingesta, con el dato crudo y sin transformar.
+- La trazabilidad se mantiene documentando el mecanismo, su restricción y el flujo que produce el objeto.
+- No se crean tablas, copias ni vistas de paso exclusivamente para satisfacer la convención; la capa 2 interviene solo si existe una responsabilidad real de armonización, normalización o consumo, y sus objetos siguen la convención habitual.
+
+No es una autorización general para apartarse de la convención: aplica solo cuando el producto impide nombrar el destino.
+
 
 ## {dw-black}Modelado de {dw-gold}vistas
 {{section_meta: keywords="modelado de vistas, tipos vistas SQL, vista estándar, vista gráfica, table function, SQLScript, qué tipo de vista usar, cuándo usar vista gráfica, cuándo usar SQLScript, vista SQL datasphere, vistas datasphere, crear vista, SQL standard view, graphical view, qué vista elegir, expresividad mantenibilidad, preferencia SQL estándar Danwor, persistencia de vistas"}}
@@ -337,7 +338,7 @@ Cuando una transformación pueda resolverse adecuadamente tanto mediante una vis
 
 **Modelado, carga y optimización son decisiones distintas.** Para cargas, deltas o Python, continuar en [Flujos de Datos](#flujos-de-datos), donde se evalúan las alternativas aprobadas. Para acelerar o persistir una vista existente, revisar primero mediciones y restricciones de fuentes, parámetros, permisos y DAC. La persistencia de una vista no conduce automáticamente a Data Flow ni equivale a diseñar una carga a tabla.
 
-Para ubicar el modelo por responsabilidad y definir su consumo, consultar la [Sección 28 — Arquitectura por Capas: Guía Operativa](#arquitectura-por-capas-guia-operativa).
+Para ubicar el modelo por responsabilidad y definir su consumo, consultar la [Sección 30 — Arquitectura por Capas: Guía Operativa](#arquitectura-por-capas-guia-operativa).
 
 El Árbol de Decisión orienta normalmente en **dos preguntas**. Si falta definir la transformación, propone acordar entrada, salida y regla de negocio; si la necesidad es rendimiento/persistencia, propone diagnosticar la vista; si falta elegir modalidad, propone confirmar la aplicabilidad de SQL estándar o justificar la alternativa gráfica. La recomendación metodológica no certifica la compatibilidad de un objeto concreto ni sustituye una validación técnica.
 
@@ -347,7 +348,7 @@ El Árbol de Decisión orienta normalmente en **dos preguntas**. Si falta defini
 
 
 ## {dw-black}Flujos de {dw-gold}Datos
-{{section_meta: keywords="replication flow, data flow, transformation flow, flujos de datos datasphere, diferencia replication flow data flow transformation flow, carga delta, captura delta, delta capture, vista SQL en flujo de transformación, runtime HANA Spark, materializar tabla local, cuándo usar transformation flow, transformation flow vs data flow, tabla local delta, transformation flow HDLF, movimiento HANA HDLF, mover datos hacia HDLF, integración HANA data lake, flujo de transformación SQL, data flow no soporta delta, data flow HDLF, replication flow delta, qué flujo usar, primera ejecución replication flow, carga inicial histórica, lastRunTime, initial and delta REST, replication flow REST, detener replication flow, stop run replication flow, recuperación replication flow"}}
+{{section_meta: keywords="replication flow, data flow, transformation flow, flujos de datos datasphere, diferencia replication flow data flow transformation flow, carga delta, captura delta, delta capture, vista SQL en flujo de transformación, runtime HANA Spark, materializar tabla local, cuándo usar transformation flow, transformation flow vs data flow, tabla local delta, transformation flow HDLF, movimiento HANA HDLF, mover datos hacia HDLF, integración HANA data lake, flujo de transformación SQL, data flow no soporta delta, data flow HDLF, replication flow delta, qué flujo usar, primera ejecución replication flow, carga inicial histórica, detener replication flow, stop run replication flow, recuperación replication flow"}}
 {{section_exclude: "nombro, nombre, como se llama, cómo se llama, como llamo, cómo llamo, llamar objeto, prefijo, naming, convención, puntero delta, delta byelement, delta.byelement"}}
 {{support: Replication Flow="https://help.sap.com/docs/SAP_DATASPHERE/c8a54ee704e94e15926551293243fd1d/25e2bd7a70d44ac5b05e844f9e913471.html?locale=es-ES&version=LATEST" Data Flow="https://help.sap.com/docs/SAP_DATASPHERE/c8a54ee704e94e15926551293243fd1d/e30fd1417e954577baae3246ea470c3f.html?locale=es-ES&version=LATEST" Transformation Flow="https://help.sap.com/docs/SAP_DATASPHERE/c8a54ee704e94e15926551293243fd1d/f7161e6c20204672ac4a6d90c81762e4.html?locale=es-ES&version=LATEST" Comparativa oficial="https://help.sap.com/docs/SAP_DATASPHERE/c8a54ee704e94e15926551293243fd1d/34ae0a2ea6e94483b19f632a2843d56d.html?locale=en-US&version=LATEST"}}
 
@@ -372,11 +373,9 @@ La documentación oficial es explícita: Replication Flow y Transformation Flow 
 
 > Para adquisición de Replication Flow y captura de cambios (CDC) desde el sistema origen — puntero delta, ODP-CDS, Change_Type/Change_Date y la semántica de los cambios — ver [Extracción vía API Corporativa →](/modules/03_Integracion_y_Estrategia_de_Datos?pack={{pack}}#extraccion-via-api-corporativa) en el módulo 03.
 
-**Primera ejecución y delta.** El modo de carga declara qué ejecuta el flujo, no qué registros entrega el origen. Con un origen REST, SAP documenta un único modo, *Initial and Delta*, cuya incrementalidad depende de un filtro de la API que use el placeholder `${lastRunTime}`: en la primera ejecución ese placeholder toma un valor del año 2000, así que la carga inicial recupera todo el histórico que el filtro admita y conviene dimensionarla antes de correrla; sin ese filtro, cada ejecución delta vuelve a procesar todos los registros disponibles. Que el monitor registre operaciones delta no prueba que haya cambios: lo que cada ejecución trae depende del contrato del origen (ver los tres planos en [Extracción vía API Corporativa](/modules/03_Integracion_y_Estrategia_de_Datos?pack={{pack}}#extraccion-via-api-corporativa)), y en el Object Store los datos se consolidan con el merge.
+**Primera ejecución y delta.** El modo de carga declara qué ejecuta el flujo, no qué registros entrega el origen. La carga inicial recupera lo que el origen exponga para el alcance definido, así que conviene dimensionarla antes de correrla; y que el monitor registre operaciones delta no prueba que haya cambios: lo que cada ejecución trae depende del contrato del origen (ver los tres planos en [Extracción vía API Corporativa](/modules/03_Integracion_y_Estrategia_de_Datos?pack={{pack}}#extraccion-via-api-corporativa)). Las particularidades de un origen REST se tratan en [Integración APIs REST](/modules/03_Integracion_y_Estrategia_de_Datos?pack={{pack}}#integracion-apis-rest).
 
-**Recuperarse de una falla no es detener y volver a ejecutar.** La recuperación de la tabla de arriba se refiere a reanudar después de una falla. Detener un Replication Flow y ejecutarlo de nuevo puede implicar una carga inicial completa —Datasphere lo advierte al hacerlo—, con impacto en las referencias incrementales, el consumo del origen y el merge. Con origen REST, además, SAP no admite pausar, reanudar ni reintentar objetos individuales. Por eso el arranque, la detención y la recuperación se definen en la estrategia operativa del flujo.
-
-{{support: REST como fuente de Replication Flow="https://help.sap.com/docs/SAP_DATASPHERE/c8a54ee704e94e15926551293243fd1d/cc0fad818e9b4d409c43969195d3fd82.html?locale=en-US" Placeholders dinámicos="https://help.sap.com/docs/SAP_DATASPHERE/be5967d099974c69b77f4549425ca4c0/1e05f8338caf48c29c2a3440530f8255.html?locale=en-US"}}
+**Recuperarse de una falla no es detener y volver a ejecutar.** La recuperación de la tabla de arriba se refiere a reanudar después de una falla. Detener un Replication Flow y ejecutarlo de nuevo puede implicar una carga inicial completa —Datasphere lo advierte al hacerlo—, con impacto en las referencias incrementales, el consumo del origen y el merge. Por eso el arranque, la detención y la recuperación se definen en la estrategia operativa del flujo.
 
 ### Transformation Flow
 

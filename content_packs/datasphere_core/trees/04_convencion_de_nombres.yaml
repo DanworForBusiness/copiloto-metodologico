@@ -76,11 +76,11 @@ principles:
     fuente que el consultor ya esta nombrando. Solo se solicita una aclaracion cuando el contexto no permite determinarlo
     de forma inequivoca.'
 - id: generated_target_exception
-  rule: 'Excepcion tecnologica acotada: cuando un mecanismo genera el objeto destino de ingesta y no permite controlar
+  rule: 'La convencion es obligatoria donde existe control del nombre tecnico. Excepcion tecnologica acotada: cuando un mecanismo genera el objeto destino de ingesta y no permite controlar
     su nombre (por ejemplo, un Replication Flow con origen REST, que nombra la tabla <conexion>_<accion>_<entidad>
     y no admite renombrarla ni mapearla a una tabla existente), se conserva el nombre generado. La convencion de capa
     1 se mantiene y el objeto conserva su responsabilidad de ingesta. La excepcion requiere evidencia del mecanismo,
-    de su restriccion, del rol arquitectonico del objeto y de su trazabilidad. No se crean tablas, persistencias ni
+    de su restriccion, del rol arquitectonico del objeto y de su trazabilidad. No se crean tablas, copias ni
     vistas de paso solo para reproducir el prefijo 1TR_, y la capa 2 interviene solo si existe una responsabilidad
     real de armonizacion, normalizacion o consumo. No es una autorizacion general para apartarse de la convencion.'
 - id: operational_suffix

@@ -156,7 +156,7 @@ out_of_scope_redirect:
 {{section_meta: keywords="arquitectura datasphere, arquitectura de referencia, landscape SAP, sistemas fuente, sistemas origen, diagrama arquitectura, componentes datasphere, BW bridge, tablas remotas, tablas locales, data flows, replication flows, conexión SAP, fuentes SAP, fuentes no-SAP, Oracle SQL Server Azure, CDS views extractores, arquitectura BDC, business data cloud arquitectura, cómo conecta datasphere, qué sistemas conecta datasphere, fuente no SAP, fuentes no SAP, conectar fuente no SAP, origen no SAP, conectar Oracle, conectar SQL Server, conectar Azure"}}
 
 > Patrones de integración entre sistemas de origen y SAP Datasphere, clasificados por tipo de fuente y mecanismo de carga. Hacé click en un escenario para destacarlo en el diagrama.
-{{html_embed: ../assets/danwor-referencias-arquitectura.html height=660}}
+{{html_embed: ../assets/danwor-referencias-arquitectura.html height=775}}
 
 ## {dw-black}Coexistencia de {dw-gold}Paradigmas
 {{section_meta: keywords="HDLF, HANA Data Lake Files, que es HDLF, qué es HDLF, object store, HANA DB vs HDLF, HANA database vs HDLF, coexistencia de paradigmas, delta tables, parquet files, lakehouse HANA, storage HDLF, ciclo de vida HDLF, HANA in-memory vs object store, merge, merge table, merge task, inbound buffer, local table file, tabla local file, spark merge, datos no aparecen object store, data preview vacío, frecuencia merge, disponibilidad datos object store"}}
@@ -172,7 +172,10 @@ out_of_scope_redirect:
 | DEV-> QA-> PRD via transportes | Sin DEV-> QA-> PRD en storage |
 | Cross-Sharing nativo hacia espacios de negocio | Spark como motor de transformación |
 | Tipos de Datasphere (p. ej. `DecimalFloat`) | Tipos del archivo (Parquet/Delta): la adaptación del tipo a ese destino se decide al publicar |
-| Dato disponible al terminar la carga | Dato disponible después del merge del inbound buffer |
+| Persistencia en tablas de la base HANA (memoria o disco) | Persistencia en archivos de Local Tables (File) en el Object Store |
+| La carga escribe en la tabla destino | Los flujos escriben primero en un **inbound buffer** propio de cada tabla |
+| Sin paso de consolidación posterior | Un **merge** ejecutado con Apache Spark consolida el buffer en la tabla: automático desde el flujo, programado en una Task Chain o manual |
+| Dato disponible al terminar la carga | Dato disponible después del merge: Data Preview muestra solo los registros ya consolidados |
 
 <div class="paradigm-tags">
   <span class="paradigm-tag">📌 Lo que construimos hoy</span>
@@ -183,10 +186,8 @@ out_of_scope_redirect:
 Las capas Danwor (Ingesta, Armonización, Propagación, Consumo) no son una propiedad de HANA que se pierde al pasar a HDLF — aplican igual en ambos paradigmas, porque describen responsabilidad arquitectónica, no almacenamiento físico. Lo que sí cambia con el runtime es el tipo de dato: un tipo válido en HANA puede requerir una decisión de contrato al llegar a HDLF — ver [Del tipo del runtime al tipo del contrato](/modules/03_Integracion_y_Estrategia_de_Datos?pack={{pack}}#modelo-de-integracion-hibrido). En HDLF vas a encontrar también la terminología Bronze/Silver/Gold (propia del patrón Lakehouse) nombrando la misma responsabilidad; ver cómo se relacionan en el módulo 04 · Evolución de Arquitectura por Capas.
 {{/callout}}
 
-En el Object Store, la operación también cambia. Una Local Table (File) siempre captura delta: los flujos escriben primero en un **inbound buffer** (una carpeta propia de cada tabla) y los registros recién pasan a la tabla cuando una **tarea de merge**, ejecutada con Apache Spark, los consolida. Data Preview muestra solo esos registros activos.
-
 {{callout: title="Transferido no es disponible" tone="warn" icon="⏱️"}}
-Que un Replication Flow complete su carga no significa que los datos ya estén disponibles para consumo: mientras no corra el merge, la tabla no los refleja (KBA 3573719). La frecuencia del merge —automático desde el flujo, programado en una Task Chain o manual— es una decisión operativa que equilibra la latencia requerida con el consumo de Spark, y conviene definirla en el diseño, no descubrirla en producción.
+Que un flujo complete la transferencia hacia una Local Table (File) no significa que los datos ya estén disponibles para consumo: mientras no corra el merge, la tabla no los refleja (KBA 3573719). Su frecuencia equilibra la latencia requerida con el consumo de Spark y conviene definirla en el diseño, no descubrirla en producción.
 {{/callout}}
 
 ## {dw-black}Espacios & {dw-gold}Transportes
@@ -204,7 +205,7 @@ Que un Replication Flow complete su carga no significa que los datos ya estén d
 |---|---|---|
 | **Space Quota** | Dimensionar por caso — no usar valor genérico | La quota impacta directamente en el sizing del tenant; ajustar post-PoC |
 | **Source Language** | Definir explícitamente (ej: Spanish) | Datasphere es multi-idioma; los objetos semánticos importados se interpretan según el idioma del espacio destino |
-| **Nombre de Conexiones** | Usar nombres funcionales y estables: `S4`, `ECC`, `BW` (evitar codificar el ambiente, ej: `S4DEV`) | El ambiente ya queda implícito por el espacio y por los parámetros técnicos de la conexión (application server/endpoint). El criterio busca estandarización y evitar redundancia, no resolver una limitación de transporte. Si el nombre técnico de la conexión se propaga a objetos generados, mantenerlo corto y con el diferenciador al inicio: SAP documenta que, con origen REST, el Replication Flow nombra sus tablas destino como `<conexión>_<acción>_<entidad>` y trunca la conexión a 15 caracteres, lo que puede producir nombres duplicados ([ver Tipos de Conexión](/modules/03_Integracion_y_Estrategia_de_Datos?pack={{pack}}#tipos-de-conexion)) |
+| **Nombre de Conexiones** | Usar nombres funcionales y estables: `S4`, `ECC`, `BW` (evitar codificar el ambiente, ej: `S4DEV`) | El ambiente ya queda implícito por el espacio y por los parámetros técnicos de la conexión (application server/endpoint). El criterio busca estandarización y evitar redundancia, no resolver una limitación de transporte. Si el nombre de la conexión se propaga a objetos generados (por ejemplo, destinos de un origen REST), mantenerlo corto y con el diferenciador al inicio ([ver Integración APIs REST](/modules/03_Integracion_y_Estrategia_de_Datos?pack={{pack}}#integracion-apis-rest)) |
 | **Time Data Dimension** | Configurar en el espacio antes de crear modelos | Habilita el soporte nativo de dimensiones de tiempo en vistas analíticas |
 | **Schema Users** | Crear usuarios de base de datos a nivel espacio para consumo externo (ej: Power BI) | Los schema users están sujetos a DAC; requeridos para conexiones DirectQuery desde herramientas externas |
 

@@ -11,6 +11,7 @@
     --c2: var(--dw-purple);
     --c3: var(--dw-blue);
     --c4: var(--dw-teal);
+    --c5: var(--dw-orange);
   }
 
   .page-hero h1 { font-size: 38px; }
@@ -103,6 +104,8 @@
   .node-ds    { background: var(--dw-teal-50); border: 1px solid var(--dw-teal-200); color: var(--dw-teal-900); }
   .node-nosap { background: var(--dw-blue-50); border: 1px solid var(--dw-blue-200); color: var(--dw-blue-900); }
   .node-azure { background: #f0f9ff; border: 1px solid #7dd3fc; color: #0369a1; }
+  .node-saas  { background: var(--dw-orange-50); border: 1px solid var(--dw-orange-200); color: var(--dw-orange-900); }
+  .node-os    { background: #f8fafc; border: 1px solid #cbd5e1; color: #334155; }
 
   .sc-badge {
     display: inline-flex; align-items: center; justify-content: center;
@@ -113,12 +116,22 @@
   .sc-2 { background: var(--c2); color: #fff; }
   .sc-3 { background: var(--c3); color: #fff; }
   .sc-4 { background: var(--c4); color: #fff; }
+  .sc-5 { background: var(--c5); color: #fff; }
 
+  /* Columna Datasphere: bloque Datasphere (estira hasta la fila SaaS) + bloque Object Store
+     (HDLF) compacto, alineado con la caja SaaS de la columna de sistemas. */
+  .diag-right { display: flex; flex-direction: column; gap: 10px; }
   .ds-container {
     border: 1.5px solid var(--dw-teal-200); border-radius: var(--r-md);
     background: rgba(224,247,242,0.2); padding: 10px 12px;
-    height: 100%;
+    flex: 1;
   }
+  .os-container {
+    border: 1.5px solid #cbd5e1; border-radius: var(--r-md);
+    background: rgba(241,245,249,0.5); padding: 10px 12px;
+    display: flex; flex-direction: column;
+  }
+  .os-title { font-size: 10.5px; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 10px; }
   .ds-title { font-size: 10.5px; font-weight: 700; color: #0a6e57; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 10px; }
 
   .ds-inner-grid {
@@ -128,8 +141,14 @@
   .ds-col { display: flex; flex-direction: column; gap: 8px; }
   .node-ds-block {
     justify-content: center; text-align: center;
-    padding: 11px 8px; line-height: 1.3;
+    padding: 8px 8px; line-height: 1.25;
   }
+  .arrow-label {
+    font-size: 9.5px; font-weight: 700; letter-spacing: 0.3px;
+    paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round;
+    transition: opacity 0.2s;
+  }
+  .arrow-label.dimmed { opacity: 0.08; }
 
   /* ══════════════════════════════
      PREMIUM OUTBOUND
@@ -281,6 +300,7 @@
         <marker id="mh2" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#5c3fa3"/></marker>
         <marker id="mh3" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#1a73e8"/></marker>
         <marker id="mh4" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#0d9e75"/></marker>
+        <marker id="mh5" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#e8722a"/></marker>
         <marker id="mhds" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="rgba(13,43,69,0.22)"/></marker>
         <marker id="mhob" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#64748b"/></marker>
       </defs>
@@ -326,10 +346,19 @@
           </div>
         </div>
 
+        <div class="sys-box">
+          <div class="sys-box-title">SaaS</div>
+          <div class="node node-saas has-tip" id="n-ariba" onclick="activateScenario(5)">
+            <span>SAP Ariba</span>
+            <span class="sc-badge sc-5">5</span>
+            <div class="tip-content"><strong>SAP Ariba (SaaS, API REST)</strong><br>Expone sus datos mediante APIs REST: un Custom REST Connection Type y un Replication Flow los persisten como Local Tables (File) en el Object Store. Caso homologado; otros orígenes REST se validan con su propio contrato.</div>
+          </div>
+        </div>
+
       </div>
 
       <!-- RIGHT: Datasphere -->
-      <div>
+      <div class="diag-right" id="n-dscol">
         <div class="ds-container" id="n-dsbox">
           <div class="ds-title">Datasphere</div>
           <div class="ds-inner-grid">
@@ -343,6 +372,10 @@
               <div class="node node-ds node-ds-block has-tip" id="n-tb">Tablas<div class="tip-content"><strong>Tablas (locales)</strong><br>Datos persistidos dentro de Datasphere cuando no hay federación directa (p. ej. orígenes sin tabla remota).</div></div>
             </div>
           </div>
+        </div>
+        <div class="os-container" id="n-osbox">
+          <div class="os-title">Datasphere · Object Store (HDLF)</div>
+          <div class="node node-os node-ds-block has-tip" id="n-os">Local Tables (File)<div class="tip-content"><strong>Local Tables (File) — Object Store</strong><br>Persistencia en archivos de un espacio de archivos (HDLF). Los flujos escriben en un inbound buffer y el merge (Apache Spark) consolida los registros en la tabla: recién entonces quedan disponibles para consumo.</div></div>
         </div>
       </div>
 
@@ -417,6 +450,14 @@
       <div class="sc-body">Carga hacia Tablas locales. Sin federación directa — persistencia necesaria.</div>
     </div>
 
+    <div class="scenario-card" id="sc-card-5" style="--sc-color:var(--c5)" onclick="activateScenario(5)">
+      <div class="sc-head">
+        <div class="sc-num">5</div>
+        <div class="sc-title"><span class="sc-dashes">- -</span>Orígenes SaaS (SAP Ariba) vía API REST persisten sus resultados en el Object Store.</div>
+      </div>
+      <div class="sc-body">Custom REST Connection Type + Replication Flow hacia Local Tables (File), disponibles tras el merge.</div>
+    </div>
+
   </div>
 <script>
 'use strict';
@@ -434,6 +475,8 @@ const SCENARIOS = {
                { from:'n-sql',    to:'n-tr' }] },
   4: { color: '#0d9e75', dash: '5,4', marker: 'mh4',
        paths: [{ from:'n-azure',  to:'n-tb' }] },
+  5: { color: '#e8722a', dash: '6,4', marker: 'mh5',
+       paths: [{ from:'n-ariba',  to:'n-os', label:'HTTPS · REST' }] },
 };
 
 const DS_LINKS = [
@@ -445,11 +488,11 @@ const DS_LINKS = [
 ];
 
 // Premium outbound: Datasphere expone hacia plataformas corporativas (verticales,
-// de la capa de consumo hacia abajo). Vistas/Modelos → Data Products gobernados
-// (Databricks); Tablas → datalake replicado (AWS).
+// desde la columna Datasphere completa —HANA + Object Store— hacia abajo).
+// Vistas/Modelos → Data Products gobernados (Databricks); Tablas → datalake replicado (AWS).
 const OUTBOUND_LINKS = [
-  { from:'n-dsbox', to:'n-dbx' },
-  { from:'n-dsbox', to:'n-aws' },
+  { from:'n-dscol', to:'n-dbx' },
+  { from:'n-dscol', to:'n-aws' },
 ];
 
 let activeId = null;
@@ -482,7 +525,7 @@ function drawArrows() {
   const svg = document.getElementById('arrows-svg');
 
   // Clear all dynamic paths (keep <defs>)
-  Array.from(svg.querySelectorAll('path.arrow-path')).forEach(p => p.remove());
+  Array.from(svg.querySelectorAll('path.arrow-path, text.arrow-label')).forEach(p => p.remove());
   drawnPaths = {};
   dsPaths    = [];
 
@@ -527,6 +570,19 @@ function drawArrows() {
                                  cfg.color, cfg.dash, cfg.marker,
                                  `arrow-path sc-arrow-${sc}`);
       drawnPaths[sc].push(el);
+
+      // Etiqueta opcional del canal (p. ej. HTTPS · REST), sobre el punto medio del trazo.
+      if (p.label) {
+        const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        t.setAttribute('x', (x1 + x2) / 2);
+        t.setAttribute('y', (y1 + y2) / 2 - 6);
+        t.setAttribute('text-anchor', 'middle');
+        t.setAttribute('fill', cfg.color);
+        t.classList.add('arrow-label', `sc-arrow-${sc}`);
+        t.textContent = p.label;
+        svg.appendChild(t);
+        drawnPaths[sc].push(t);
+      }
     });
   });
 }

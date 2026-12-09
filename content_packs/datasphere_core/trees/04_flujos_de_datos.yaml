@@ -390,6 +390,7 @@ leaves:
       - "Verificá sobre qué campo opera el filtro temporal del origen: uno sobre la fecha de alta recupera nuevas altas, no modificaciones de registros existentes."
       - "Delta Only (Confluent) se elige cuando el histórico ya se cargó por otro medio."
       - "En el Object Store, los datos transferidos se reflejan en la tabla después del merge (ver módulo 01 · Coexistencia de Paradigmas)."
+      - "Criterios del patrón REST (orquestar vs. ingestar, contrato de la API, nombre del destino): módulo 03 · Integración APIs REST."
     post_actions:
       mode: resolved
       next_steps:
