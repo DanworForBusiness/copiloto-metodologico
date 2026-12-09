@@ -272,7 +272,7 @@
     </nav>
     <div class="cart-grid"{% if E %} data-ct-grid{% endif %}>
     {% for sec in edition.sections %}{% set meta = svc.SECTION_BY_KEY[sec.key] %}
-      {% set show = E or sec['items'] or meta.kind == 'birthdays' or (meta.kind == 'links' and links) %}
+      {% set show = E or sec['items'] or meta.kind == 'birthdays' or (meta.kind == 'links' and (links or visual_links)) %}
       {% if show %}
       {#- Distribución horizontal: en una sección general SIN ancho completo, si algún contenido va «a la derecha del anterior», la sección
           ocupa la fila (la siguiente baja, en orden: nunca se solapan) y sus contenidos van en dos columnas (`.duo`, pos-left/right/full). -#}

@@ -778,6 +778,8 @@ def media_allowed(media_id: str, user: dict | None) -> bool:
             return True
     if any(ph.get("id") == media_id for a in svc.institutional().get("albums") or [] for ph in a.get("photos") or []):
         return True
+    if any(v.get("image") == media_id for v in svc.site_visual_links()):          # accesos visuales: globales, los ve todo lector del portal
+        return True
     me, mod = social.uid(user or {}), social.is_moderator(user)
     for post in social.list_posts():
         if post.get("image") == media_id and (social.post_state(post) == "published" or mod or post.get("author") == me):

@@ -267,10 +267,13 @@ label.f span.h{font-weight:400;color:var(--muted);font-size:12px}
 .lnk{display:flex;gap:10px;align-items:center;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--surface);text-decoration:none;color:var(--text);font-weight:600;font-size:13px;min-width:0}
 .lnk:hover{border-color:var(--gold)}
 /* Accesos visuales: flyers en grilla de 3 (2 y 1 en pantallas chicas), mismo tamaño, imagen completa sin recorte ni textos encima. */
-.vlinks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
-.vlink{display:block;border-radius:var(--r);overflow:hidden;border:1px solid var(--line);background:var(--surface);transition:border-color .15s,transform .15s}
-.vlink:hover,.vlink:focus-visible{border-color:var(--gold);transform:translateY(-2px)}
-.vlink img{display:block;width:100%;height:auto;aspect-ratio:1/1;object-fit:contain}
+/* Accesos visuales: cada flyer se muestra en SU proporción natural (sin encuadre cuadrado, sin marco ni fondo de tarjeta → sin márgenes
+   arriba/abajo). Las esquinas/sombra las aporta el propio diseño; el hover sigue la silueta de la imagen (drop-shadow) y el foco de teclado queda visible. */
+.vlinks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px;align-items:start}
+.vlink{display:block;line-height:0;border-radius:var(--r);transition:transform .15s,filter .15s}
+.vlink:hover{transform:translateY(-2px);filter:drop-shadow(0 4px 10px rgba(0,0,0,.18))}
+.vlink:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+.vlink img{display:block;width:100%;height:auto}
 @media (max-width:900px){.vlinks{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:560px){.vlinks{grid-template-columns:minmax(0,1fr)}}
 .lnk small{display:block;font-weight:500;color:var(--muted);font-size:11px}
