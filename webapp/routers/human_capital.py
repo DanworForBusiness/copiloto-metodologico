@@ -126,7 +126,7 @@ from webapp.services import (
     profile_document_validation, profile_import_service, sharepoint_graph_diagnostics,
 )
 from webapp.services import cv_history_acceptance, cv_history_drafts, cv_history_import, cv_history_import_exec, cv_history_inventory, cv_history_manifest, cv_history_pilot, cv_history_review
-from webapp.services import cv_inbox
+from webapp.services import candidate_eligibility, cv_inbox
 from webapp.services import human_capital_contact, human_capital_export, human_capital_profile_send as profile_send, human_capital_share, profile_consolidation_service
 from webapp.services import notifications
 from webapp.services import human_capital_contact_send as contact_send
@@ -1342,6 +1342,89 @@ def human_capital_profiles_share_dialog(request: Request, profile_ids: list[str]
                  "max_profiles": human_capital_share.MAX_SHARE_PROFILES, "directory_enabled": profile_send.recipients_enabled(),
                  "recipient_provider": profile_send.recipient_provider(), "max_recipients": profile_send.MAX_RECIPIENTS,
                  "send_enabled": notifications.enabled(), "send_disabled_message": profile_send.DISABLED_MESSAGE},
+        headers=_NO_STORE,
+    )
+
+
+def _preselect_ids(profile_ids: list[str]) -> list[str]:
+    """Ids de la selección (orden estable, sin vacíos ni repetidos). El navegador solo manda ids; nombres y elegibilidad se resuelven en servidor."""
+    out: list[str] = []
+    for pid in profile_ids or []:
+        pid = str(pid or "").strip()
+        if pid and pid not in out:
+            out.append(pid)
+    return out
+
+
+def _preselect_candidates_view(profile_ids: list[str]) -> tuple[list[dict], list[dict]]:
+    """(candidatos vigentes, «No reconsiderar») de la selección, para el encabezado del selector. Los que ya no existen se omiten (el servicio igual los rechaza al incorporar)."""
+    shown, blocked = [], []
+    for pid in profile_ids:
+        profile = human_capital_service.get_profile(pid)
+        if not profile or profile.get("deleted_at"):
+            continue
+        item = {"profile_id": pid, "name": " ".join(p for p in (str(profile.get("first_name") or "").strip(), str(profile.get("last_name") or "").strip()) if p) or "Candidato"}
+        shown.append(item)
+        if candidate_eligibility.blocked_reason(profile):
+            blocked.append(item)
+    return shown, blocked
+
+
+@router.post("/cchh/candidatos/preseleccionar", response_class=HTMLResponse, include_in_schema=False)
+def human_capital_profiles_preselect_dialog(request: Request, profile_ids: list[str] = Form([])):
+    """«Preseleccionar» (Candidatos → ficha o selección múltiple): contenido del diálogo con las búsquedas de destino (activas y gestionadas por CCHH, MISMA condición con la que el detalle de la
+    búsqueda ofrece «Agregar candidato»). Solo lectura: abrirlo no incorpora a nadie. POST con SOLO ids, mismo origen obligatorio."""
+    redirect = _require_human_capital_session(request)
+    if redirect is not None:
+        return redirect
+    if not same_origin_guard.is_same_origin_write(request):
+        raise HTTPException(403, "Origen no permitido")
+    ids = _preselect_ids(profile_ids)
+    candidates, blocked = _preselect_candidates_view(ids)
+    error = None
+    try:
+        busquedas = human_capital_service.busquedas_for_preselection([c["profile_id"] for c in candidates])
+    except _BUSQUEDA_SHELL_ERRORS:
+        busquedas, error = [], "No pudimos leer las búsquedas en este momento. Reintentá en unos minutos."
+    return templates.TemplateResponse(
+        request=request, name="partials/human_capital_preselect_dialog_content.html",
+        context={"mode": "picker", "candidates": candidates, "blocked": blocked, "busquedas": busquedas, "error": error},
+        headers=_NO_STORE,
+    )
+
+
+@router.post("/cchh/candidatos/preseleccionar/{busqueda_id}", response_class=HTMLResponse, include_in_schema=False)
+def human_capital_profiles_preselect_apply(request: Request, busqueda_id: str, profile_ids: list[str] = Form([])):
+    """Incorpora la selección a la búsqueda elegida con la MISMA operación que «Agregar candidato» del detalle de la búsqueda (`add_candidate_to_busqueda`, mismo actor y mismo evento de
+    actividad). No duplica: quien ya tiene postulación activa se informa como «ya asociado». Devuelve el resultado en el mismo diálogo."""
+    redirect = _require_human_capital_session(request)
+    if redirect is not None:
+        return redirect
+    if not same_origin_guard.is_same_origin_write(request):
+        raise HTTPException(403, "Origen no permitido")
+    ids = _preselect_ids(profile_ids)
+    error, result = None, None
+    if not ids:
+        error = "No hay candidatos seleccionados."
+    else:
+        try:
+            result = human_capital_service.preselect_candidates(busqueda_id, ids, actor=_pipeline_actor(request))
+        except busqueda_repository.BusquedaNotFoundError:
+            error = "La búsqueda elegida ya no existe."
+        except busqueda_repository.BusquedaInvalidTransitionError as exc:
+            error = str(exc)
+        except _BUSQUEDA_SHELL_ERRORS:
+            error = "No pudimos leer la búsqueda en este momento. Reintentá en unos minutos."
+    if result is not None:
+        for _ in result["added"] + result["already"]:
+            _log_cchh(request, "cchh.candidate_added", outcome=OUTCOME_SUCCESS)
+        for _ in result["rejected"]:
+            _log_cchh(request, "cchh.candidate_added", outcome=OUTCOME_REJECTED)
+        for _ in result["failed"]:
+            _log_cchh(request, "cchh.candidate_added", outcome=OUTCOME_FAILED)
+    return templates.TemplateResponse(
+        request=request, name="partials/human_capital_preselect_dialog_content.html",
+        context={"mode": "result", "result": result, "error": error, "busqueda_id": busqueda_id, "profile_ids": ids},
         headers=_NO_STORE,
     )
 

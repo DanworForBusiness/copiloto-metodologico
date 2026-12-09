@@ -49,6 +49,7 @@
   <div id="hc-download-content"></div>
 </dialog>
 <script src="{{ url_for('static', path='human_capital_candidates_download.js') }}?v={{ static_version }}" defer></script>
+{% include "partials/human_capital_preselect_dialog.html" %}
 
 {# CSS propio de la vertical (ver human_capital.css) — MISMO mecanismo que
    commercial.css/reporting.css: base.html solo carga los stylesheets del

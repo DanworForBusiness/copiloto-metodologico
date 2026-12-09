@@ -5,7 +5,7 @@
      localStorage). Persiste entre páginas y filtros: el panel del listado se reemplaza entero en cada filtro/orden/página (HTMX), así que el estado vive AFUERA del fragmento y
      después de cada swap se re-marcan las casillas visibles.
    · Casilla de encabezado: selecciona/deselecciona SOLO las filas de la página visible; es tri-estado (marcada / indeterminada / vacía).
-   · Barra contextual (oculta con 0 seleccionados; el desplazamiento al aparecer/desaparecer se compensa para no desviar el clic siguiente): contador, «Compartir perfiles», «Descargar CVs» y «✕ Limpiar» (el mismo componente que el de los filtros).
+   · Barra contextual (oculta con 0 seleccionados; el desplazamiento al aparecer/desaparecer se compensa para no desviar el clic siguiente): contador, «Preseleccionar», «Compartir perfiles», «Descargar CVs» y «✕ Limpiar» (el mismo componente que el de los filtros).
    · «Compartir perfiles»: pide al servidor (POST, solo ids) el contenido del diálogo —nombres y rutas de las FICHAS resueltos en servidor— y arma el mensaje con el origen del
      propio navegador. «Copiar mensaje» es una acción explícita del usuario que no registra nada; «Enviar» manda el correo institucional tras una confirmación explícita.
 
@@ -22,6 +22,7 @@
   var MAX_STORED = 2000;
   var MAX_SHARE = 25;
   var SHARE_URL = "/cchh/candidatos/compartir";
+  var PRESELECT_URL = "/cchh/candidatos/preseleccionar";              // «Preseleccionar»: selector de búsquedas (sin tope propio: el límite de Compartir/Descargar es de OTRA operación)
   var DIRECTORY_URL = "/cchh/candidatos/compartir/destinatarios";       // búsqueda EN VIVO del directorio (token delegado)
   var SEND_URL = "/cchh/candidatos/compartir/enviar";                   // envío MANUAL por el buzón institucional
   var CATALOG_URL = "/cchh/candidatos/compartir/catalogo";              // proveedor transitorio «allowlist»: catálogo una vez por apertura
@@ -125,6 +126,8 @@
         consolidate.disabled = total !== 2;                                                    // «Consolidar perfiles» (solo el dueño): exactamente dos
         consolidate.setAttribute("title", total === 2 ? "" : "Seleccioná exactamente dos perfiles para consolidar");
       }
+      var preselect = bar.querySelector("[data-hc-preselect-open]");
+      if (preselect) preselect.disabled = total === 0;
       var share = bar.querySelector("[data-hc-share-open]");
       if (share) {
         share.disabled = total === 0 || total > MAX_SHARE;
@@ -420,6 +423,28 @@
       });
   }
 
+  // «Preseleccionar»: pide al servidor (POST, solo ids) el selector de búsquedas en el diálogo `#hc-preselect-dialog`. El contenido trae sus propias acciones HTMX (incorporar → resultado en el
+  // mismo diálogo), por eso se procesa con `htmx.process` tras inyectarlo. La incorporación la hace el servidor con la operación existente de Búsquedas.
+  function openPreselect(doc, win, store) {
+    var content = doc.getElementById("hc-preselect-content"), dialog = doc.getElementById("hc-preselect-dialog");
+    if (!content || !dialog || store.size() === 0) return;
+    function show(html) { content.innerHTML = html; if (win.htmx && win.htmx.process) win.htmx.process(content); if (dialog.showModal && !dialog.open) dialog.showModal(); }
+    var body = store.ids().map(function (id) { return "profile_ids=" + encodeURIComponent(id); }).join("&");
+    win.fetch(PRESELECT_URL, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: body })
+      .then(function (res) {
+        if (res.redirected || res.status === 401) throw new Error("session");
+        if (!res.ok) throw new Error("http");
+        return res.text();
+      })
+      .then(show)
+      .catch(function (err) {
+        show('<div class="dw-confirm__body"><h2 class="dw-confirm__title" id="hc-preselect-title">Preseleccionar en una búsqueda</h2><p class="dw-confirm__msg"></p></div>' +
+             '<div class="dw-confirm__actions"><form method="dialog"><button type="submit" class="btn-secondary">Cerrar</button></form></div>');
+        var p = content.querySelector(".dw-confirm__msg");
+        if (p) p.textContent = err && err.message === "session" ? "Tu sesión venció. Volvé a ingresar y repetí la acción." : "No se pudieron cargar las búsquedas. Reintentá en unos instantes.";
+      });
+  }
+
   // «Consolidar perfiles»: POST de SOLO los dos ids (no viajan por la URL) a la pantalla de comparación. El servidor valida permiso y cantidad.
   function openConsolidation(doc, store) {
     if (store.size() !== 2) return;
@@ -468,7 +493,7 @@
       if (t && t.matches && t.matches("[data-share-search]") && shareState.directoryEnabled && (t.value || "").trim().length >= MIN_QUERY) runSearch(doc, win);
     });
     doc.addEventListener("click", function (event) {
-      var t = event.target, el = t && t.closest ? t.closest("[data-hc-clear-selection], [data-hc-share-open], [data-hc-consolidate-open], [data-share-copy], [data-share-pick], [data-share-chip-remove], [data-share-send]") : null;
+      var t = event.target, el = t && t.closest ? t.closest("[data-hc-clear-selection], [data-hc-share-open], [data-hc-preselect-open], [data-hc-consolidate-open], [data-share-copy], [data-share-pick], [data-share-chip-remove], [data-share-send]") : null;
       if (!el) {
         var results = shareField(doc, "data-share-results");                                        // clic fuera del selector: cierra el desplegable
         if (results && !results.hidden && !(t && t.closest && t.closest("[data-share-recipients]"))) showResults(doc, false);
@@ -486,6 +511,7 @@
       if (el.hasAttribute("data-hc-consolidate-open")) { openConsolidation(doc, store); return; }
       if (el.hasAttribute("data-hc-clear-selection")) { store.clear(); syncUI(doc, store); return; }
       if (el.hasAttribute("data-hc-share-open")) { openShare(doc, win, store); return; }
+      if (el.hasAttribute("data-hc-preselect-open")) { openPreselect(doc, win, store); return; }
       if (el.hasAttribute("data-share-copy")) {
         var what = el.getAttribute("data-share-copy"), failed = function () { status(doc, "No se pudo copiar: seleccioná el texto y copialo a mano."); };
         var model = resolveShare(shareState.items, shareState.choice);

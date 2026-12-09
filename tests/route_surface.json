@@ -234,6 +234,8 @@
   "POST /cchh/candidatos/importar/confirm",
   "POST /cchh/candidatos/importar/preview",
   "POST /cchh/candidatos/nuevo",
+  "POST /cchh/candidatos/preseleccionar",
+  "POST /cchh/candidatos/preseleccionar/{busqueda_id}",
   "POST /cchh/candidatos/{profile_id}/documentos",
   "POST /cchh/candidatos/{profile_id}/documentos/retry-commit",
   "POST /cchh/candidatos/{profile_id}/documentos/retry-upload",

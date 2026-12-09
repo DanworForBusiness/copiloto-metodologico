@@ -1,0 +1,21 @@
+{# Buscador EN VIVO de los selectores en diálogo (`[data-picker-q]` filtra las filas `[data-picker-row]` de SU `<dialog>` por `data-search`; `[data-picker-empty]` = sin coincidencias).
+   Fuente ÚNICA: la usan «Agregar candidato desde el Banco» (detalle de la búsqueda) y «Preseleccionar» (Candidatos). Wiring global delegado, una sola vez por página. #}
+    <script>
+    (function () {
+      if (window.__hcPickerWired) return;       // el cuerpo del detalle se re-renderiza por HTMX: un único wiring global (delegado)
+      window.__hcPickerWired = true;
+      var norm = window.dwSearchFold || function (v) { return String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(/\s+/).filter(Boolean).join(" "); };   // MISMA normalización que el servidor (`search_text.fold`): sin mayúsculas ni tildes
+      document.addEventListener("input", function (ev) {
+        var input = ev.target.closest && ev.target.closest("[data-picker-q]");
+        if (!input) return;
+        var dlg = input.closest("dialog"), q = norm(input.value), shown = 0;
+        dlg.querySelectorAll("[data-picker-row]").forEach(function (row) {
+          var ok = !q || (row.getAttribute("data-search") || "").indexOf(q) !== -1;
+          row.hidden = !ok;
+          if (ok) shown += 1;
+        });
+        var empty = dlg.querySelector("[data-picker-empty]");
+        if (empty) empty.hidden = shown !== 0;
+      });
+    })();
+    </script>

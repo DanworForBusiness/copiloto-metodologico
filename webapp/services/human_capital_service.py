@@ -83,6 +83,7 @@ __all__ = [
     "observe_solicitud", "take_solicitud", "get_solicitud_view", "list_solicitudes_view", "solicitud_view",
     "list_busquedas_gestionadas", "resumen_solicitudes",
     "profiles_available_for_busqueda", "busqueda_candidates_view",
+    "busquedas_for_preselection", "preselect_candidates",
     "validate_source_for_import",
     "list_entrevistas", "get_entrevista", "create_entrevista_manual", "update_entrevista",
     "marcar_entrevista_no_concretada", "delete_entrevista", "entrevista_view", "list_entrevistas_view",
@@ -1270,6 +1271,70 @@ def add_candidate_to_busqueda(busqueda_id: str, profile_id: str, *, actor: str |
     if reason:
         raise CandidateNotEligibleError(reason)
     return busqueda_repository.add_candidate(busqueda_id, profile_id, actor=actor, names=_candidate_display_name)
+
+
+def _active_profile_ids(busqueda: dict) -> set[str]:
+    """Profiles con postulación ACTIVA (no finalizada) en la búsqueda: MISMO criterio de «ya está» que `busqueda_repository.add_candidate` usa para no duplicar."""
+    return {a.get("profile_id") for a in busqueda.get("candidatos", []) if a.get("etapa") != busqueda_repository.ETAPA_FINAL}
+
+
+def busqueda_accepts_candidates(busqueda: dict | None) -> bool:
+    """Una búsqueda admite «Asociar al proceso» si está activa y CCHH la gestiona: MISMA condición con la que el detalle de la búsqueda ofrece «Agregar candidato» (`estado == 'activo'` + solicitud
+    gestionable); el repositorio además rechaza las no gestionables (`_require_managed`)."""
+    return bool(busqueda) and busqueda.get("estado") == "activo" and busqueda_repository.es_gestionada(busqueda)
+
+
+def busquedas_for_preselection(profile_ids: list[str]) -> list[dict]:
+    """«Preseleccionar» desde Candidatos: búsquedas de destino disponibles (activas y gestionadas por CCHH), cada una con cuántos de `profile_ids` ya tienen postulación activa en ella. Solo lectura."""
+    ids = set(profile_ids)
+    out = []
+    for b in list_busquedas_gestionadas():
+        if not busqueda_accepts_candidates(b):
+            continue
+        haystack = " ".join(str(b.get(k) or "") for k in ("nombre_puesto", "area_departamento", "area_consultora", "descripcion"))
+        out.append({**b, "ya_incluidos": len(ids & _active_profile_ids(b)), "search": search_text.fold(haystack)})
+    out.sort(key=lambda b: str(b.get("nombre_puesto") or "").lower())
+    return out
+
+
+_PRESELECT_STORAGE_ERRORS = (busqueda_repository.BusquedaStorageError, busqueda_repository.BusquedaRemoteOutcomeUnknownError)
+
+
+def preselect_candidates(busqueda_id: str, profile_ids: list[str], *, actor: str | None = None) -> dict:
+    """Incorpora `profile_ids` a la búsqueda con EXACTAMENTE la operación de «Agregar candidato» del detalle (`add_candidate_to_busqueda`: elegibilidad, estado inicial Preselección, historial y
+    no-duplicación los decide ese contrato). Este helper solo recorre la selección y clasifica el resultado de cada uno: `added` / `already` (ya tenía postulación activa) / `rejected` (no elegible o
+    inexistente, con su motivo) / `failed` (fallo de persistencia). Una búsqueda inexistente o que no admite candidatos se rechaza ANTES de tocar nada. No crea estado propio de «preselección»."""
+    busqueda = busqueda_repository.get(busqueda_id)
+    if busqueda is None:
+        raise busqueda_repository.BusquedaNotFoundError(f"La búsqueda {busqueda_id} no existe.")
+    if not busqueda_accepts_candidates(busqueda):
+        raise busqueda_repository.BusquedaInvalidTransitionError("La búsqueda elegida no admite nuevos candidatos (está cerrada o todavía no fue tomada en gestión).")
+    result = {"busqueda": busqueda, "added": [], "already": [], "rejected": [], "failed": []}
+    seen: set[str] = set()
+    for pid in profile_ids:
+        pid = str(pid or "").strip()
+        if not pid or pid in seen:
+            continue
+        seen.add(pid)
+        name = _candidate_display_name(pid) or "Candidato no disponible"
+        if pid in _active_profile_ids(busqueda):
+            result["already"].append({"profile_id": pid, "name": name})
+            continue
+        try:
+            busqueda = add_candidate_to_busqueda(busqueda_id, pid, actor=actor)
+        except CandidateNotEligibleError as exc:
+            result["rejected"].append({"profile_id": pid, "name": name, "reason": str(exc)})
+        except ValueError as exc:
+            result["rejected"].append({"profile_id": pid, "name": name, "reason": str(exc)})
+        except busqueda_repository.BusquedaInvalidTransitionError as exc:
+            result["failed"].append({"profile_id": pid, "name": name, "reason": str(exc)})
+        except _PRESELECT_STORAGE_ERRORS:
+            result["failed"].append({"profile_id": pid, "name": name, "reason": "No se pudo guardar la incorporación. Reintentá en unos minutos."})
+            busqueda = busqueda_repository.get(busqueda_id) or busqueda
+        else:
+            result["added"].append({"profile_id": pid, "name": name})
+    result["busqueda"] = busqueda
+    return result
 
 
 def remove_application(busqueda_id: str, application_id: str, *, actor: str | None = None) -> dict:
