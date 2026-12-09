@@ -208,6 +208,15 @@ class DatasphereCliError(RuntimeError):
     pass
 
 
+class DatasphereCliOutputError(DatasphereCliError):
+    """El CLI terminó pero su RESULTADO no es interpretable (archivo ausente/vacío/inválido/truncado, salida no UTF-8, salida ilegible).
+
+    NO es un error de autenticación ni de autorización: quien clasifica por causa (p. ej. ``authorization_preflight``) debe propagarlo
+    con su código y no reetiquetarlo como PRECHECK_AUTH_*. ``code`` es estable y lo expone ``classify_cli_error`` (conectividad).
+    """
+    code = "CLI_OUTPUT_UNPARSEABLE"
+
+
 class ExtractionIncompleteError(DatasphereCliError):
     """La extracción tuvo fallos de lectura o de listado (o violó un invariante de completitud): jamás se publica. ``failures``: ``[{kind, object_type, technical_name, code}]``."""
 
@@ -378,6 +387,47 @@ def resolve_datasphere_cli_launcher(project_root: Path) -> DatasphereCliLauncher
     )
 
 
+# Avisos informativos que @sap/cli-core escribe en STDOUT (``output()`` == ``console.log``) junto al resultado. Con ``--output <archivo>`` el
+# resultado viaja por otro canal y estos avisos son solo diagnóstico. Catálogo CERRADO, extraído del código de cli-core 2026.19.0; solo
+# ``CLI_OUTDATED`` está además acreditado en producción (Hub/DO, tenant Biogénesis QA, CLI 2026.20.0). Se registran por CÓDIGO: el texto no se propaga.
+CLI_KNOWN_NOTICES: tuple[tuple[str, "re.Pattern[str]"], ...] = (
+    ("CLI_OUTDATED", re.compile(r"^Your local CLI installation is outdated\. Run 'npm install .+@latest \[-g\]' to update$")),
+    ("CACHE_OUTDATED", re.compile(r"^Your local CLI cache is outdated\. Run '.+ config cache init' to update$")),
+    ("DISCOVERY_INVALID", re.compile(r"^Warning: The discovery document contains invalid data\. Some commands may not work correctly\.$")),
+    ("NODE_VERSION", re.compile(r"^WARNING: the current node version \S+ does not satisfy the required node version .+")),
+    ("DEPRECATED_PROPERTIES", re.compile(r"^WARNING: the following properties are deprecated:")),
+    ("DEPRECATED_COMMAND", re.compile(r"^WARNING: The command '.+' is deprecated")),
+    ("PACKAGE_DEPRECATED", re.compile(r"^WARNING: This package has been deprecated")),
+    ("UNKNOWN_TOKEN", re.compile(r"^WARNING: You are using an access token which is not known to the tenant")),
+)
+_CLI_OUTPUT_FLAG = "--output"
+_HTTP_STATUS_RE = re.compile(r"\b(?:Request failed with|status code)\s+(\d{3})\b")      # formatos EXACTOS de HTTP de error: «Request failed with 403 Forbidden» (cli-core, solo con --verbose) y «…status code 403» (axios). Sin --verbose el CLI emite solo «Failed to <comando>» y NO expone el estado
+
+
+def classify_cli_stdout(stdout: str | None) -> tuple[dict[str, int], int]:
+    """Clasifica el stdout del CLI (canal de diagnóstico): ``({código_de_aviso_conocido: ocurrencias}, líneas_desconocidas)``.
+
+    Solo devuelve CÓDIGOS y conteos: jamás el texto de una línea. El aviso de propiedades deprecadas es multilínea (continuación con tabulador).
+    """
+    known: dict[str, int] = {}
+    unknown = 0
+    in_deprecated_block = False
+    for raw_line in (stdout or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        code = next((c for c, rx in CLI_KNOWN_NOTICES if rx.match(line)), None)
+        if code is not None:
+            known[code] = known.get(code, 0) + 1
+            in_deprecated_block = code == "DEPRECATED_PROPERTIES"
+        elif in_deprecated_block and raw_line[:1] == "\t":
+            continue
+        else:
+            in_deprecated_block = False
+            unknown += 1
+    return known, unknown
+
+
 # Flags del CLI cuyo VALOR es sensible: nunca deben aparecer en mensajes de error/excepciones.
 _SENSITIVE_CLI_FLAGS = frozenset({"--client-secret", "--access-token", "--refresh-token", "--code", "--passcode"})
 
@@ -463,6 +513,9 @@ class DatasphereCli:
             self.env = os.environ.copy()
             self.env["HOME"] = str(self.home_dir)
         self.launcher = launcher or resolve_datasphere_cli_launcher(self.project_root)
+        self.cli_notices: dict[str, int] = {}                # avisos informativos conocidos del stdout del CLI: código → ocurrencias (sin texto)
+        self.cli_unknown_stdout_lines = 0                    # líneas de stdout no reconocidas (conteo; el texto se omite)
+        self._cli_notices_said: set[str] = set()
 
     def _invoke_cli(self, args: list[str], *, timeout: float | None = None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         # `timeout` es OPT-IN (default None = comportamiento histórico idéntico: subprocess.run(timeout=None)).
@@ -488,7 +541,7 @@ class DatasphereCli:
         except UnicodeDecodeError as exc:
             # POSIX decodifica la salida en el hilo principal y la excepción llega acá (en Windows falla el hilo lector y `_run` ve
             # stdout=None). Evidencia directa: la salida NO es UTF-8 válido. Se clasifica sin arrastrar los bytes ni el argv crudo.
-            raise DatasphereCliError(
+            raise DatasphereCliOutputError(
                 f"CLI_OUTPUT_DECODE_FAILED - La salida del comando no es UTF-8 válido (byte {exc.start}): {' '.join(redact_cli_argv(cmd))}"
             ) from None
         except OSError as exc:
@@ -514,7 +567,7 @@ class DatasphereCli:
             except subprocess.TimeoutExpired:
                 timed_out = True
             except UnicodeDecodeError as dec_exc:
-                raise DatasphereCliError(
+                raise DatasphereCliOutputError(
                     f"CLI_OUTPUT_DECODE_FAILED - La salida del comando no es UTF-8 válido (byte {dec_exc.start}): "
                     f"{' '.join(redact_cli_argv(fallback_cmd))}"
                 ) from None
@@ -528,6 +581,21 @@ class DatasphereCli:
         assert timed_out
         raise subprocess.TimeoutExpired(redact_cli_argv(cmd), timeout)
 
+    def _note_cli_stdout(self, stdout: str | None) -> None:
+        """Registra el stdout del CLI como DIAGNÓSTICO (no es canal de datos con ``--output``): avisos conocidos por código y texto
+        desconocido como advertencia no fatal. Nunca propaga el texto de una línea (solo códigos y conteos); una vez por instancia y código."""
+        known, unknown = classify_cli_stdout(stdout)
+        for code in known:
+            self.cli_notices[code] = self.cli_notices.get(code, 0) + known[code]
+            if code not in self._cli_notices_said:
+                self._cli_notices_said.add(code)
+                _say(f"Aviso del CLI de Datasphere (informativo): {code}")
+        if unknown:
+            self.cli_unknown_stdout_lines += unknown
+            if "UNRECOGNIZED" not in self._cli_notices_said:
+                self._cli_notices_said.add("UNRECOGNIZED")
+                _say("Aviso del CLI de Datasphere: salida informativa no reconocida (texto omitido; el resultado se leyó del archivo del CLI)")
+
     def _run(self, args: list[str], *, expect_json: bool = False, timeout: float | None = None) -> Any:
         family: str | None = None
         operation = args[0] if args else "unknown"
@@ -540,39 +608,70 @@ class DatasphereCli:
                 if idx + 1 < len(args):
                     technical_name = args[idx + 1]
 
+        # Canal de DATOS separado del de DIAGNÓSTICO: con expect_json el resultado se lee del archivo ``--output`` (opción nativa del CLI) y el
+        # stdout, que el CLI usa también para avisos informativos (p. ej. "Your local CLI installation is outdated"), deja de ser un dato.
+        # Un directorio EXCLUSIVO por invocación (``mkdtemp``, 0700) garantiza que el archivo no preexiste ni se reutiliza; se borra en ``finally``
+        # (éxito, error, timeout y cancelación). expect_json=False conserva la invocación histórica sin ``--output``.
+        out_dir: Path | None = None
+        out_path: Path | None = None
+        run_args = args
+        if expect_json:
+            output_root = self.work_dir / "cli-output"
+            output_root.mkdir(parents=True, exist_ok=True)
+            out_dir = Path(tempfile.mkdtemp(prefix="out-", dir=output_root))
+            out_path = out_dir / "result.json"
+            run_args = [*args, _CLI_OUTPUT_FLAG, str(out_path)]
+        try:
+            return self._run_invocation(
+                args, run_args, out_path, expect_json=expect_json, timeout=timeout,
+                family=family, operation=operation, technical_name=technical_name,
+            )
+        finally:
+            if out_dir is not None:
+                shutil.rmtree(out_dir, ignore_errors=True)
+
+    def _run_invocation(
+        self, args: list[str], run_args: list[str], out_path: Path | None, *, expect_json: bool, timeout: float | None,
+        family: str | None, operation: str, technical_name: str | None,
+    ) -> Any:
         started = time.perf_counter()
-        proc, cmd = self._invoke_cli(args, timeout=timeout)   # timeout opt-in; TimeoutExpired propaga al llamador
+        proc, cmd = self._invoke_cli(run_args, timeout=timeout)   # timeout opt-in; TimeoutExpired propaga al llamador
         elapsed_ms = (time.perf_counter() - started) * 1000.0
+        shown_cmd = cmd[:-2] if out_path is not None else cmd      # el mensaje/argv visible no arrastra la ruta temporal de ``--output``
         parse_ms = 0.0
         parsed: Any = None
         if proc.returncode == 0 and expect_json:
-            if proc.stdout is None:
-                # El proceso terminó OK pero su salida no se pudo leer (p. ej. falló el hilo lector de subprocess). Sin evidencia
-                # suficiente para afirmar la causa: se informa como salida NO DISPONIBLE (distinta de vacía o JSON inválido) y nunca
-                # como un AttributeError genérico.
-                self.diagnostics.record_cli_call(
-                    family=family, operation=operation, technical_name=technical_name,
-                    elapsed_ms=elapsed_ms, network_bearing=True,
-                )
-                raise DatasphereCliError(f"CLI_OUTPUT_UNAVAILABLE - La salida del comando no se pudo leer: {' '.join(redact_cli_argv(cmd))}")
-            raw = proc.stdout.strip()
-            if not raw:
-                self.diagnostics.record_cli_call(
-                    family=family, operation=operation, technical_name=technical_name,
-                    elapsed_ms=elapsed_ms, network_bearing=True,
-                )
-                raise DatasphereCliError(f"Command returned empty output: {' '.join(redact_cli_argv(cmd))}")
+            assert out_path is not None
+            self._note_cli_stdout(proc.stdout)                     # diagnóstico: avisos conocidos por código; el resto, advertencia no fatal
             parse_started = time.perf_counter()
             try:
-                parsed = json.loads(raw)
+                raw_bytes = out_path.read_bytes()
+            except OSError:
+                raw_bytes = None
+            if raw_bytes is None or not raw_bytes.strip():
+                self.diagnostics.record_cli_call(
+                    family=family, operation=operation, technical_name=technical_name,
+                    elapsed_ms=elapsed_ms, network_bearing=True,
+                )
+                raise DatasphereCliOutputError(f"CLI_OUTPUT_UNPARSEABLE - Command returned empty output: {' '.join(redact_cli_argv(shown_cmd))}")
+            try:
+                parsed = json.loads(raw_bytes.decode("utf-8"))
+            except UnicodeDecodeError as exc:
+                self.diagnostics.record_cli_call(
+                    family=family, operation=operation, technical_name=technical_name,
+                    elapsed_ms=elapsed_ms, network_bearing=True,
+                )
+                raise DatasphereCliOutputError(
+                    f"CLI_OUTPUT_DECODE_FAILED - El resultado del comando no es UTF-8 válido (byte {exc.start}): {' '.join(redact_cli_argv(shown_cmd))}"
+                ) from None
             except json.JSONDecodeError as exc:
                 parse_ms = (time.perf_counter() - parse_started) * 1000.0
                 self.diagnostics.record_cli_call(
                     family=family, operation=operation, technical_name=technical_name,
                     elapsed_ms=elapsed_ms, parse_ms=parse_ms, network_bearing=True,
                 )
-                raise DatasphereCliError(
-                    f"Expected JSON but could not parse CLI output for: {' '.join(redact_cli_argv(cmd))}"
+                raise DatasphereCliOutputError(
+                    f"CLI_OUTPUT_UNPARSEABLE - Expected JSON but could not parse CLI output for: {' '.join(redact_cli_argv(shown_cmd))}"
                 ) from exc
             parse_ms = (time.perf_counter() - parse_started) * 1000.0
 
@@ -580,10 +679,12 @@ class DatasphereCli:
             family=family, operation=operation, technical_name=technical_name,
             elapsed_ms=elapsed_ms, parse_ms=parse_ms, network_bearing=True,
         )
-        if proc.returncode != 0:
+        if proc.returncode != 0:                                   # exit != 0 se rechaza SIEMPRE, aunque exista un archivo de resultado válido
             stderr = (proc.stderr or "").strip()
             stdout = (proc.stdout or "").strip()
-            raise DatasphereCliError(stderr or stdout or f"datasphere CLI failed with exit code {proc.returncode}")
+            err = DatasphereCliError(stderr or stdout or f"datasphere CLI failed with exit code {proc.returncode}")
+            err.cli_stdout = stdout                                # el mensaje conserva `stderr or stdout`; la clasificación por HTTP mira ambos canales
+            raise err
         if expect_json:
             return parsed
         return proc.stdout
@@ -646,15 +747,18 @@ class DatasphereCli:
                 ["objects", "analytic-models", "list", "--space", space, "--top", "1"],
                 expect_json=True,
             )
+        except DatasphereCliOutputError:
+            raise                                   # la salida del CLI no se pudo interpretar: NO es un fallo de autenticación/autorización
         except DatasphereCliError as exc:
             msg = str(exc)
-            if "403" in msg:
+            status = _HTTP_STATUS_RE.search(msg) or _HTTP_STATUS_RE.search(getattr(exc, "cli_stdout", "") or "")   # HTTP de error EXACTO ("Request failed with 403"), no cualquier "401"/"403" del texto
+            if status and status.group(1) == "403":
                 raise DatasphereCliError(
                     "PRECHECK_AUTH_403 - OAuth válido, pero el Technical User no tiene "
                     f"permisos suficientes sobre el Space '{space}'. Revisá los scoped roles "
                     "y autorizaciones asignadas al Technical User."
                 ) from exc
-            if "401" in msg:
+            if status and status.group(1) == "401":
                 raise DatasphereCliError(
                     "PRECHECK_AUTH_401 - El token fue emitido, pero Datasphere rechazó la sesión "
                     "al consultar objetos. Revisá la configuración del OAuth Technical User."
@@ -1910,6 +2014,7 @@ _PRECHECK_CODES = (
     ("PRECHECK_AUTH_403", "INSUFFICIENT_DATASPHERE_PRIVILEGES"),
     ("PRECHECK_AUTH_401", "AUTHENTICATION_FAILED"),
     ("PRECHECK_AUTH_ERROR", "SPACE_ACCESS_FAILED"),
+    ("CLI_OUTPUT_UNPARSEABLE", "CLI_OUTPUT_UNPARSEABLE"),
     ("ROOT_OBJECT_NOT_FOUND", "ROOT_OBJECT_NOT_FOUND"),
     ("AMBIGUOUS_ROOT_OBJECT_TYPE", "AMBIGUOUS_ROOT_OBJECT_TYPE"),
     ("INVALID_FEATURE_SCOPE", "INVALID_FEATURE_SCOPE"),

@@ -68,6 +68,7 @@ ERROR_MESSAGES = {
     "INSUFFICIENT_DATASPHERE_PRIVILEGES": "Las credenciales son válidas, pero el usuario técnico no tiene permisos suficientes sobre el Space. Revisá los scoped roles asignados.",
     "SPACE_ACCESS_FAILED": "No se pudo validar el acceso al Space indicado. Revisá el nombre del Space y los permisos del usuario técnico.",
     "DATASPHERE_CLI_UNAVAILABLE": "El Datasphere CLI no está disponible en este servidor.",
+    "CLI_OUTPUT_UNPARSEABLE": "El Datasphere CLI respondió, pero su resultado no se pudo interpretar. No es un problema de credenciales ni de permisos: informá el incidente al equipo técnico.",
     "EXTRACTION_FAILED": "La extracción desde Datasphere falló. Revisá el objeto indicado y el detalle técnico.",
     "CATALOG_GENERATION_FAILED": "La extracción terminó, pero falló la regeneración del catálogo.",
     "STORAGE_UPLOAD_FAILED": "La extracción terminó, pero falló la sincronización con el almacenamiento (Spaces).",

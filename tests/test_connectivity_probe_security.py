@@ -29,6 +29,7 @@ from pathlib import Path
 import pytest
 
 import tools.catalog.DSP_CLI_Export_Lineage as DSP
+from tests.cli_output_fakes import deliver_via_output_file, split_output_arg
 from tools.catalog.connectivity_governance import (
     Budget,
     BudgetedSource,
@@ -91,7 +92,7 @@ class FakeCli:
         self.ignore_timeout = False
 
     def __call__(self, cmd, **kw):
-        ds_args = list(cmd[1:])
+        ds_args, out_path = split_output_arg(cmd[1:])
         timeout = kw.get("timeout")
         self.calls.append((ds_args, timeout, self.clock.t))
         out = self.script(ds_args)
@@ -103,7 +104,7 @@ class FakeCli:
         self.clock.t += dur
         if ds_args[:1] == ["login"] and proc.returncode == 0:
             self._persist_login(ds_args, kw["env"])
-        return proc
+        return deliver_via_output_file(proc, out_path)
 
     def _persist_login(self, ds_args, env):
         self.login_homes.append(str(_cli_home(env)))

@@ -120,6 +120,10 @@ def classify_cli_error(exc: Exception, *, secrets: tuple = ()) -> SourceError:
         return SourceError("TIMEOUT", "la operación del CLI excedió el tiempo límite", retriable=True)
     msg = sanitize(exc, secrets)
     low = msg.lower()
+    # Salida del CLI no interpretable (DatasphereCliOutputError / texto ya serializado): se decide ANTES de las palabras clave. Ni el argv ni
+    # el nombre del Space del mensaje (p. ej. "SPACE401") deben reclasificarlo como autorización/limitación.
+    if getattr(exc, "code", None) == "CLI_OUTPUT_UNPARSEABLE" or msg.startswith("CLI_OUTPUT_UNPARSEABLE"):
+        return SourceError("INVALID_OR_INCOMPLETE_JSON", msg, retriable=False)
     if "429" in msg or "too many requests" in low or "rate limit" in low:
         return SourceError("RATE_LIMITED", msg, retriable=True, retry_after=_parse_retry_after(msg))
     if "403" in msg or "forbidden" in low or "permission" in low or "insufficient" in low or "not authorized" in low:

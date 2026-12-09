@@ -26,6 +26,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import config
+from tests.cli_output_fakes import deliver_via_output_file, split_output_arg
 import tools.catalog.DSP_CLI_Export_Lineage as DSP
 import tools.catalog.connectivity_governance as cg
 import webapp.main as main
@@ -80,7 +81,11 @@ class FakeCli:
         self.preexisting = []
 
     def __call__(self, cmd, **kw):
-        args = list(cmd[1:])
+        # El wrapper agrega `--output <archivo>` a los comandos con resultado JSON: el CLI real escribe ahí los datos.
+        args, out_path = split_output_arg(cmd[1:])
+        return deliver_via_output_file(self._dispatch(args, kw), out_path)
+
+    def _dispatch(self, args, kw):
         self.calls.append(args)
         if self.delay:
             time.sleep(self.delay)
