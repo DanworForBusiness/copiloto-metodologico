@@ -194,6 +194,25 @@ def test_visual_links_are_global_validated_and_do_not_touch_quick_links(editions
             'alt="Carga de horas" loading="lazy"></a>') in html
 
 
+def test_visual_link_images_are_visible_to_any_portal_reader_once_launched(editions, monkeypatch):
+    from webapp.routers import cartelera as router
+    monkeypatch.setattr(router, "PORTAL_LAUNCHED", True)
+    monkeypatch.setattr(media.bd_source, "ENABLED", False)                                  # el original queda en el Hub (sin SharePoint en el test)
+    buf = io.BytesIO(); Image.new("RGB", (1520, 544), (30, 30, 30)).save(buf, format="PNG")
+    img = media.ingest(buf.getvalue(), scope="novedades", actor="t", owner="cchh")["id"]   # MISMO destino que usa Gestión al subir un acceso visual
+    ops = session_client(OPS_A)                                                              # colaborador sin Capital Humano
+    assert ops.get(f"/cartelera/media/{img}/display").status_code == 404                     # sin referencia visible, no se sirve
+    svc.save_visual_links(svc.site_revision(), [{"image": img, "url": "https://horas.example/", "alt": "Horas"}], "t")
+    r = ops.get(f"/cartelera/media/{img}/display")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/webp"
+    cur, _, _ = editions                                                                     # SIN accesos directos de texto: la sección igual se publica con los flyers
+    assert not svc.site_links()
+    page = ops.get(f"/cartelera/novedades/{cur}").text
+    assert 'id="sec-beneficios"' in page and f"/cartelera/media/{img}/display" in page
+    svc.save_visual_links(svc.site_revision(), [], "t")
+    assert ops.get(f"/cartelera/media/{img}/display").status_code == 404                     # al quitarlo deja de servirse
+
+
 def test_visual_links_are_managed_from_the_quick_links_tab_with_human_capital_only(editions):
     img = _image(1250, 1250)
     c = session_client(CCHH_EMAIL)
