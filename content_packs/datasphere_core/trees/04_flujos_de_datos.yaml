@@ -90,13 +90,13 @@ nodes:
     options:
       - "Amazon S3, Google Cloud Storage, Azure Data Lake Gen2, SFTP genérico, Microsoft OneLake, Snowflake, Local Table File — solo carga inicial (Initial Only) como fuente"
       - "Azure SQL Database, SQL Server, Oracle, SAP HANA (conexión externa) — carga inicial y delta completos (Initial Only / Initial and Delta / Delta Only)"
-      - "Confluent, REST API — solo delta (Initial and Delta / Delta Only), sin carga inicial simple"
+      - "Confluent, REST API — sin modo Initial Only: la carga inicial forma parte de Initial and Delta"
       - "SAP HANA Cloud, Data Lake Files (HDLFS directo) — fuente y destino, carga inicial y delta completos"
       - "Apache Kafka, Google BigQuery, SAP Signavio — no soportadas como fuente (solo como destino)"
     next:
       "Amazon S3, Google Cloud Storage, Azure Data Lake Gen2, SFTP genérico, Microsoft OneLake, Snowflake, Local Table File — solo carga inicial (Initial Only) como fuente": leaf_replication_flow_initial_only
       "Azure SQL Database, SQL Server, Oracle, SAP HANA (conexión externa) — carga inicial y delta completos (Initial Only / Initial and Delta / Delta Only)": leaf_replication_flow_full_delta_external
-      "Confluent, REST API — solo delta (Initial and Delta / Delta Only), sin carga inicial simple": leaf_replication_flow_delta_only
+      "Confluent, REST API — sin modo Initial Only: la carga inicial forma parte de Initial and Delta": leaf_replication_flow_delta_only
       "SAP HANA Cloud, Data Lake Files (HDLFS directo) — fuente y destino, carga inicial y delta completos": leaf_replication_flow_hdlfs_native
       "Apache Kafka, Google BigQuery, SAP Signavio — no soportadas como fuente (solo como destino)": leaf_replication_flow_unsupported_source
 
@@ -382,12 +382,19 @@ leaves:
       mode: resolved
 
   leaf_replication_flow_delta_only:
-    decision: "Replication Flow — esta fuente solo soporta delta (Initial and Delta / Delta Only), sin carga inicial simple."
+    decision: "Replication Flow — esta fuente no ofrece Initial Only: la carga inicial se ejecuta como parte de Initial and Delta."
     notes:
-      - "Confluent y REST API no ofrecen el modo Initial Only, por su naturaleza de streaming/API — el primer registro ya llega como parte del flujo delta."
-      - "Definir bien el modo (Initial and Delta vs. Delta Only) según si necesitás un snapshot inicial del histórico o solo los cambios desde ahora."
+      - "REST API: SAP documenta un único modo, Initial and Delta, y solo hacia Local Tables (File) de un espacio de archivos. Confluent admite Initial and Delta o Delta Only."
+      - "Initial and Delta ejecuta una carga inicial y luego ejecuciones recurrentes. No garantiza que el origen entregue solo registros nuevos o modificados: eso lo acredita el contrato del origen."
+      - "En REST, la incrementalidad depende de un filtro de la API con el placeholder ${lastRunTime}. En la primera ejecución vale una fecha del año 2000, así que la carga inicial trae todo el histórico que el filtro admita; sin ese filtro, cada ejecución delta procesa todos los registros disponibles."
+      - "Verificá sobre qué campo opera el filtro temporal del origen: uno sobre la fecha de alta recupera nuevas altas, no modificaciones de registros existentes."
+      - "Delta Only (Confluent) se elige cuando el histórico ya se cargó por otro medio."
+      - "En el Object Store, los datos transferidos se reflejan en la tabla después del merge (ver módulo 01 · Coexistencia de Paradigmas)."
+      - "Criterios del patrón REST (orquestar vs. ingestar, contrato de la API, nombre del destino): módulo 03 · Integración APIs REST."
     post_actions:
       mode: resolved
+      next_steps:
+        - "Confirmar con el contrato del origen qué registros devuelve cada ejecución y dimensionar la carga inicial"
 
   leaf_replication_flow_hdlfs_native:
     decision: "Replication Flow — SAP HANA Cloud, Data Lake Files (HDLFS) como conexión dedicada: soporte completo de fuente y destino."

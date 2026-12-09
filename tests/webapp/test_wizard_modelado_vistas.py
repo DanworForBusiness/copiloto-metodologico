@@ -293,9 +293,12 @@ def test_entire_flows_contract_is_unchanged_except_the_two_authorized_virtual_le
     assert 'Modelado de vistas' in leaf['post_actions']['next_steps'][0]
     leaf.pop('decision')
     leaf['post_actions'].pop('next_steps')
+    # Conector REST (opción y hoja Delta Only): corrección autorizada en la evolución REST nativo / Object Store.
+    flows['nodes'].pop('q2c_conector')
+    flows['leaves'].pop('leaf_replication_flow_delta_only')
     digest = hashlib.sha256(json.dumps(flows, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    # Huella de main ANTES del cambio; incluye todos los nodos, rutas, condiciones y hojas 5B/5C.
-    assert digest == 'edb5c4cb1ae70873e35bc9c16aa274f99b39b69a598c8c87d6f876e0c1475ef1'
+    # Huella de main ANTES del cambio; incluye todos los nodos, rutas, condiciones y hojas 5B/5C (sin los dos nodos autorizados).
+    assert digest == '952efac7ab7d7db1ae4e5837aff66c0428246db938e2634b275dd130b48f8d9d'
 
 
 @pytest.mark.parametrize('retired', ['leaf_data_flow', 'leaf_table_function_simple'])

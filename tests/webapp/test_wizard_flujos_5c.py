@@ -122,10 +122,25 @@ def test_delta_matches_inherited_5b_snapshot():
     for trail, terminal in routes(t, 'q2_origen'):
         ids.update(n for n, _ in trail)
         ids.add(terminal)
-    snapshot = {key: (t['nodes'] | t['leaves'])[key] for key in sorted(ids)}
+    # El conector REST (opción y hoja Delta Only) se corrigió de forma autorizada (evolución REST nativo / Object Store):
+    # se excluye de la huella, que sigue protegiendo el resto de la rama delta 5B sin cambios.
+    authorized = {'q2c_conector', 'leaf_replication_flow_delta_only'}
+    assert authorized <= ids
+    snapshot = {key: (t['nodes'] | t['leaves'])[key] for key in sorted(ids - authorized)}
     digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    # Huella de la rama delta 5B respaldada antes de editar, no del resultado 5C.
-    assert digest == '117d2e39acdc5f41b69207c4aa4b4f44853ffacc1d543b96a9f1baf338d57b00'
+    # Huella de la rama delta 5B respaldada antes de editar, no del resultado 5C (sin los dos nodos autorizados).
+    assert digest == '5e795e7d820c25d83d87def8c412e6c313cd051587904c6a181596722013027f'
+
+
+def test_rest_delta_leaf_does_not_promise_unaccredited_incrementality():
+    t = tree()
+    leaf = t['leaves']['leaf_replication_flow_delta_only']
+    text = ' '.join([leaf['decision'], *leaf['notes']])
+    assert 'solo los cambios desde ahora' not in text and 'el primer registro ya llega' not in text
+    assert 'Initial and Delta' in text and '${lastRunTime}' in text and 'contrato del origen' in text
+    rest = [o for o in t['nodes']['q2c_conector']['options'] if 'REST API' in o]
+    assert len(rest) == 1 and 'Delta Only' not in rest[0]
+    assert t['nodes']['q2c_conector']['next'][rest[0]] == 'leaf_replication_flow_delta_only'
 
 
 def test_retired_leaf_does_not_break_live_snapshot_or_saved_case(tmp_path):
