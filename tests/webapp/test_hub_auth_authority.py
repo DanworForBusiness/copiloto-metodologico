@@ -299,16 +299,16 @@ def test_the_marker_is_declarative_and_carries_no_credential():
         "operations/solicitudes.html": 2,
         "partials/pager.html": 1,
         # Three existing list consumers plus share, bulk preflight and consolidation preview.
-        "partials/solicitudes_panel.html": 9,   # +1: «Solicitar actualización» (selección múltiple; misma lectura delegada)   # +2: tiles de KPI que filtran la tabla y la «×» que quita ese filtro (mismo POST de lectura de la landing, token en el cuerpo)
+        "partials/solicitudes_panel.html": 10,   # +1: «Solicitar feedback» (APP_OWNER, misma selección y lectura delegada)   # +1: «Solicitar actualización» (selección múltiple; misma lectura delegada)   # +2: tiles de KPI que filtran la tabla y la «×» que quita ese filtro (mismo POST de lectura de la landing, token en el cuerpo)
         # Read-only review and retry preparation; execution uses the write authority.
-        "partials/solicitudes_bulk.html": 3,   # +1: confirmación de «Solicitar actualización»
+        "partials/solicitudes_bulk.html": 4,   # +1: confirmación de «Solicitar feedback»   # +1: confirmación de «Solicitar actualización»
         # Read-only history load/retry uses the same delegated read authority.
         "partials/solicitudes_history.html": 3,   # +1: eliminación lógica de una simulación del Funnel (mismo token delegado de lectura)
         # Funnel Operativo (hero «Funnel» + carga del árbol) y Reclasificar (diálogo de preparación y «Retomar» en la edición, confirmación
         # global y reconciliación explícita): mismo marcador declarativo; la escritura de SharePoint usa la autoridad delegada habitual.
         "partials/solicitudes_detail_hero.html": 2,   # Funnel + Asignaciones (mismo panel, misma autorización)
         "partials/solicitudes_funnel.html": 1,
-        "partials/solicitudes_edit.html": 5,   # +2: «Solicitar actualización» en «Otras acciones» y el refresco del historial al confirmar; +1: warning de redundancia (carga diferida)
+        "partials/solicitudes_edit.html": 6,   # +1: «Solicitar feedback» en «Otras acciones»   # +2: «Solicitar actualización» en «Otras acciones» y el refresco del historial al confirmar; +1: warning de redundancia (carga diferida)
         "partials/solicitudes_reclassification.html": 1,
         "partials/solicitudes_reclassification_result.html": 1,
         # Shared recovery: «Autorizar con Microsoft» re-issues the same loader with the token the same hook injects after reauthentication.

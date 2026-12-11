@@ -1,0 +1,37 @@
+{#- Valoración del servicio de Arquitectura e Innovación (solicitante invitado por el correo de cierre o «Solicitar feedback»).
+    Experiencia de unos segundos sobre el shell mínimo del Hub (`platform_shell.html`, el de ingreso y «Sin acceso»): sin sidebar ni
+    navegación de Operaciones. Reutiliza la tarjeta `.glass.access-login`, `.login-action` y `.login-error`; solo agrega la escala.
+    El enlace del correo solo PRESELECCIONA (`?estrellas=N`); se registra únicamente con el POST explícito «Enviar valoración». -#}
+{% extends "platform_shell.html" %}
+{% block title %}Valoración · Solicitud #{{ item_id }} · Danwor Hub{% endblock %}
+{% block content %}
+<section class="screen">
+  <div class="glass access-login rating-card" id="sol-rating" aria-live="polite">
+    {% if denied %}
+    <h2>Valoración del servicio</h2>
+    <p class="login-error" role="alert" data-rating-denied>{{ denied }}</p>
+    {% elif current %}
+    <p class="rating-stars rating-stars--done" aria-hidden="true">{{ current.glyphs }}</p>
+    <h2 data-rating-done>{{ '¡Gracias por tu valoración!' if created else 'Ya registraste tu valoración' }}</h2>
+    <p class="sub">{{ current.label }} · Tu opinión nos ayuda a mejorar el servicio de Arquitectura e Innovación.</p>
+    {% else %}
+    <h2>¿Cómo valorás el servicio?</h2>
+    <form class="rating-form" method="post" action="/operaciones/solicitudes/{{ item_id }}/valoracion">
+      <fieldset class="rating-stars">
+        <legend class="rating-sr">Valoración de 1 a 5 estrellas</legend>
+        {#- DOM de 5 a 1 + `row-reverse`: se ven de 1 a 5 y la elegida (o la del hover) y las anteriores se resaltan solo con CSS. -#}
+        {% for n, label in scale | reverse %}
+        <label title="{{ label }}"><input type="radio" name="stars" value="{{ n }}" required{% if preselected == n %} checked{% endif %}><span aria-hidden="true">★</span><span class="rating-sr">{{ n }} · {{ label }}</span></label>
+        {% endfor %}
+      </fieldset>
+      <p class="rating-caption" aria-hidden="true">{% for n, label in scale %}<span data-stars="{{ n }}">{{ label }}</span>{% endfor %}<span data-stars="0">Elegí de 1 a 5 estrellas</span></p>
+      <label class="rating-comment-label" for="sol-rating-comment">Comentario (opcional)</label>
+      <textarea id="sol-rating-comment" class="rating-comment" name="comment" rows="4" maxlength="{{ comment_max }}" placeholder="Contanos qué funcionó bien o qué podríamos mejorar…">{{ comment or '' }}</textarea>
+      {% if error %}<p class="login-error" role="alert">{{ error }}</p>{% endif %}
+      <button type="submit" class="login-action">Enviar valoración</button>
+    </form>
+    {% endif %}
+    <p class="login-note">Solicitud #{{ item_id }}{% if invitation and invitation.title %} · {{ invitation.title }}{% endif %}{% if invitation and invitation.project %} · {{ invitation.project }}{% endif %}</p>
+  </div>
+</section>
+{% endblock %}

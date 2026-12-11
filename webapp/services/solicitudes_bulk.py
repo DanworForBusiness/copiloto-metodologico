@@ -195,6 +195,9 @@ def _one(row, plan, token, columns, options):
             matches = False
         result.update(status='confirmed' if matches else 'uncertain',
                       message='Relectura confirmada.' if matches else 'No se pudo confirmar. No se repetirá automáticamente.')
+        if matches and service.STATUS in payload:                         # mismo cierre notificado que el guardado individual
+            from webapp.services import solicitudes_valoracion as valoracion
+            valoracion.announce_closure(token, item, updated, {'sub': plan['actor'], 'email': plan['actor']})
     except (HTTPError, URLError, TimeoutError, ValueError, KeyError) as exc:
         result.update(status='uncertain' if attempted else 'rejected', message=str(exc) if isinstance(exc, ValueError) else 'No se pudo validar el registro con Microsoft.')
     finally:
