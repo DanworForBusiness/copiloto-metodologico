@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Referencia del Sistema — CRM Dashboard Danwor</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background: #0f172a; }
+    .card { background: #1e293b; border: 1px solid #334155; }
+    .section-title { color: #6366f1; border-bottom: 1px solid #334155; padding-bottom: 0.5rem; margin-bottom: 1rem; }
+    .badge-nn  { background: #0c4a6e22; color: #38bdf8; border: 1px solid #0369a144; }
+    .badge-bi  { background: #78350f22; color: #fb923c; border: 1px solid #92400e44; }
+    .badge-ok  { background: #14532d22; color: #4ade80; border: 1px solid #15803d44; }
+    .badge-warn{ background: #78350f22; color: #fbbf24; border: 1px solid #b4530044; }
+    .badge-err { background: #450a0a22; color: #f87171; border: 1px solid #7f1d1d44; }
+    .tag  { display:inline-block; padding:1px 8px; border-radius:9999px; font-size:0.7rem; font-weight:600; margin:1px; }
+    code { background:#0f172a; color:#a78bfa; padding:1px 5px; border-radius:4px; font-size:0.82em; }
+    table { border-collapse: collapse; width:100%; }
+    th    { text-align:left; padding:6px 10px; font-size:0.75rem; color:#94a3b8; border-bottom:1px solid #334155; }
+    td    { padding:6px 10px; font-size:0.8rem; border-bottom:1px solid #1e293b; color:#cbd5e1; vertical-align:top; }
+    tr:hover td { background:#ffffff08; }
+  </style>
+</head>
+<body class="text-slate-300 p-6 max-w-5xl mx-auto">
+
+  <div class="flex items-center justify-between mb-8">
+    <div>
+      <h1 class="text-2xl font-bold text-white">Referencia del Sistema</h1>
+      <p class="text-slate-500 text-sm mt-1">CRM Dashboard · Danwor — Lógicas de negocio, filtros y configuraciones</p>
+    </div>
+    <a href="/" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-300 text-sm rounded-lg border border-slate-600 transition-colors">
+      ← Volver al Dashboard
+    </a>
+  </div>
+
+  <!-- ═══════════ ÍNDICE ═══════════ -->
+  <nav class="card rounded-xl p-5 mb-6">
+    <p class="text-xs text-slate-500 uppercase tracking-wider mb-3">Índice</p>
+    <div class="grid grid-cols-2 md:grid-cols-3 gap-2 text-sm">
+      <a href="#etapas"     class="text-indigo-400 hover:text-indigo-300">1. Etapas del pipeline</a>
+      <a href="#tags"       class="text-indigo-400 hover:text-indigo-300">2. Etiquetas NN / BI</a>
+      <a href="#kpis"       class="text-indigo-400 hover:text-indigo-300">3. KPI Cards</a>
+      <a href="#pipeline"   class="text-indigo-400 hover:text-indigo-300">4. Pipeline y cobertura</a>
+      <a href="#perdidas"   class="text-indigo-400 hover:text-indigo-300">5. Oportunidades perdidas</a>
+      <a href="#clientes"   class="text-indigo-400 hover:text-indigo-300">6. Solapa Clientes</a>
+      <a href="#actividades"class="text-indigo-400 hover:text-indigo-300">7. Solapa Actividades</a>
+      <a href="#prospectos" class="text-indigo-400 hover:text-indigo-300">8. Solapa Prospectos</a>
+      <a href="#historial"  class="text-indigo-400 hover:text-indigo-300">9. Historial Perdidas</a>
+      <a href="#campos"     class="text-indigo-400 hover:text-indigo-300">10. Campos personalizados</a>
+      <a href="#filtros"    class="text-indigo-400 hover:text-indigo-300">11. Filtros globales</a>
+      <a href="#auth"       class="text-indigo-400 hover:text-indigo-300">12. Autenticación</a>
+      <a href="#cache"      class="text-indigo-400 hover:text-indigo-300">13. Cache y actualización</a>
+      <a href="#config"     class="text-indigo-400 hover:text-indigo-300">14. Variables de entorno</a>
+    </div>
+  </nav>
+
+
+  <!-- ═══════════ 1. ETAPAS ═══════════ -->
+  <section id="etapas" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">1. Etapas del pipeline</h2>
+    <p class="text-sm text-slate-400 mb-4">
+      El sistema detecta automáticamente las etapas leyendo <code>crm.stage</code> de Odoo y clasificándolas
+      por el primer carácter del nombre.
+    </p>
+    <table>
+      <tr><th>Tipo</th><th>Criterio de detección</th><th>Dónde aparece</th></tr>
+      <tr>
+        <td><span class="tag" style="background:#1e3a5f33;color:#60a5fa;border:1px solid #1e40af44">Prospectos (etapa 0)</span></td>
+        <td>Nombre empieza con <code>0</code></td>
+        <td>KPI Prospectos, panel Prospectos, Pipeline Total</td>
+      </tr>
+      <tr>
+        <td><span class="tag" style="background:#1e1b4b33;color:#a78bfa;border:1px solid #3730a344">Activas (1–8)</span></td>
+        <td>Nombre empieza con <code>1</code> al <code>8</code></td>
+        <td>KPI Activas, panel Activas, Pipeline Total, Cobertura</td>
+      </tr>
+      <tr>
+        <td><span class="tag" style="background:#14532d33;color:#4ade80;border:1px solid #15803d44">Ganadas</span></td>
+        <td><code>stage_id.is_won = True</code></td>
+        <td>KPI Ganadas, conversión, targets</td>
+      </tr>
+      <tr>
+        <td><span class="tag" style="background:#450a0a33;color:#f87171;border:1px solid #7f1d1d44">Perdidas</span></td>
+        <td><code>active = False</code> + <code>probability = 0</code></td>
+        <td>KPI Perdidas, gráfico motivos, conversión, historial</td>
+      </tr>
+      <tr>
+        <td><span class="tag" style="background:#27272a33;color:#a1a1aa;border:1px solid #3f3f4644">Suspendidas</span></td>
+        <td>Nombre contiene la palabra <em>suspendido</em></td>
+        <td>KPI Suspendidas, conversión con suspendidas</td>
+      </tr>
+    </table>
+  </section>
+
+
+  <!-- ═══════════ 2. TAGS NN / BI ═══════════ -->
+  <section id="tags" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">2. Etiquetas NN / BI</h2>
+    <p class="text-sm text-slate-400 mb-4">
+      Todas las métricas se desglosan en dos categorías según las etiquetas (<code>crm.tag</code>) de la oportunidad.
+      El sistema las detecta automáticamente por palabras clave en el nombre.
+    </p>
+    <table>
+      <tr><th>Categoría</th><th>Detección automática</th><th>Color en UI</th></tr>
+      <tr>
+        <td><span class="tag badge-nn">NN — New Names</span></td>
+        <td>Etiqueta cuyo nombre contiene <code>new</code></td>
+        <td>Azul cielo</td>
+      </tr>
+      <tr>
+        <td><span class="tag badge-bi">BI — Base Instalada</span></td>
+        <td>Etiqueta cuyo nombre contiene <code>base</code> e <code>instal</code></td>
+        <td>Naranja</td>
+      </tr>
+    </table>
+    <p class="text-xs text-slate-500 mt-3">
+      ⚠️ Una oportunidad puede pertenecer a NN, a BI, a ambas, o a ninguna. El filtro global de etiqueta
+      en la barra superior filtra <em>todo</em> el dashboard a esa etiqueta específica.
+    </p>
+  </section>
+
+
+  <!-- ═══════════ 3. KPI CARDS ═══════════ -->
+  <section id="kpis" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">3. KPI Cards — fila superior</h2>
+    <table>
+      <tr><th>Card</th><th>Qué muestra</th><th>Lógica</th></tr>
+      <tr>
+        <td class="text-white font-medium">Oportunidades activas (1–8)</td>
+        <td>Cantidad + horas totales</td>
+        <td>Etapas 1–8, <code>active=True</code>, año corriente</td>
+      </tr>
+      <tr>
+        <td class="text-white font-medium">Target Total</td>
+        <td>Horas ganadas vs objetivo, barra de progreso, % completo, desglose NN y BI</td>
+        <td>Horas ganadas del año actual / objetivo configurado en "Objetivos". Se oculta si no hay objetivo cargado.</td>
+      </tr>
+      <tr>
+        <td class="text-white font-medium">Prospectos (etapa 0)</td>
+        <td>Cantidad de prospectos activos</td>
+        <td>Etapa 0, <code>active=True</code></td>
+      </tr>
+      <tr>
+        <td class="text-white font-medium">Pipeline Total (0–8)</td>
+        <td>Total de horas en pipeline</td>
+        <td>Suma de horas de todas las oportunidades activas etapas 0–8</td>
+      </tr>
+      <tr>
+        <td class="text-white font-medium">Pipeline Pond. (0–8)</td>
+        <td>Horas ponderadas por probabilidad</td>
+        <td>Suma de (horas × probabilidad%) para etapas 0–8</td>
+      </tr>
+      <tr>
+        <td class="text-white font-medium">Cobertura Pipeline</td>
+        <td>Ratio pipeline/objetivo para NN y BI</td>
+        <td>
+          <span class="tag badge-ok">≥ 2x verde</span>
+          <span class="tag badge-warn">≥ 1x amarillo</span>
+          <span class="tag badge-err">&lt; 1x rojo</span><br>
+          Se oculta si no hay objetivo configurado.
+        </td>
+      </tr>
+    </table>
+  </section>
+
+
+  <!-- ═══════════ 4. PIPELINE ═══════════ -->
+  <section id="pipeline" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">4. Pipeline y Cobertura</h2>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">Funnel por Etapa</h3>
+    <ul class="text-sm text-slate-400 space-y-1 mb-4 ml-4 list-disc">
+      <li>Muestra barras por cada etapa (1–8)</li>
+      <li>Modo <strong>Normal</strong>: cantidad de oportunidades + horas totales</li>
+      <li>Modo <strong>Ponderado</strong>: las <em>horas</em> se multiplican por probabilidad, pero la <em>cantidad de oportunidades no cambia</em></li>
+    </ul>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">Pipeline por Mes de Cierre</h3>
+    <ul class="text-sm text-slate-400 space-y-1 mb-4 ml-4 list-disc">
+      <li>Agrupa oportunidades activas por mes de cierre</li>
+      <li><strong>Fecha de cierre usada (prioridad):</strong>
+        <ol class="ml-4 mt-1 list-decimal space-y-0.5">
+          <li>Campo personalizado <code>Cierre Ajustado</code> en <code>lead_properties</code></li>
+          <li>Si está vacío → <code>date_deadline</code> (fecha cierre esperado estándar de Odoo)</li>
+        </ol>
+      </li>
+      <li>En el drill-down, fechas con <strong>Cierre Ajustado</strong> se muestran en <span style="color:#34d399">verde</span> con etiqueta <em>Aj.</em></li>
+      <li>Click en una barra del gráfico → muestra las oportunidades de ese mes</li>
+    </ul>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">Cobertura del Pipeline</h3>
+    <p class="text-sm text-slate-400 mb-2">
+      Calcula cuántas veces el pipeline cubre el objetivo anual. Se calcula por separado para NN y BI.
+    </p>
+    <div class="flex gap-3">
+      <div class="card rounded-lg p-3 flex-1 text-center">
+        <p class="text-xs text-slate-500">Fórmula</p>
+        <p class="text-slate-200 font-mono text-sm mt-1">Pipeline horas ÷ Target horas</p>
+      </div>
+      <div class="card rounded-lg p-3 flex-1 text-center">
+        <p class="text-xs text-slate-500">Semáforo</p>
+        <p class="mt-1">
+          <span class="tag badge-ok">≥ 2.0x</span>
+          <span class="tag badge-warn">1.0x – 1.9x</span>
+          <span class="tag badge-err">&lt; 1.0x</span>
+        </p>
+      </div>
+    </div>
+  </section>
+
+
+  <!-- ═══════════ 5. PERDIDAS ═══════════ -->
+  <section id="perdidas" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">5. Oportunidades Perdidas</h2>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">Exclusión permanente</h3>
+    <div class="flex items-center gap-2 mb-4 p-3 rounded-lg bg-red-900/20 border border-red-800/40">
+      <span class="text-red-400 text-lg">⛔</span>
+      <div>
+        <p class="text-sm text-red-300 font-medium">Motivo "Cierre Administrativo" excluido de todos los reportes</p>
+        <p class="text-xs text-slate-500 mt-0.5">
+          Se excluye del KPI de cantidad de perdidas, tasa de conversión, gráfico de motivos, tabla de detalle e historial.
+        </p>
+      </div>
+    </div>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">Resolución del motivo de pérdida (prioridad)</h3>
+    <ol class="text-sm text-slate-400 ml-4 list-decimal space-y-1 mb-4">
+      <li><code>lost_reason_ids</code> (Many2many, Odoo 17+) — busca en <code>crm.lost.reason</code></li>
+      <li><code>lost_reason_id</code> (Many2one, Odoo ≤16)</li>
+      <li>Campo personalizado <code>Motivo de Perdida Danwor</code> en <code>lead_properties</code> (fallback)</li>
+    </ol>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">Período mostrado</h3>
+    <ul class="text-sm text-slate-400 ml-4 list-disc space-y-1 mb-4">
+      <li>Dashboard principal y gráfico de motivos: <strong>año calendario actual</strong> (1 enero – 31 diciembre)</li>
+      <li>Historial de Perdidas: <strong>todos los años anteriores</strong> al actual</li>
+    </ul>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">Filtro interactivo por motivo</h3>
+    <p class="text-sm text-slate-400">
+      Al hacer click en un sector del gráfico "Oportunidades Perdidas por Motivo", la tabla de detalle
+      de perdidas del año actual se filtra automáticamente a ese motivo. Click nuevamente para limpiar el filtro.
+    </p>
+  </section>
+
+
+  <!-- ═══════════ 6. CLIENTES ═══════════ -->
+  <section id="clientes" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">6. Solapa Clientes</h2>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">Criterio de inclusión</h3>
+    <div class="p-3 rounded-lg bg-sky-900/20 border border-sky-800/40 mb-4">
+      <p class="text-sm text-sky-300">
+        Solo se muestran partners (contactos) de Odoo cuyo campo personalizado
+        <code>Es Cliente?</code> esté igual a <strong>Sí</strong>.
+      </p>
+      <p class="text-xs text-slate-500 mt-1">
+        Este campo es una propiedad dinámica en <code>res.partner.properties</code> (Odoo 17).
+        No puede filtrarse por dominio de Odoo — el sistema trae todos los partners y filtra en Python.
+      </p>
+    </div>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">Estructura de la solapa</h3>
+    <ul class="text-sm text-slate-400 ml-4 list-disc space-y-1 mb-4">
+      <li>Cada fila = un cliente. Click para expandir y ver sus oportunidades.</li>
+      <li>Se muestran clientes sin oportunidades abiertas (campo <em>Es Cliente?=Sí</em> pero sin opps activas).</li>
+      <li>Cada oportunidad expandida muestra: nombre, vendedor, etapa, <span style="color:#fbbf24">probabilidad %</span> y <span style="color:#a78bfa">horas</span>.</li>
+    </ul>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">Badge Licencias</h3>
+    <p class="text-sm text-slate-400">
+      Si alguna oportunidad activa o prospecto de ese cliente tiene el campo
+      <code>Licencias = Sí</code>, aparece la etiqueta
+      <span class="tag" style="background:#0c4a6e22;color:#38bdf8;border:1px solid #0369a144">Licencias</span>
+      al lado del nombre del cliente.
+    </p>
+  </section>
+
+
+  <!-- ═══════════ 7. ACTIVIDADES ═══════════ -->
+  <section id="actividades" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">7. Solapa Actividades Pendientes</h2>
+    <ul class="text-sm text-slate-400 ml-4 list-disc space-y-1">
+      <li>Muestra actividades de <code>mail.activity</code> de todas las oportunidades CRM.</li>
+      <li>Semáforo de urgencia por <code>days_until</code> (días hasta el vencimiento):
+        <span class="tag badge-ok">0–7d</span>
+        <span class="tag badge-warn">8–15d</span>
+        <span class="tag" style="background:#78350f22;color:#f97316;border:1px solid #9a3412">16–30d</span>
+        <span class="tag badge-err">+30d</span>
+      </li>
+      <li>Actividades vencidas (días negativos) se muestran como <em>"venc. Xd"</em>.</li>
+    </ul>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2 mt-4">Filtros de período</h3>
+    <table>
+      <tr><th>Botón</th><th>Rango</th></tr>
+      <tr><td>Todas</td><td>Sin filtro de fecha</td></tr>
+      <tr><td>Esta semana</td><td>Lunes al domingo de la semana actual</td></tr>
+      <tr><td>Próx. semana</td><td>Lunes al domingo de la semana siguiente</td></tr>
+      <tr><td>+2 semanas</td><td>Lunes al domingo de 2 semanas desde hoy</td></tr>
+    </table>
+    <p class="text-xs text-slate-500 mt-2">El cálculo de semana usa <code>days_until</code> relativo a hoy, no fechas absolutas.</p>
+  </section>
+
+
+  <!-- ═══════════ 8. PROSPECTOS ═══════════ -->
+  <section id="prospectos" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">8. Solapa Prospectos — Detalle</h2>
+    <ul class="text-sm text-slate-400 ml-4 list-disc space-y-1">
+      <li>Muestra todas las oportunidades en <strong>etapa 0</strong> (<code>active=True</code>).</li>
+      <li>Mismo formato que el panel de relevamiento (todas las columnas incluyendo Horas, Hs Pond., Prob., Próx. Acción, Últ. Resp.).</li>
+      <li>Filtro por vendedor en el header del panel.</li>
+      <li>Ordenamiento por cualquier columna (click en encabezado).</li>
+    </ul>
+  </section>
+
+
+  <!-- ═══════════ 9. HISTORIAL PERDIDAS ═══════════ -->
+  <section id="historial" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">9. Solapa Historial de Oportunidades Perdidas</h2>
+    <ul class="text-sm text-slate-400 ml-4 list-disc space-y-1 mb-3">
+      <li>Muestra todas las oportunidades perdidas de <strong>años anteriores al actual</strong>.</li>
+      <li>También incluye perdidas sin fecha de cierre (<em>Sin fecha</em>).</li>
+      <li>Excluye el motivo "Cierre Administrativo" (igual que el resto del sistema).</li>
+      <li>Se carga lazy (solo al hacer click en la solapa por primera vez).</li>
+    </ul>
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">Filtros disponibles</h3>
+    <table>
+      <tr><th>Filtro</th><th>Descripción</th></tr>
+      <tr><td>Búsqueda libre</td><td>Busca en nombre de oportunidad, cliente y motivo</td></tr>
+      <tr><td>Año</td><td>Año del campo <code>date_closed</code> (o "Sin fecha")</td></tr>
+      <tr><td>Vendedor</td><td>Responsable de la oportunidad al momento de cerrarla</td></tr>
+      <tr><td>Motivo</td><td>Motivo de pérdida resuelto</td></tr>
+    </table>
+  </section>
+
+
+  <!-- ═══════════ 10. CAMPOS PERSONALIZADOS ═══════════ -->
+  <section id="campos" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">10. Campos personalizados de Odoo</h2>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">En <code>crm.lead</code> — propiedad <code>lead_properties</code></h3>
+    <table class="mb-5">
+      <tr><th>Campo (string)</th><th>Tipo</th><th>Usado para</th></tr>
+      <tr>
+        <td><code>Horas</code></td>
+        <td>integer</td>
+        <td>Horas estimadas del proyecto. Base de todos los cálculos de pipeline, ponderación, cobertura y targets.</td>
+      </tr>
+      <tr>
+        <td><code>Cierre Ajustado</code></td>
+        <td>date</td>
+        <td>Fecha de cierre revisada (prioridad sobre <code>date_deadline</code>) en el gráfico Pipeline por Mes.</td>
+      </tr>
+      <tr>
+        <td><code>Motivo de Perdida Danwor</code></td>
+        <td>selection</td>
+        <td>Fallback para motivo de pérdida si Odoo no tiene <code>lost_reason_ids</code> ni <code>lost_reason_id</code>.</td>
+      </tr>
+      <tr>
+        <td><code>Fecha de Ultima Respuesta</code></td>
+        <td>date</td>
+        <td>Última respuesta del cliente. Se muestra en el panel de relevamiento y se usa para calcular días sin respuesta.</td>
+      </tr>
+      <tr>
+        <td><code>Licencias</code></td>
+        <td>selection (Sí/No)</td>
+        <td>Indica si la oportunidad tiene licencias de software asociadas. Aparece badge en solapa Clientes y columna en solapa Licencias.</td>
+      </tr>
+    </table>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">En <code>res.partner</code> — propiedad <code>properties</code></h3>
+    <table>
+      <tr><th>Campo (string)</th><th>Tipo</th><th>Usado para</th></tr>
+      <tr>
+        <td><code>Es Cliente?</code></td>
+        <td>selection (Sí/No)</td>
+        <td>Filtro principal de la solapa Clientes. Solo se muestran partners con este campo = Sí.</td>
+      </tr>
+    </table>
+    <p class="text-xs text-slate-500 mt-2">
+      ⚠️ Las propiedades dinámicas de Odoo 17 no pueden filtrarse por dominio de la API.
+      El sistema trae todos los registros y filtra en Python por el nombre interno del campo (hash).
+    </p>
+  </section>
+
+
+  <!-- ═══════════ 11. FILTROS GLOBALES ═══════════ -->
+  <section id="filtros" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">11. Filtros globales</h2>
+    <table>
+      <tr><th>Filtro</th><th>Alcance</th><th>Notas</th></tr>
+      <tr>
+        <td class="text-white font-medium">Etiqueta (NN / BI / Todas)</td>
+        <td>Todo el dashboard excepto la solapa Clientes</td>
+        <td>Al cambiar, se invalida el cache de Licencias, Leads e Historial de Perdidas. La solapa Clientes siempre filtra por "Es Cliente?".</td>
+      </tr>
+      <tr>
+        <td class="text-white font-medium">Año de objetivos</td>
+        <td>Panel Objetivos y KPI targets</td>
+        <td>Configurable en el modal Objetivos. Se guarda en <code>localStorage</code> del navegador.</td>
+      </tr>
+    </table>
+  </section>
+
+
+  <!-- ═══════════ 12. AUTH ═══════════ -->
+  <section id="auth" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">12. Autenticación y usuarios</h2>
+    <table class="mb-4">
+      <tr><th>Rol</th><th>Permisos</th></tr>
+      <tr>
+        <td><span class="tag" style="background:#1e1b4b33;color:#a78bfa;border:1px solid #3730a344">admin</span></td>
+        <td>Acceso completo al dashboard + panel de gestión de usuarios + configuración de conexión Odoo</td>
+      </tr>
+      <tr>
+        <td><span class="tag" style="background:#1e293b;color:#94a3b8;border:1px solid #334155">user</span></td>
+        <td>Solo lectura del dashboard (no puede aprobar usuarios ni cambiar configuración)</td>
+      </tr>
+    </table>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">Flujo de acceso</h3>
+    <ol class="text-sm text-slate-400 ml-4 list-decimal space-y-1 mb-4">
+      <li>Usuario se registra con email y contraseña → queda en estado <strong>Pendiente</strong></li>
+      <li>Admin aprueba (o rechaza) desde el panel Usuarios (ícono en el header)</li>
+      <li>Usuario aprobado puede iniciar sesión</li>
+      <li><strong>Excepción:</strong> el primer usuario registrado en el sistema queda automáticamente como admin y aprobado</li>
+    </ol>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2">Recuperación de contraseña</h3>
+    <ol class="text-sm text-slate-400 ml-4 list-decimal space-y-1">
+      <li>Click en "¿Olvidaste tu contraseña?" en el login</li>
+      <li>Ingresás tu email → llega un enlace por correo (válido <strong>2 horas</strong>)</li>
+      <li>El enlace lleva a una página para ingresar la nueva contraseña</li>
+    </ol>
+
+    <h3 class="text-sm font-semibold text-slate-200 mb-2 mt-4">Tokens JWT</h3>
+    <ul class="text-sm text-slate-400 ml-4 list-disc space-y-1">
+      <li>Expiración: <strong>24 horas</strong> (configurable con <code>AUTH_TOKEN_HOURS</code> en <code>.env</code>)</li>
+      <li>Si el token expira mientras se usa el dashboard → redirige automáticamente al login</li>
+      <li>Se almacena en <code>localStorage</code> del navegador</li>
+    </ul>
+  </section>
+
+
+  <!-- ═══════════ 13. CACHE ═══════════ -->
+  <section id="cache" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">13. Cache y actualización de datos</h2>
+    <ul class="text-sm text-slate-400 ml-4 list-disc space-y-1">
+      <li>Todos los endpoints de datos tienen cache en memoria con TTL de <strong>5 minutos</strong>.</li>
+      <li>El dashboard se auto-actualiza cada <strong>5 minutos</strong> automáticamente.</li>
+      <li>El botón <strong>Actualizar</strong> del header fuerza una recarga ignorando el cache.</li>
+      <li>Al guardar una nueva configuración de conexión Odoo, el cache se limpia completamente.</li>
+      <li>Al cambiar el filtro de etiqueta global, las solapas Licencias, Leads e Historial se reinician (se recargan en el próximo click).</li>
+      <li>La solapa Clientes <em>no</em> se reinicia al cambiar el filtro de etiqueta (siempre filtra por "Es Cliente?").</li>
+    </ul>
+  </section>
+
+
+  <!-- ═══════════ 14. VARIABLES DE ENTORNO ═══════════ -->
+  <section id="config" class="card rounded-xl p-6 mb-5">
+    <h2 class="text-base font-semibold text-white section-title">14. Variables de entorno (.env)</h2>
+    <table>
+      <tr><th>Variable</th><th>Descripción</th><th>Ejemplo</th></tr>
+      <tr>
+        <td><code>ODOO_URL</code></td>
+        <td>URL base de la instancia Odoo</td>
+        <td><code>https://mi-empresa.odoo.com</code></td>
+      </tr>
+      <tr>
+        <td><code>ODOO_DB</code></td>
+        <td>Nombre de la base de datos Odoo</td>
+        <td><code>mi_empresa</code></td>
+      </tr>
+      <tr>
+        <td><code>ODOO_USERNAME</code></td>
+        <td>Email del usuario de Odoo con acceso CRM</td>
+        <td><code>admin@empresa.com</code></td>
+      </tr>
+      <tr>
+        <td><code>ODOO_API_KEY</code></td>
+        <td>API Key generada en Odoo (Configuración → Técnico → API Keys)</td>
+        <td><code>abc123xyz...</code></td>
+      </tr>
+      <tr>
+        <td><code>AUTH_SECRET_KEY</code></td>
+        <td>Clave secreta para firmar los JWT. Debe ser aleatoria y nunca compartirse.</td>
+        <td>64 caracteres hex generados automáticamente</td>
+      </tr>
+      <tr>
+        <td><code>AUTH_TOKEN_HOURS</code></td>
+        <td>Duración del token JWT en horas</td>
+        <td><code>24</code> (default)</td>
+      </tr>
+      <tr>
+        <td><code>SMTP_HOST</code></td>
+        <td>Servidor de correo saliente</td>
+        <td><code>smtp.office365.com</code></td>
+      </tr>
+      <tr>
+        <td><code>SMTP_PORT</code></td>
+        <td>Puerto SMTP</td>
+        <td><code>587</code></td>
+      </tr>
+      <tr>
+        <td><code>SMTP_USER</code></td>
+        <td>Email desde el que se envían notificaciones</td>
+        <td><code>dashboard@danwor.com</code></td>
+      </tr>
+      <tr>
+        <td><code>SMTP_PASSWORD</code></td>
+        <td>Contraseña del correo SMTP</td>
+        <td>Tu contraseña de Microsoft</td>
+      </tr>
+      <tr>
+        <td><code>APP_URL</code></td>
+        <td>URL pública de la app (para los links en los emails)</td>
+        <td><code>https://crm.danwor.com</code></td>
+      </tr>
+      <tr>
+        <td><code>DATA_DIR</code></td>
+        <td>Carpeta donde se guarda <code>users.db</code>. En Railway apuntar al volumen montado.</td>
+        <td><code>/data</code> (Railway) o vacío (local)</td>
+      </tr>
+    </table>
+  </section>
+
+  <div class="text-center text-slate-700 text-xs mt-8 pb-8">
+    CRM Dashboard · Danwor — Referencia del sistema · Generado automáticamente
+  </div>
+
+</body>
+</html>

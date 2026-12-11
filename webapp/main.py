@@ -69,6 +69,7 @@ from webapp.routers import solicitudes_bulk as solicitudes_bulk_router
 from webapp.routers import reporting as reporting_router
 from webapp.routers import staffing as staffing_router
 from webapp.routers import platform as platform_router
+from webapp.odoo_dashboard.app import create_app as create_odoo_dashboard_app
 from webapp.routers import commercial as commercial_router
 from webapp.routers import human_capital as human_capital_router
 from webapp.routers import cartelera as cartelera_router
@@ -369,6 +370,7 @@ app.include_router(solicitudes_router.router)
 app.include_router(solicitudes_bulk_router.router)
 app.include_router(platform_router.router)
 app.include_router(commercial_router.router)
+app.mount("/comercial/tablero-odoo", create_odoo_dashboard_app(), name="tablero_odoo")
 app.include_router(human_capital_router.router)
 app.include_router(cartelera_router.router)
 app.include_router(cartelera_comunidad_router.router)

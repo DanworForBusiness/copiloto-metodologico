@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% from "partials/platform_topbar.html" import platform_topbar %}
+{% from "partials/workspace_shell.html" import sidebar_resize_handle %}
+{% block title %}Tablero ODOO · CRM · Danwor{% endblock %}
+{% block body %}
+<div x-data="copilotLayout('commercial')" x-init="init()" class="app-shell no-copilot">
+  {% set _identity_html %}<iframe src="/brand/dancing/{{ pack }}?title={{ config.COMMERCIAL_APP_TITLE | urlencode }}&subtitle={{ config.COMMERCIAL_APP_SUBTITLE | urlencode }}" title="Danwor" tabindex="-1" aria-hidden="true"></iframe>{% endset %}
+  {% call platform_topbar(current_workspace, available_workspaces, current_workspace.home_url, _identity_html, "Menú") %}
+    <select class="pack-select" aria-label="Área operativa" disabled><option selected>Comercial</option></select>
+  {% endcall %}
+  {% include "partials/commercial_nav.html" %}
+  {{ sidebar_resize_handle() }}
+  <main id="content" class="module-content" style="padding:0;overflow:hidden">
+    <iframe src="/comercial/tablero-odoo/dashboard/" title="Tablero ODOO original" style="display:block;width:100%;height:calc(100dvh - 84px);min-height:600px;border:0" allow="fullscreen"></iframe>
+  </main>
+</div>
+{% endblock %}
