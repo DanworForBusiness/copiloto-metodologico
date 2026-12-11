@@ -226,10 +226,11 @@
         · Rechazar / Derivar a Operaciones: decisiones de admisión (solo «Solicitado»; Rechazar requiere «Rechazado» en la columna).
         · Reclasificar: dividir la demanda en solicitudes adicionales (mismo criterio de Arquitectura). -#}
     {%- set _actions = [] %}
-    {%- if funnel == 'Solicitado' and can_edit_architecture %}
-      {%- if _actions.append({"value": "reject", "label": "Rechazar" if declined_available else "Rechazar · requiere «Rechazado» en SharePoint", "icon": "reject",
+    {#- APP_OWNER: las MISMAS dos decisiones en cualquier estado (remediación administrativa), salvo la que ya está vigente. -#}
+    {%- if (funnel == 'Solicitado' and can_edit_architecture) or owner_rejection %}
+      {%- if funnel != 'Rechazado' and _actions.append({"value": "reject", "label": "Rechazar" if declined_available else "Rechazar · requiere «Rechazado» en SharePoint", "icon": "reject",
                               "attrs": {"data-solicitudes-reject-open": "", "data-decision": "reject"}, "disabled": not declined_available or not etag}) %}{% endif %}
-      {%- if _actions.append({"value": "derive", "label": "Derivar a Operaciones", "icon": "derive",
+      {%- if funnel != 'Rechazado, Aplica Operaciones' and _actions.append({"value": "derive", "label": "Derivar a Operaciones", "icon": "derive",
                               "attrs": {"data-solicitudes-reject-open": "", "data-decision": "derive"}, "disabled": not etag}) %}{% endif %}
     {%- endif %}
     {%- if can_edit_architecture %}
@@ -240,6 +241,14 @@
       {%- if _actions.append({"value": "update", "label": "Solicitar actualización", "icon": "update",
                               "attrs": {"data-sol-action": "actualizacion", "data-dw-graph-token": "",
                                         "hx-post": "/operaciones/solicitudes/bulk/actualizacion", "hx-target": "#solicitudes-bulk-content",
+                                        "hx-sync": "#solicitudes-bulk-content:drop", "hx-params": "selected_ids,context",
+                                        "hx-vals": {"selected_ids": ([item_id | string] | tojson), "context": "edit"} | tojson | forceescape}}) %}{% endif %}
+    {%- endif %}
+    {#- «Solicitar feedback» (APP_OWNER, finalizada y sin valoración): MISMO disparador y diálogo del landing, con la selección fija en esta solicitud. -#}
+    {%- if can_request_feedback %}
+      {%- if _actions.append({"value": "feedback", "label": "Solicitar feedback", "icon": "like",
+                              "attrs": {"data-sol-action": "feedback", "data-dw-graph-token": "",
+                                        "hx-post": "/operaciones/solicitudes/bulk/feedback", "hx-target": "#solicitudes-bulk-content",
                                         "hx-sync": "#solicitudes-bulk-content:drop", "hx-params": "selected_ids,context",
                                         "hx-vals": {"selected_ids": ([item_id | string] | tojson), "context": "edit"} | tojson | forceescape}}) %}{% endif %}
     {%- endif %}
@@ -265,15 +274,18 @@
 </form>
 {% if not reclass_scope %}<div id="solicitudes-save-result{{ _sfx }}" role="status"></div>{% endif %}
 {% if not is_new %}
+{% include "partials/solicitudes_service_rating.html" %}
 {% include "partials/solicitudes_history.html" %}
 {% if not reclass_scope %}<div hidden hx-post="/operaciones/solicitudes/{{ item_id }}/historial" hx-trigger="solicitudes-update-requested from:body" hx-target="#solicitudes-history" hx-swap="outerHTML" data-dw-graph-token data-sol-update-history></div>{% endif %}
-{% if funnel == 'Solicitado' and can_edit_architecture and not reclass_scope %}
+{% if ((funnel == 'Solicitado' and can_edit_architecture) or owner_rejection) and not reclass_scope %}
 <dialog class="dw-confirm busqueda-dialog busqueda-contact-dialog" id="solicitudes-reject-dialog" aria-labelledby="solicitudes-reject-title">
   <form class="hc-profile-form" data-solicitudes-write-token hx-post="/operaciones/solicitudes/{{ item_id }}/rechazar"
-        hx-target="#solicitudes-save-result{{ _sfx }}" hx-sync="this:drop" hx-disabled-elt="find button[type=submit]">
+        hx-target="#solicitudes-save-result{{ _sfx }}" hx-sync="this:drop" hx-disabled-elt="find button[type=submit]"
+        data-dw-busy="Derivando a Operaciones…" data-dw-busy-error="No pudimos confirmar el resultado. La justificación se conserva en «Otras acciones»; consultá el estado vigente antes de volver a intentar.">
     <h2 id="solicitudes-reject-title"><span data-decision-copy="derive">Derivar a Operaciones</span><span data-decision-copy="reject" hidden>Rechazar solicitud</span></h2>
     <p class="field-hint" data-decision-copy="derive">La demanda pasará a «Rechazado, Aplica Operaciones» y se notificará a Operaciones, que continúa su gestión. No se modificarán sus fechas, asignaciones ni estado de Arquitectura.</p>
     <p class="field-hint" data-decision-copy="reject" hidden>La demanda pasará a «Rechazado»: no corresponde o no es válida. Se notificará al solicitante, con copia a Operaciones. No se modificarán sus fechas, asignaciones ni estado de Arquitectura.</p>
+    {% if owner_rejection and funnel != 'Solicitado' %}<p class="field-hint" data-owner-remediation>{% if request_closed %}Remediación administrativa: la solicitud ya está cerrada, por lo que <strong>no se enviará correo</strong>.{% else %}Remediación administrativa sobre una solicitud ya admitida: se notificará como en una decisión de admisión.{% endif %} Los movimientos anteriores del historial se conservan.</p>{% endif %}
     <input type="hidden" name="decision" value="derive" data-solicitudes-decision>
     <input type="hidden" name="etag" value="{{ etag }}">
     <input type="hidden" name="observation_ticket" value="{{ observation_ticket }}">

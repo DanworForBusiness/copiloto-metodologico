@@ -1,6 +1,6 @@
 {% from "partials/solicitudes_lookup_picker.html" import lookup_picker %}
 <div class="dw-confirm__body busqueda-contact">
-<h2 class="dw-confirm__title" id="solicitudes-bulk-title">{{ {'share':'Compartir solicitudes','edit':'Ajustar en lote','review':'Revisar ajuste en lote','results':'Resultados del ajuste','consolidate':'Consolidar solicitudes · Previsualización','update':'Solicitar actualización','update_done':'Actualización solicitada'}.get(mode, 'Solicitudes') }}</h2>
+<h2 class="dw-confirm__title" id="solicitudes-bulk-title">{{ {'share':'Compartir solicitudes','edit':'Ajustar en lote','review':'Revisar ajuste en lote','results':'Resultados del ajuste','consolidate':'Consolidar solicitudes · Previsualización','update':'Solicitar actualización','update_done':'Actualización solicitada','feedback':'Solicitar feedback'}.get(mode, 'Solicitudes') }}</h2>
 {% if message and mode != 'error' %}<div class="callout callout--punch callout--feedback"><div class="callout__body field-hint"><p>{{ message }}</p></div></div>{% endif %}
 {% if authorize and mode != 'error' %}{% include "partials/solicitudes_write_authorize.html" %}{% endif %}
 {% if mode == 'error' %}
@@ -81,6 +81,18 @@
   {% if u.groups %}<ul class="hc-share-list" data-sol-update-recipients>{% for g in u.groups %}<li><strong>{{ g.name }}</strong> · {% for i in g['items'] %}#{{ i.id }} {{ i.title }}{{ '; ' if not loop.last }}{% endfor %}</li>{% endfor %}</ul>{% endif %}
   {% if u.excluded %}<p class="field-hint">Excluidas ({{ u.excluded | length }}):</p>
   <ul class="hc-share-list" data-sol-update-excluded>{% for e in u.excluded %}<li>#{{ e.id }} {{ e.title }} — {{ e.reason }}</li>{% endfor %}</ul>{% endif %}
+{% elif mode == 'feedback' %}
+  {#- «Solicitar feedback» (APP_OWNER): mismo diálogo que «Solicitar actualización». Procesadas y omitidas (con su motivo); el correo es el MISMO
+      del cierre automático, con el mensaje de cierre ya registrado. No modifica estado, fechas, asignación ni clasificación. -#}
+  {% set fb = feedback %}
+  {% if fb.eligible %}
+  <p class="field-hint busqueda-contact__context" data-sol-feedback-intro>{% if fb.eligible | length == 1 %}Se enviará al solicitante el correo de cierre con la invitación a valorar el servicio.{% else %}{{ fb.eligible | length }} solicitudes · cada solicitante recibirá el correo de cierre con la invitación a valorar el servicio.{% endif %} No se modifica la solicitud; el envío queda en el historial.</p>
+  <ul class="hc-share-list" data-sol-feedback-eligible>{% for i in fb.eligible %}<li><strong>#{{ i.id }}</strong> {{ i.title }}{% if i.project %} · {{ i.project }}{% endif %}</li>{% endfor %}</ul>
+  {% else %}
+  <div class="callout callout--punch callout--feedback" role="status"><div class="callout__body field-hint"><p>Ninguna de las solicitudes seleccionadas es elegible para solicitar feedback.</p></div></div>
+  {% endif %}
+  {% if fb.excluded %}<p class="field-hint">Omitidas ({{ fb.excluded | length }}):</p>
+  <ul class="hc-share-list" data-sol-feedback-excluded>{% for e in fb.excluded %}<li>#{{ e.id }} {{ e.title }} — {{ e.reason }}</li>{% endfor %}</ul>{% endif %}
 {% elif mode == 'consolidate' %}
   <div class="callout callout--punch callout--feedback"><div class="callout__body field-hint"><p>Solo previsualización. No se fusionan, crean, eliminan ni modifican solicitudes. La consolidación efectiva requiere aprobar cómo se conservarán las relaciones de origen.</p></div></div>
   <p class="field-hint">Propuesta de solicitud principal (selección orientativa; no se guarda):</p>
@@ -99,5 +111,9 @@
         hx-disabled-elt="find button" data-dw-graph-token data-sol-update-form data-dw-busy="{{ 'Solicitando actualización…' if update.eligible | length == 1 else 'Solicitando actualizaciones…' }}"
         data-dw-busy-error="No pudimos confirmar el resultado de la solicitud de actualización. La selección se conserva; revisá el historial de la solicitud antes de reintentar para no duplicar el pedido.">
     <input type="hidden" name="selected_ids" value="{{ selected_ids }}"><input type="hidden" name="context" value="{{ context or 'landing' }}"><button type="submit" class="btn-primary" data-sol-update-confirm>Solicitar actualización</button></form>{% endif %}
+  {% if mode == 'feedback' and feedback.eligible %}<form hx-post="/operaciones/solicitudes/bulk/feedback-confirmar" hx-target="#solicitudes-bulk-content" hx-swap="none" hx-sync="#solicitudes-bulk-content:drop"
+        hx-disabled-elt="find button" data-dw-graph-token data-sol-update-form data-dw-busy="{{ 'Solicitando feedback…' }}"
+        data-dw-busy-error="No pudimos confirmar el resultado de la solicitud de feedback. La selección se conserva; revisá el historial de la solicitud antes de reintentar.">
+    <input type="hidden" name="selected_ids" value="{{ selected_ids }}"><input type="hidden" name="context" value="{{ context or 'landing' }}"><button type="submit" class="btn-primary" data-sol-feedback-confirm>Solicitar feedback</button></form>{% endif %}
   <button type="button" class="btn-secondary" data-sol-dialog-close>{{ 'Cerrar' if mode in ('results','error','share','consolidate','update_done') else 'Cancelar' }}</button>
 </div>

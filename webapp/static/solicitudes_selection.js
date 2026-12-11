@@ -3,6 +3,16 @@
   let store = null, scope = '';
   const root = () => document.querySelector('[data-sol-selection-bar]');
   function storage() { try { return window.sessionStorage; } catch (_) { return null; } }
+  // La barra es UNA sola (la selección abarca Vigentes y Cerradas) y se ubica, primera en su cuerpo, en el agrupador donde se está
+  // seleccionando: el de la última casilla marcada o, si allí no quedan seleccionadas visibles, el primero que las tenga.
+  let lastSection = '';
+  function place(bar) {
+    const sections = Array.from(document.querySelectorAll('#solicitudes-panel .dashboard-section'));
+    const hasSelected = section => !!section.querySelector('[data-sol-select]:checked');
+    const target = sections.find(s => s.id === lastSection && hasSelected(s)) || sections.find(hasSelected);
+    const body = target?.querySelector('.dashboard-section__body');
+    if (body && bar.parentElement !== body) body.prepend(bar);
+  }
   function sync() {
     const bar = root();
     if (!bar) return;
@@ -20,6 +30,7 @@
         row: '[data-sol-select]', page: '[data-sol-select-page]', attribute: 'data-sol-select',
       }).visibleSelected;
     });
+    place(bar);
     bar.hidden = store.size() === 0;
     bar.querySelector('[data-sol-selection-count]').textContent = store.size();
     bar.querySelector('[data-sol-selection-label]').textContent = store.size() === 1 ? 'solicitud seleccionada' : 'solicitudes seleccionadas';
@@ -33,6 +44,7 @@
     if (!store) return;
     const box = event.target;
     if (box.matches('[data-sol-select], [data-sol-select-page]')) {
+      lastSection = box.closest('.dashboard-section')?.id || lastSection;
       const ids = box.matches('[data-sol-select]') ? [box.dataset.solSelect] : Array.from(box.closest('table').querySelectorAll('[data-sol-select]'), b => b.dataset.solSelect);
       window.dwTableSelection.keepInPlace(document, box.closest('tr'), () => {
         if (box.checked) store.add(ids); else store.remove(ids);
