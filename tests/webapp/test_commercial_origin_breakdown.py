@@ -11,6 +11,7 @@ el backend ni el motor compartido.
 from __future__ import annotations
 
 import re
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -47,7 +48,10 @@ def test_origin_is_frontend_only_over_the_payload_already_in_memory():
     # no agrega endpoint, ni query, ni fetch, ni superficie de ruta.
     service = (_ROOT / "webapp" / "services" / "commercial_service.py").read_text(encoding="utf-8")
     assert '"source": opp["source_id"][1] if opp.get("source_id") else "Sin definir"' in service
-    surface = (_ROOT / "tests" / "route_surface.json").read_text(encoding="utf-8")
+    routes = json.loads((_ROOT / "tests" / "route_surface.json").read_text(encoding="utf-8"))
+    # C8 protege el CRM Danwor; el dashboard original aislado conserva /origen.
+    surface = "\n".join(route for route in routes
+                        if not route.split(" ", 1)[1].startswith("/comercial/tablero-odoo/"))
     assert "origen" not in surface.lower() and "origin" not in surface.lower()
     # El frontend sigue pidiendo los MISMOS endpoints de siempre para Origin
     # (C8 no agregó ninguno): cuatro en el load inicial + activities +

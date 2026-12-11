@@ -1,0 +1,20 @@
+{
+  "source": "odoo/odoo-dashboard (owner supplied original)",
+  "source_sha256": {
+    "backend/routers/crm.py": "5f310917d1bf000104a31ff34123d8be81de9785cc60cf3e5b3221f58f92c621",
+    "backend/routers/auth.py": "ef37a13ad9e47820b0665d79e2c85bce396739bddba8d488c184eedb074a6262",
+    "backend/odoo_client.py": "6d423c013a39f46188a6a397866198e551b37ad146eb6e6c9066a72f00bd77d9",
+    "backend/database.py": "bde3cdb53dbfef02295b98b23de733a33dd5a72ab557a7f57c80a8d9efc8c7b1",
+    "backend/cache.py": "1440fbf837dfc77bb1418614edf5c1fa356a0963ce739532a6716190a4a37099",
+    "frontend/index.html": "3913a2f9f19ea1050dd744ee3b7dd5dee3b0338749babcb9fd2c315fbf8cc7fc",
+    "frontend/js/auth.js": "6e5e1d0428776e4bfa345222cec107c5b374ed5c8c27af74aa04892af747897d",
+    "frontend/js/dashboard.js": "452609e89b5dde1996873b12f2e7ba51deec1cc80c3f92e00d3f8445d194928d",
+    "frontend/referencia.html": "034c323b584984cf9c3153672c26e751338bdcfe6c1403a38f8bbf04f33f4e3a",
+    "frontend/danwor-logo.png": "273e041b89d1f3742677e21c2e3482e7b49d6001f6e158e13da317acec27d269"
+  },
+  "integration": "prefixed routes + Hub session/commercial permission + ephemeral state identity; no original users or config endpoints",
+  "business_logic": "crm queries/formulas unchanged; only relative imports and sanitized failure reporting",
+  "execution": "unchanged blocking async CRM handlers run serially off the Hub event loop",
+  "storage": "ephemeral SQLite outside code/Spaces; no durability promise",
+  "commercial_logic_ast_sha256": "123df42e39d5d7992854599f8b26a9bd4d7a1a984260e07240faf2cb3f7d644d"
+}

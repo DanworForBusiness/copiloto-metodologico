@@ -64,7 +64,7 @@ _AUTO_METHODS = {"HEAD", "OPTIONS"}
 _FRAMEWORK_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 
 
-def _iter_leaves(routes, seen):
+def _iter_leaves(routes, seen, prefix=""):
     """Recorre recursivamente la estructura de routing y produce (methods, path)
     de cada HOJA HTTP: un objeto que expone `path` y `methods`. NO se depende de
     la clase interna de la ruta (`isinstance`), sino de esos atributos públicos.
@@ -79,7 +79,7 @@ def _iter_leaves(routes, seen):
     El contrato protege MÉTODO+PATH observable, no la representación interna.
     """
     for route in routes:
-        rid = id(route)
+        rid = (id(route), prefix)
         if rid in seen:  # evita revisitar/duplicar/ciclos si un contenedor expone
             continue      # el mismo contenido por más de una vía
         seen.add(rid)
@@ -87,13 +87,15 @@ def _iter_leaves(routes, seen):
         path = getattr(route, "path", None)
         methods = getattr(route, "methods", None)
         if path and methods:  # hoja HTTP utilizable para el contrato
-            yield tuple(sorted(set(methods) - _AUTO_METHODS)), path
+            yield tuple(sorted(set(methods) - _AUTO_METHODS)), prefix + path
 
         children = getattr(route, "routes", None)
+        child_prefix = prefix + (path if path and not methods else "")
         if not children:  # fallback: router incluido de FastAPI moderno
             children = getattr(getattr(route, "original_router", None), "routes", None)
+            child_prefix += getattr(getattr(route, "include_context", None), "prefix", "")
         if children:
-            yield from _iter_leaves(children, seen)
+            yield from _iter_leaves(children, seen, child_prefix)
 
 
 def _current_surface() -> set[str]:
@@ -141,3 +143,22 @@ def test_route_surface_matches_snapshot():
         "Si el cambio es intencional y fue revisado, regenerá el snapshot con "
         "UPDATE_ROUTE_SURFACE=1 pytest tests/test_route_contract.py"
     )
+
+
+def test_mounted_and_included_routes_preserve_effective_prefixes():
+    from fastapi import APIRouter, FastAPI
+
+    child = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    router = APIRouter()
+
+    @router.get("/item")
+    def item():
+        return {}
+
+    child.include_router(router, prefix="/api")
+    parent = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    parent.mount("/first", child)
+    parent.mount("/second", child)
+    surface = {f"{','.join(methods)} {path}"
+               for methods, path in _iter_leaves(parent.routes, set())}
+    assert surface == {"GET /first/api/item", "GET /second/api/item"}
