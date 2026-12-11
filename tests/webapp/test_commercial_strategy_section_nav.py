@@ -87,7 +87,7 @@ def test_n_crm_nav_markup_includes_isolated_odoo_dashboard():
     nav_block = response.text[nav_start:nav_end]
     assert nav_block.count('class="module-link') == 4
     assert 'href="/comercial/tablero-odoo/"' in nav_block
-    assert "Tablero ODOO" in nav_block
+    assert "Tablero Odoo" in nav_block
     assert "module-subnav" not in nav_block
 
 

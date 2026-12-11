@@ -57,7 +57,7 @@ def test_legacy_auth_admin_and_configuration_do_not_exist(path):
 
 def test_hub_shell_navigation_and_original_document():
     c=client();r=c.get(PREFIX+"/")
-    assert r.status_code==200 and "Tablero ODOO" in r.text
+    assert r.status_code==200 and "Tablero Odoo" in r.text
     assert PREFIX+"/dashboard/" in r.text
     assert PREFIX+"/" in c.get("/comercial").text
     r=c.get(PREFIX+"/dashboard/");assert r.status_code==200
