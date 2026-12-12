@@ -148,6 +148,27 @@ EVENTS: dict[str, EventSpec] = {
         template="notifications/architecture_request_update_requested.html",
         title="Solicitud de actualización",
     ),
+    # Arquitectura FINALIZÓ la solicitud: se comunica el cierre al solicitante con la invitación a valorar el servicio (1–5 estrellas). Lo
+    # emiten la transición efectiva a «Finalizado» y la acción manual «Solicitar feedback» (owner), con la MISMA plantilla. Excepción de
+    # política aprobada por el owner (igual que «declined»): To = solicitante acreditado (procedencia del Hub / metadata de SharePoint); sin copias.
+    "operations.architecture_request.closed": EventSpec(
+        workspace="operations",
+        to_setting="",
+        cc_setting="",
+        requester_to=True,
+        subject=lambda d: f"Solicitud finalizada | Arquitectura e Innovación | Solicitud #{d.get('id', '')}",
+        template="notifications/architecture_request_closed.html",
+        title="Tu solicitud fue finalizada",
+    ),
+    # El solicitante REGISTRÓ su valoración del servicio (1–5, con comentario opcional): se informa a Arquitectura e Innovación, los mismos
+    # destinatarios institucionales del alta. Todas las valoraciones, sin distinción de puntuación; una sola vez por solicitud (clave).
+    "operations.architecture_request.rated": EventSpec(
+        workspace="operations",
+        to_setting="NOTIFICATIONS_ARQ_RECIPIENTS",
+        subject=lambda d: f"Feedback recibido | Arquitectura e Innovación | Solicitud #{d.get('id', '')}",
+        template="notifications/architecture_request_rated.html",
+        title="Feedback recibido",
+    ),
     # Copiloto: un Assessment ad hoc detectó una mejora frente al Assessment GOBERNADO y alguien pidió revisarla; actúa Arquitectura e Innovación.
     # Evento SOLO-To. La clave es el `request_id` (una solicitud = como mucho un correo). El enlace lleva a la revisión autenticada (sin tokens).
     "copilot.governed_update.requested": EventSpec(

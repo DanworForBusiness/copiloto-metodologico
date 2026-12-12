@@ -68,5 +68,21 @@ function environment() {
     assert.equal(env.reason.value, saved ? '' : 'Justificación que no debe perderse');
     if (!saved) assert.equal(env.feedback.innerHTML, 'rendered feedback');
   }
+  // Patrón transversal del aviso superior: al emitir la petición el diálogo se cierra; el resultado (éxito o falla) va al MISMO aviso.
+  const issued = environment();
+  await issued.events['htmx:confirm']({detail:issued.detail, preventDefault(){}});
+  assert.equal(issued.requests(), 1);
+  assert.equal(issued.closed(), 1, 'El diálogo se cierra al confirmar, antes del procesamiento');
+  for (const saved of [true, false]) {
+    const env = environment(), results = [];
+    env.window.dwNotifyResult = (tone, text) => results.push([tone, text]);
+    const nodes = {'[data-solicitudes-rejection] p': {textContent: saved ? 'Derivación a Operaciones confirmada en SharePoint. · Recargar solicitud' : 'La solicitud cambió.'},
+                   '[data-solicitudes-notification]': saved ? {dataset:{solicitudesNotification:'accepted'}, textContent:'Notificación aceptada.'} : null,
+                   '[data-solicitudes-rejection]': {}, '[data-solicitudes-saved]': saved ? {} : null};
+    env.events['htmx:afterSwap']({detail:{requestConfig:{elt:env.form}, target:{id:'solicitudes-save-result', innerHTML:'x', querySelector: s => nodes[s] ?? null}}});
+    assert.deepEqual(results, [saved ? ['success', 'Derivación a Operaciones confirmada en SharePoint. Notificación aceptada.']
+                                     : ['punch', 'La solicitud cambió. La justificación se conserva en «Otras acciones».']]);
+    assert.equal(env.reason.value, saved ? '' : 'Justificación que no debe perderse');
+  }
   console.log('Rejection HTTP/network/auth/malformed response, draft retention, success and no-retry: OK');
 })().catch(error => {console.error(error); process.exitCode=1;});

@@ -17,6 +17,7 @@ router = APIRouter()
 PARAMETERS = {
     'compartir': {'selected_ids'}, 'preparar': {'selected_ids'}, 'consolidar': {'selected_ids'},
     'actualizacion': {'selected_ids', 'context'}, 'actualizacion-confirmar': {'selected_ids', 'context'},
+    'feedback': {'selected_ids', 'context'}, 'feedback-confirmar': {'selected_ids', 'context'},
     'revisar': {'plan_id', 'field', 'value', 'assignee_value'} | {prefix + key for key in bulk.FIELDS for prefix in ('apply_', 'value_')},
     'ejecutar': {'plan_id', 'confirm'}, 'reintentar': {'plan_id'},
     'estado': {'plan_id'},
@@ -84,6 +85,27 @@ async def solicitudes_bulk_action(request: Request, action: str):
                 'dw-busy-result': update_requests.outcome(result),
                 # La campana del Hub relee la bandeja (mecanismo transversal, sin sondeo) si se registraron notificaciones.
                 **({'dw-inbox-changed': True} if result.get('notified') else {})}, ensure_ascii=True)
+            return response
+        if action in ('feedback', 'feedback-confirmar'):
+            # «Solicitar feedback» (APP_OWNER): MISMO patrón que «Solicitar actualización» (diálogo de elegibles/omitidas, cierre al confirmar y
+            # resultado efectivo en el aviso superior). Correo, plantilla y registro: los del cierre automático (`solicitudes_valoracion`).
+            from webapp.services import solicitudes_valoracion as valoracion
+            ids = bulk.parse_ids(form.get('selected_ids'))
+            context = 'edit' if form.get('context') == 'edit' else 'landing'
+            try:
+                if action == 'feedback':
+                    result = await run_in_threadpool(valoracion.plan, user, token, ids)
+                    return render(request, 'feedback', feedback=result, selected_ids=str(form.get('selected_ids', '')), context=context)
+                origin = request.headers.get('origin') or f"{request.url.scheme}://{request.url.netloc}"   # ya validado por same_origin_guard
+                result = await run_in_threadpool(lambda: valoracion.execute(user, token, ids, origin=origin))
+            except valoracion.RatingForbidden as exc:
+                if action == 'feedback':
+                    return render(request, 'error', message=str(exc))
+                raise HTTPException(403, str(exc))
+            response = HTMLResponse('')
+            response.headers['HX-Trigger'] = json.dumps({
+                'solicitudes-update-requested': {'context': context, 'ids': [item['id'] for item in result['eligible']]},
+                'dw-busy-result': valoracion.outcome(result)}, ensure_ascii=True)
             return response
         if action == 'consolidar':
             items, comparisons, candidates = await run_in_threadpool(bulk.consolidation, actor, token, bulk.parse_ids(form.get('selected_ids')))

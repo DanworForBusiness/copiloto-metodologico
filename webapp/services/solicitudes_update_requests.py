@@ -51,9 +51,7 @@ def _valid_id(value) -> str:
 
 def _closed(fields: dict) -> bool:
     from webapp.services import solicitudes_admission as admission
-    from webapp.services import solicitudes_service as service
-    return bool(set(service.values(fields.get(service.FUNNEL))) & set(admission.CLOSED_FUNNEL)) \
-        or bool(set(service.values(fields.get(service.STATUS))) & set(CLOSED_STATUS))
+    return admission.is_closed(fields)
 
 
 def plan(user: dict, token: str, ids: list[str], *, confirm: bool = False) -> dict:

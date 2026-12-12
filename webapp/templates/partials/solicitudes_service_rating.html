@@ -1,0 +1,11 @@
+{#- Valoración del servicio registrada por el solicitante (`solicitudes_valoracion`), en la MISMA pantalla de consulta/edición: callout nativo
+    del Hub, solo lectura. Sin valoración no se muestra nada (las invitaciones enviadas figuran en el Historial). -#}
+{% if service_rating %}
+<div class="callout callout--success callout--feedback solicitudes-service-rating" data-service-rating="{{ service_rating.stars }}">
+  <div class="callout__body field-hint">
+    <p><strong>Valoración del servicio:</strong> <span class="solicitudes-rating-glyphs" aria-hidden="true">{{ service_rating.glyphs }}</span>
+      {{ service_rating.stars }}/5 · {{ service_rating.label }} · {{ service_rating.requester_name or service_rating.requester_email }} · {{ service_rating.date }}</p>
+    {% if service_rating.comment %}<p class="solicitudes-rating-comment">«{{ service_rating.comment }}»</p>{% endif %}
+  </div>
+</div>
+{% endif %}

@@ -1,0 +1,16 @@
+{#- Correo «Feedback recibido» (evento `operations.architecture_request.rated`): el solicitante registró su valoración del servicio. Destinatarios:
+    Arquitectura e Innovación (NOTIFICATIONS_ARQ_RECIPIENTS, los mismos del alta). Se emite una sola vez por valoración (clave = solicitud). -#}
+{% extends "notifications/_layout.html" %}
+{% import "notifications/_blocks.html" as blocks %}
+{% block content %}
+{{ blocks.intro(title, "El solicitante registró su valoración del servicio de Arquitectura e Innovación.") }}
+{{ blocks.details([
+      ("Solicitud", "#" ~ (d.id or "")),
+      ("Título", d.title),
+      ("Cliente / Proyecto", d.project),
+      ("Solicitante", d.requester),
+      ("Valoración", d.rating),
+      ("Fecha", d.rated_at),
+    ], [("Comentario", d.comment)] if d.comment else []) }}
+{{ blocks.hub_button(d.url, "Ver la solicitud en el Hub", brand) }}
+{% endblock %}

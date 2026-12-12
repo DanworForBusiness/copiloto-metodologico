@@ -9,6 +9,15 @@ REJECTED = "Rechazado, Aplica Operaciones"          # «Derivar a Operaciones»:
 DECLINED = "Rechazado"                               # «Rechazar»: la demanda no corresponde o no es válida (cierre sin derivación)
 CLOSED_FUNNEL = frozenset((REJECTED, DECLINED))      # decisiones de admisión que cierran la solicitud (listados, descripción)
 COMMITMENT_STATES = frozenset(("Planificado", "En curso", "Finalizado"))
+CLOSED_STATUS = ("Finalizado", "Suspendido")         # Status Arquitectura que cierran la solicitud
+
+
+def is_closed(fields) -> bool:
+    """Solicitud CERRADA: decisión de admisión que la cierra (rechazo/derivación) o Status Arquitectura «Finalizado»/«Suspendido».
+    Fuente única de la clasificación para «Solicitar actualización» y la remediación administrativa del owner (sin correo)."""
+    fields = fields or {}
+    return bool(set(service.values(fields.get(service.FUNNEL))) & CLOSED_FUNNEL) \
+        or bool(set(service.values(fields.get(service.STATUS))) & set(CLOSED_STATUS))
 
 
 def audit_approval(actor, item_id, correlation):
@@ -92,10 +101,13 @@ def approval_patch(fields, submitted, operational_patch, columns, *, confirmed):
     return result
 
 
-def rejection_reason(fields, reason, columns, *, confirmed):
-    """Validate admission; journal persistence supplies timestamp and identity."""
+def rejection_reason(fields, reason, columns, *, confirmed, any_state=False):
+    """Validate admission; journal persistence supplies timestamp and identity.
+
+    `any_state`: excepción del APP_OWNER (remediación administrativa) — la MISMA decisión en cualquier estado, incluso finalizada o
+    cerrada. Para el resto de los roles sigue exigiendo Funnel «Solicitado». La resuelve el router (identidad de la sesión), nunca el cliente."""
     validate_column(columns)
-    if fields.get(service.FUNNEL) != REQUESTED:
+    if not any_state and fields.get(service.FUNNEL) != REQUESTED:
         raise ValueError("La solicitud ya tiene una decisión de admisión. No se puede rechazar.")
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("Ingresá una justificación para tu decisión.")

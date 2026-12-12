@@ -80,15 +80,28 @@
     const source = event.detail?.requestConfig?.elt;
     if (source?.closest('form[data-solicitudes-write-token][hx-post$="/rechazar"]') &&
         !target.querySelector('[data-solicitudes-rejection]')) {
-      rejectionFailure(source, 'La respuesta no permitió verificar el rechazo. La justificación se conserva; consultá el estado vigente antes de volver a intentar.');
+      const message = 'La respuesta no permitió verificar el rechazo. La justificación se conserva; consultá el estado vigente antes de volver a intentar.';
+      rejectionFailure(source, message);
+      window.dwNotifyResult?.('punch', message);
       return;
     }
     if (saved) document.querySelectorAll('[data-new-observation]').forEach(field => { field.value = ''; });
     if (target.querySelector('[data-solicitudes-rejection]')) {
       const dialog = document.getElementById('solicitudes-reject-dialog');
       if (!dialog) return;
-      if (saved) { dialog.close(); dialog.querySelector('[name=reason]').value = ''; }
-      else dialog.querySelector('[data-rejection-feedback]').innerHTML = target.innerHTML;
+      // Resultado en el MISMO aviso superior del procesamiento (`dwNotifyResult`, patrón «Solicitar actualización»). Éxito: se limpia la
+      // justificación y la solicitud ya se refrescó (héroe e historial fuera de banda). Falla: la justificación y el detalle quedan en el
+      // diálogo para reintentar tras consultar el estado vigente (el ETag y la regla «misma decisión» impiden duplicar el movimiento).
+      const main = (target.querySelector('[data-solicitudes-rejection] p')?.textContent || '').replace(/\s*·\s*Recargar solicitud\s*$/, '').trim() || '';
+      const mail = target.querySelector('[data-solicitudes-notification]');
+      if (saved) {
+        dialog.close(); dialog.querySelector('[name=reason]').value = '';
+        const quiet = ['accepted', 'skipped_closed'].includes(mail?.dataset?.solicitudesNotification);
+        window.dwNotifyResult?.(quiet ? 'success' : 'punch', [main, (mail?.textContent || '').trim()].filter(Boolean).join(' '));
+      } else {
+        dialog.querySelector('[data-rejection-feedback]').innerHTML = target.innerHTML;
+        window.dwNotifyResult?.('punch', main + ' La justificación se conserva en «Otras acciones».');
+      }
     }
   });
   document.addEventListener('htmx:afterSettle', event => {
@@ -133,12 +146,14 @@
     }
     const token = await window.dwSolicitudesWriteToken({interactive: false});
     resolved.set(elt, {token, admissionConfirmed});
+    if (elt.matches?.('form[hx-post$="/rechazar"]')) document.getElementById('solicitudes-reject-dialog')?.close();   // el aviso superior informa
     try { event.detail.issueRequest(true); } catch (_) {
       resolved.delete(elt);
       rejectionFailure(elt, 'No pudimos confirmar el resultado de la petición. La justificación se conserva; consultá el estado vigente antes de volver a intentar.');
     }
     } catch (_) {
       rejectionFailure(elt, 'No se pudo iniciar el rechazo con la autorización de Microsoft. La justificación se conserva; no se envió la petición de rechazo.', 'warn');
+      if (elt.hasAttribute?.('data-dw-busy')) window.dwNotifyResult?.('warn', 'No se pudo iniciar con la autorización de Microsoft; no se envió la petición. La justificación se conserva.');
     } finally { preparing.delete(elt); }
   });
   document.addEventListener('htmx:configRequest', event => {
@@ -165,6 +180,7 @@
       const decision = open.dataset.decision === 'reject' ? 'reject' : 'derive';
       const field = dialog.querySelector('[data-solicitudes-decision]'); if (field) field.value = decision;
       dialog.querySelectorAll('[data-decision-copy]').forEach(node => { node.hidden = node.dataset.decisionCopy !== decision; });
+      dialog.querySelector('form')?.setAttribute('data-dw-busy', decision === 'reject' ? 'Rechazando la solicitud…' : 'Derivando a Operaciones…');
       dialog.showModal();
       return;
     }

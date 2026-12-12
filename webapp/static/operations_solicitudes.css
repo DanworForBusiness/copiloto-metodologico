@@ -211,3 +211,8 @@ table.solicitudes-history-table td:last-child { white-space: normal; overflow-wr
 .solicitudes-overlap .callout__icon { font-size: 1rem; }
 .solicitudes-overlap .callout__title { font-size: .86rem; }
 .solicitudes-overlap .callout__body p { margin: 0; }
+
+/* Valoración del servicio registrada: callout en la consulta/edición de la solicitud. */
+.solicitudes-rating-glyphs { color: var(--gold); letter-spacing: 1px; white-space: nowrap; }
+.solicitudes-rating-comment { font-style: italic; }
+.solicitudes-service-rating { margin: 0 0 14px; }

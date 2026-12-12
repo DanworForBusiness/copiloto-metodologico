@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from core.content_registry import DEFAULT_PACK
-from webapp import hub_metrics_access, operations_access, workspaces
+from webapp import access, hub_metrics_access, operations_access, workspaces
 from webapp.services import auth_service, pagination, solicitudes_snapshot
 from webapp.services import solicitudes_creation as creation
 from webapp.services import solicitudes_admission as admission
@@ -143,11 +143,15 @@ async def solicitudes_data(request: Request, graph_token: str = Form("")):
         groups.append({'key': key, 'title': title, 'rows': pager['items'], 'pager': pager,
                        'count': len(ordered), 'sort': group_sort, 'direction': group_dir})
     pager = groups[0]['pager']
+    from webapp.services import solicitudes_valoracion as valoracion
+    closed_ratings = valoracion.ratings(row['id'] for row in groups[1]['rows'])   # indicador compacto de feedback en Cerradas (página visible)
     return templates.TemplateResponse(request=request, name="partials/solicitudes_panel.html", context={
+        "closed_ratings": closed_ratings,
         "rows": pager["items"], "pager": pager, "groups": groups, "unknown_ids": unknown_ids, "kpis": kpis, "kpi_defs": service.KPIS, "kpi": kpi, "kpi_label": kpi_labels.get(kpi, ""),
         "count": len(matches), "source_count": len(rows), "error": error, "auth_recovery": auth_recovery, "query": query,
         "selection_scope": hashlib.sha256((str(user.get('sub', '')) + ':operaciones:' + repository.LIST_ID).encode()).hexdigest(),
         "universe_ids": [str(row['id']) for row in rows],
+        "can_request_feedback": access.is_owner_user(user),            # «Solicitar feedback»: solo APP_OWNER (el backend lo re-valida)
         "selected": selected, "filters": FILTERS, "options": options,
         "columns": service.SORT_COLUMNS, "sort": sort, "direction": direction,
         "display_date": service.display_date, "created_date": service.created_date, "planned": service.PLANNED,
@@ -440,6 +444,20 @@ def _reclass_pending(item_id):
         return None
 
 
+def _service_rating(item_id):
+    from webapp.services import solicitudes_valoracion as valoracion
+    try:
+        return valoracion.display(valoracion.rating(item_id))
+    except ValueError:
+        return None
+
+
+def _feedback_pending(item):
+    """«Solicitar feedback» elegible: finalizada, atendida por Arquitectura y sin valoración (misma regla que el lote)."""
+    from webapp.services import solicitudes_valoracion as valoracion
+    return valoracion.attended(item.get("fields")) and not _service_rating(str(item.get("id") or ""))
+
+
 def _reclassify_max():
     from webapp.services import solicitudes_reclassification as reclassification
     return reclassification.MAX_RESULTING
@@ -471,6 +489,11 @@ def _edit_context(request, item_id, *, item=None, options=None, error="", auth_r
         # «Funnel» en el hero: EXACTAMENTE la condición del textarea «Nueva observación de Arquitectura» (formulario de edición, no alta).
         "funnel_action": bool(item) and template == "partials/solicitudes_edit.html" and can_edit_architecture,
         "declined_available": declined_available, "reclassify_max": _reclassify_max(),
+        # Remediación administrativa del APP_OWNER: Rechazar / Derivar a Operaciones disponibles en cualquier estado (el backend lo re-valida).
+        "owner_rejection": bool(item) and not contextual and can_edit_architecture and access.is_owner_user(user),
+        "request_closed": bool(item) and admission.is_closed(item["fields"]),
+        "service_rating": _service_rating(item_id) if item else None,
+        "can_request_feedback": bool(item) and not contextual and access.is_owner_user(user) and _feedback_pending(item),
         "reclass_pending": _reclass_pending(item_id) if item and can_edit_architecture else None,
         "description_mode": description_mode, "can_add_clarification": can_add_clarification,
         "description_consolidated": consolidated, "description_clarifications": clarifications,
@@ -754,8 +777,9 @@ def _history_response(request, item_id, graph_token):
     provenance_rows = reclassification.history_rows(item_id)
     replaced = {r["id"] for r in provenance_rows}                              # «Reclasificación» reemplaza a la «Apertura» del creador técnico
     from webapp.services import solicitudes_update_requests as update_requests
+    from webapp.services import solicitudes_valoracion as valoracion
     rows = journal.merge_rows([r for r in rows if r.get("id") not in replaced],
-                              funnel.history_rows(item_id) + provenance_rows + update_requests.history_rows(item_id))
+                              funnel.history_rows(item_id) + provenance_rows + update_requests.history_rows(item_id) + valoracion.history_rows(item_id))
     return templates.TemplateResponse(request=request, name="partials/solicitudes_history.html", context={
         'item_id': item_id, 'history_rows': rows, 'history_loaded': True, 'history_coverage': coverage,
         'history_failure': {"kind": failure[0], "retryable": failure[1], "message": failure[2]} if failure else None,
@@ -945,6 +969,10 @@ async def solicitudes_save(request: Request, item_id: str, graph_token: str = Fo
         outcome = "confirmed"
         if payload.get(service.FUNNEL) == admission.APPROVED:
             admission.audit_approval(user['sub'], item_id, correlation)
+        if service.STATUS in payload:                                         # cierre notificado: SOLO la transición efectiva a «Finalizado»
+            from webapp.services import solicitudes_valoracion as valoracion
+            origin = request.headers.get("origin") or f"{request.url.scheme}://{request.url.netloc}"   # ya validado por same_origin_guard
+            await run_in_threadpool(valoracion.announce_closure, graph_token, item, updated, user, origin=origin)
         return _feedback(request, item_id, "saved", "Guardado confirmado en SharePoint.",
                          history_rows=journal.history(updated["fields"].get(service.COMMENTS), item_id, updated["fields"].get(service.DESCRIPTION)),
                          refresh_history=True, funnel_action=can_architecture and not contextual, **_detail_context(updated),   # el hero conserva «Funnel» (formulario de edición)
@@ -1011,10 +1039,18 @@ async def solicitudes_reject(request: Request, item_id: str, graph_token: str = 
         if declining and not admission.declined_available(columns):
             outcome = "declined_unavailable"
             return feedback("invalid", "La columna Status funnel de SharePoint todavía no ofrece «Rechazado». No se modificó la solicitud.")
-        if item["fields"].get(service.FUNNEL) != admission.REQUESTED:
+        # Excepción del APP_OWNER (remediación administrativa): la MISMA acción en cualquier estado, incluso finalizada o cerrada. El resto de
+        # los roles conserva la restricción a Funnel «Solicitado». Los movimientos previos del historial no se tocan (la justificación se anexa).
+        owner = access.is_owner_user(user)
+        any_state = owner and item["fields"].get(service.FUNNEL) != admission.REQUESTED
+        if item["fields"].get(service.FUNNEL) != admission.REQUESTED and not any_state:
             outcome = "existing_decision"
             return feedback("conflict", "La solicitud ya tiene una decisión de admisión; no se modificó.")
-        reason = admission.rejection_reason(item["fields"], reason, columns, confirmed=True)
+        if any_state and item["fields"].get(service.FUNNEL) == target_funnel:
+            outcome = "existing_decision"
+            return feedback("conflict", f"La solicitud ya está en «{target_funnel}»; no se modificó.")
+        silent = owner and admission.is_closed(item["fields"])           # cerrada: remediación administrativa, sin correo de rechazo
+        reason = admission.rejection_reason(item["fields"], reason, columns, confirmed=True, any_state=any_state)
         comments, entry_id = journal.append(
             item["fields"].get(service.COMMENTS), reason,
             str(form.get("observation_ticket", "")), item_id, user, columns,
@@ -1045,10 +1081,14 @@ async def solicitudes_reject(request: Request, item_id: str, graph_token: str = 
             return feedback("uncertain", "No pudimos confirmar el rechazo. Revisá los valores vigentes antes de reintentar; la justificación se conserva.")
         outcome = "confirmed"
         origin = request.headers.get("origin") or f"{request.url.scheme}://{request.url.netloc}"   # ya validado por same_origin_guard (solo para el enlace del aviso)
-        announce = admission.announce_decline if declining else admission.announce_rejection
-        notification = await run_in_threadpool(announce, graph_token, columns, item_id, entry_id, updated, reason, user, origin=origin)
+        if silent:
+            notification = {"dispatch": "skipped_closed", "state": "skipped_closed", "category": "none", "http_status": None}
+        else:
+            announce = admission.announce_decline if declining else admission.announce_rejection
+            notification = await run_in_threadpool(announce, graph_token, columns, item_id, entry_id, updated, reason, user, origin=origin)
         notification_state = notification["state"]
         notification_message = {
+            "skipped_closed": "Sin correo: la solicitud ya estaba cerrada (remediación administrativa). El movimiento quedó en el historial.",
             "accepted": "Notificación aceptada para envío por Microsoft Graph (HTTP 202). La entrega al destinatario no está acreditada.",
             "failed": "La notificación falló. El rechazo permanece confirmado; no repitas el rechazo para reenviar el correo.",
             "config_incomplete": "La notificación no pudo enviarse por configuración incompleta. El rechazo permanece confirmado.",
@@ -1073,6 +1113,77 @@ async def solicitudes_reject(request: Request, item_id: str, graph_token: str = 
             user["sub"], item_id, ",".join(sorted(payload)), outcome, notification["state"],
             notification["dispatch"], notification["category"], notification["http_status"], correlation,
         )
+
+
+# ── Valoración del servicio (solicitante invitado) ──────────────────────────────────────────────────────────────────────────────────
+# Autorización CONTEXTUAL por recurso y acción (mismo criterio que el colaborador asignado): sesión del Hub con admisión base + la invitación
+# registrada para ESA solicitud y ESA identidad (`solicitudes_valoracion.invitation_for`). No requiere ni otorga Operaciones; no lee SharePoint.
+RATING_DENIED = "No tenés una valoración pendiente para esta solicitud: solo puede valorarla el solicitante al que se le envió la invitación."
+
+
+def _rating_user(request):
+    user = auth_service.session_user(request)
+    if user and not auth_service.is_authorized(str(user.get("sub") or "")):
+        raise HTTPException(403, "No autorizado")
+    return user
+
+
+def _rating_page(request, item_id, user, status_code=200, **context):
+    from webapp.services import solicitudes_valoracion as valoracion
+    # Shell mínimo del Hub (sin sidebar ni navegación de Operaciones): la valoración es contextual, no requiere Operaciones.
+    return templates.TemplateResponse(request=request, name="operations/solicitudes_valoracion.html", status_code=status_code, context={
+        "item_id": item_id, "scale": list(valoracion.SCALE.items()), "comment_max": valoracion.COMMENT_MAX, **context,
+    })
+
+
+@router.get(PATH + "/{item_id}/valoracion", response_class=HTMLResponse, include_in_schema=False)
+def solicitudes_rating(request: Request, item_id: str):
+    """Abre la valoración con la estrella del correo PRESELECCIONADA. GET sin efectos: nunca registra (inspección automática de enlaces)."""
+    from webapp.services import solicitudes_valoracion as valoracion
+    if not item_id.isascii() or not item_id.isdecimal():
+        raise HTTPException(404)
+    user = _rating_user(request)
+    if not user:
+        return workspaces.platform_login_redirect(request)
+    invitation = valoracion.invitation_for(item_id, user)
+    if not invitation:
+        logging.getLogger("danwor.solicitudes.audit").info("operation=service_rating actor=%s item=%s outcome=forbidden_not_invited", user.get("sub"), item_id)
+        return _rating_page(request, item_id, user, status_code=403, denied=RATING_DENIED)
+    return _rating_page(request, item_id, user, invitation=invitation, current=valoracion.display(valoracion.rating(item_id)),
+                        preselected=valoracion.parse_stars(request.query_params.get("estrellas")))
+
+
+@router.post(PATH + "/{item_id}/valoracion", response_class=HTMLResponse, include_in_schema=False)
+async def solicitudes_rating_submit(request: Request, item_id: str):
+    """Registra la valoración (POST explícito «Enviar valoración»). Idempotente: una valoración vigente no se duplica ni se reescribe."""
+    from webapp import same_origin_guard
+    from webapp.services import solicitudes_valoracion as valoracion
+    if not item_id.isascii() or not item_id.isdecimal():
+        raise HTTPException(404)
+    user = _rating_user(request)
+    if not user:
+        raise HTTPException(401)
+    if not user.get("sub") or not same_origin_guard.is_same_origin_write(request):
+        raise HTTPException(403)
+    form = await request.form()
+
+    def partial(status_code=200, **context):
+        # POST nativo del formulario: la respuesta es la misma página mínima con el código HTTP real.
+        return _rating_page(request, item_id, user, status_code=status_code, invitation=valoracion.invitation_for(item_id, user), **context)
+
+    if set(form) - {"stars", "comment"} or any(len(form.getlist(key)) != 1 for key in form):
+        return partial(422, error="El formulario contiene campos no permitidos. No se registró la valoración.")
+    try:
+        record, created = await run_in_threadpool(valoracion.submit, item_id, user, form.get("stars"), form.get("comment"))
+    except valoracion.RatingForbidden:
+        logging.getLogger("danwor.solicitudes.audit").info("operation=service_rating actor=%s item=%s outcome=forbidden_not_invited", user.get("sub"), item_id)
+        return partial(403, denied=RATING_DENIED)
+    except ValueError as exc:
+        return partial(422, error=str(exc), preselected=valoracion.parse_stars(form.get("stars")), comment=str(form.get("comment") or ""))
+    if created:                                                           # feedback recibido: Arquitectura (correo) + bandeja del owner
+        origin = request.headers.get("origin") or f"{request.url.scheme}://{request.url.netloc}"   # ya validado por same_origin_guard
+        await run_in_threadpool(lambda: valoracion.announce_rating(item_id, record, origin=origin))
+    return partial(current=valoracion.display(record), created=created)
 
 
 @router.post(PATH + "/{item_id}/eliminar", response_class=HTMLResponse, include_in_schema=False)

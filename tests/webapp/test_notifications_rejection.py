@@ -105,7 +105,10 @@ def test_stale_revision_and_concurrent_patch_send_nothing(workflow, graph, monke
     assert not graph.calls and not _records()
 
 
-@pytest.mark.parametrize("decision", [admission.APPROVED, admission.REJECTED])
+# El actor de este módulo es APP_OWNER: con «Aprobado para Arquitectura» la remediación del owner SÍ procede (ver
+# test_solicitudes_owner_rejection_feedback.py, que además cubre la restricción intacta para los demás roles). La MISMA decisión ya vigente
+# nunca se reescribe ni se notifica.
+@pytest.mark.parametrize("decision", [admission.REJECTED])
 def test_existing_admission_decision_sends_nothing(workflow, graph, decision):  # noqa: F811
     workflow[1]["fields"][service.FUNNEL] = decision
     assert "data-solicitudes-saved" not in _reject(workflow).text
