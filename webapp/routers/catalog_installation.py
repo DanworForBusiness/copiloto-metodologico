@@ -290,7 +290,8 @@ def _origin(request: Request) -> str:
     from urllib.parse import parse_qsl, urlencode as _ue
     q = _ue([(k, x) for k, x in parse_qsl(u.query, keep_blank_values=True) if k != "detail"])   # sin un «detail» previo: lo agrega «Volver»
     path = (u.path or "") + (("?" + q) if q else "")
-    return path if path.startswith("/") and not path.startswith("//") and len(path) <= 1000 else ""
+    from webapp.safe_redirect import safe_internal_next             # autoridad única de destinos internos
+    return path if len(path) <= 1000 and safe_internal_next(path) == path else ""
 
 
 def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v: dict | None = None, notice: dict | None = None,
@@ -523,9 +524,10 @@ async def installation_run_act(request: Request):
             else:
                 flow_svc.abandon(*subj, iid)
                 flow_svc.drop_secret(request, iid)
+                from webapp.safe_redirect import safe_internal_next
                 back = str(data.get("back") or "")
                 return HTMLResponse("", headers={"HX-Redirect": "/catalog/flow/installation/page?" + urlencode(
-                    {"flow": entry.entry_id, "pack": pack, "new": iid, **({"back": back} if back.startswith("/") else {})})})
+                    {"flow": entry.entry_id, "pack": pack, "new": iid, **({"back": back} if back and safe_internal_next(back) == back else {})})})
         elif action == "approve_run":
             v = flow_svc.approve_and_run(vh_client, allowed, data, resolve_profile=profiles.resolve)
         else:

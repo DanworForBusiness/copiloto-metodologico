@@ -3888,191 +3888,6 @@ function initActivityChartFilter(scope) {
 }
 document.body.addEventListener("htmx:load", () => initActivityChartFilter(document));
 
-// ============================================================================
-// HubEstimatedProgress — primitivo COMPARTIDO del Hub (Operations) para
-// esperas FOREGROUND causadas por fetch de Graph/SharePoint. Reporting es el
-// PRIMER adopter (ver reporting.js), no el dueño — cualquier otra pestaña del
-// Hub puede reusarlo sin reimplementar esta lógica.
-//
-// Contrato de UX (Graph no expone % real de avance):
-//   - NUNCA porcentaje real/ETA — es tiempo ESTIMADO contra un `seedMs` que
-//     aprende con EWMA (0.70 anterior + 0.30 última duración real) por `key`,
-//     persistido en localStorage (sin backend nuevo, sin requests extra).
-//   - Nunca llega a 100% solo por tiempo (tope ~94%, ver CHECKPOINTS) — el
-//     100%/contenido real lo decide el caller cuando el fetch efectivamente
-//     resuelve, jamás la animación.
-//   - Si el fetch tarda más que el estimado, el llamador debe mostrar un
-//     estado "overrun" (sweep/highlight continuo) en vez de seguir subiendo.
-//
-// Pull-based (sin su propio setInterval): el caller decide la cadencia de
-// re-render llamando `.tick()` cuando le convenga (evita timers duplicados
-// por cada consumidor).
-const HubEstimatedProgress = (() => {
-  const STORAGE_PREFIX = "dw-hub-progress-estimate:";
-  const MIN_ESTIMATE_MS = 1200;
-  // [ratio_transcurrido, porcentaje] — interpolado linealmente entre puntos
-  // consecutivos. Seeds de UX pedidas: inicio ~5-8%, 25% del estimado ~35%,
-  // 50% ~60%, 75% ~80%, fin del estimado ~93-95% (nunca 100).
-  const CHECKPOINTS = [[0, 0.06], [0.25, 0.35], [0.50, 0.60], [0.75, 0.80], [1, 0.94]];
-
-  function percentForRatio(ratio) {
-    const r = Math.max(0, Math.min(1, ratio));
-    for (let i = 1; i < CHECKPOINTS.length; i++) {
-      const [t0, p0] = CHECKPOINTS[i - 1];
-      const [t1, p1] = CHECKPOINTS[i];
-      if (r <= t1) return p0 + (p1 - p0) * ((r - t0) / (t1 - t0));
-    }
-    return CHECKPOINTS[CHECKPOINTS.length - 1][1];
-  }
-
-  function readEstimate(key, seedMs) {
-    try {
-      const v = parseFloat(localStorage.getItem(STORAGE_PREFIX + key));
-      return Number.isFinite(v) && v > 0 ? v : seedMs;
-    } catch (_e) { return seedMs; }
-  }
-
-  function writeEstimate(key, previousMs, actualMs) {
-    try {
-      localStorage.setItem(STORAGE_PREFIX + key, String(previousMs * 0.70 + actualMs * 0.30));
-    } catch (_e) { /* localStorage no disponible (incógnito/cuota) — fail-soft, sigue con el seed */ }
-  }
-
-  // `key` identifica la FUENTE de datos (no la pestaña que la dispara — dos
-  // pestañas que comparten el mismo fetch deben aprender el MISMO estimate).
-  function start(key, { seedMs = 8000 } = {}) {
-    const estimateMs = Math.max(readEstimate(key, seedMs), MIN_ESTIMATE_MS);
-    const startedAt = Date.now();
-    let settled = false;
-    return {
-      tick() {
-        const elapsed = Date.now() - startedAt;
-        const overrun = elapsed > estimateMs;
-        return { percent: Math.round(percentForRatio(overrun ? 1 : elapsed / estimateMs) * 100), overrun };
-      },
-      // Fetch resuelto OK: graba la duración real (EWMA) para la próxima vez.
-      finishSuccess() {
-        if (settled) return;
-        settled = true;
-        writeEstimate(key, estimateMs, Date.now() - startedAt);
-      },
-      // Fetch en error: detiene el estimate SIN grabar (una duración hasta un
-      // error no es evidencia de cuánto tarda un fetch exitoso).
-      finishError() { settled = true; },
-    };
-  }
-
-  return { start, percentForRatio };
-})();
-
-// ============================================================================
-// HubForegroundProgress — el BOUNDARY compartido del Hub para toda espera
-// FOREGROUND visible causada por Graph/SharePoint, sin importar qué vertical
-// la inició (owner corrective: "el loader pertenece al HUB", auditado en
-// Copiloto/Reporting/Staffing — Asignaciones usa htmx, Reporting usa fetch()
-// + Alpine, y ambos deben terminar en la MISMA barra sin que ninguno sepa
-// de su existencia). Los consumidores SOLO notifican lifecycle —
-// begin/complete/fail — nunca tocan DOM/CSS/width/sweep: eso es
-// responsabilidad EXCLUSIVA de este módulo (pinta sobre
-// `.read-progress__fill`, el MISMO nodo que Copiloto alimenta con scroll
-// real — ver `copilotLayout().init()` arriba — nunca un segundo elemento).
-//
-// `key` identifica la FUENTE/operación (p. ej. "cartera", "assignments"),
-// NO el vertical que la dispara — dos consumidores que comparten la MISMA
-// operación real deberían compartir la MISMA key (ver HubEstimatedProgress:
-// EWMA aprende por key). `begin` es idempotente (una operación ya en curso
-// no se reinicia); `complete`/`fail` son no-op si esa key no está activa.
-//
-// Un único timer COMPARTIDO para todas las keys activas (nunca uno por
-// key) — arranca en el primer `begin()`, se auto-limpia cuando la última
-// key activa se liquida. El tick NUNCA dispara render()/side-effects de
-// ningún consumidor: solo re-lee el controller y escribe `style.width`.
-// Sin noción de "operación activa/visible" — si dos keys estuvieran
-// simultáneamente en curso (raro: cada vertical dispara como máximo una a
-// la vez en la práctica), se pinta cualquiera; no se modela más que eso a
-// propósito (YAGNI — ver corrective: "elegir la opción mínima").
-const HubForegroundProgress = (() => {
-  const active = {};  // key -> { controller }
-  let timer = null;
-
-  function paint() {
-    const fill = document.querySelector(".read-progress__fill");
-    if (!fill) return;
-    const keys = Object.keys(active);
-    fill.style.width = keys.length ? active[keys[0]].controller.tick().percent + "%" : "0%";
-  }
-
-  // Sin keys activas el tick solo apaga el timer: NO repinta. `complete`/`fail` ya dejaron la barra en 0% al liquidar; un repintado tardío
-  // (hasta 150ms después) pisaba el progreso de lectura que el scroll vuelve a pintar sobre el MISMO nodo (p. ej. tras alternar la vista).
-  function sweepStep() {
-    if (!Object.keys(active).length) { if (timer) { clearInterval(timer); timer = null; } return; }
-    paint();
-  }
-
-  // Arranca (idempotente) la espera foreground de `key`. `seedMs` es el
-  // seed inicial SOLO la primera vez que se ve esta key (después, el
-  // estimate aprendido de HubEstimatedProgress la reemplaza — ver ahí).
-  function begin(key, { seedMs = 8000 } = {}) {
-    if (active[key]) return;
-    active[key] = { controller: HubEstimatedProgress.start(key, { seedMs }) };
-    if (!timer) timer = setInterval(sweepStep, 150);
-    paint();
-  }
-  // La operación resolvió OK — graba la duración real (EWMA) y limpia.
-  function complete(key) {
-    const entry = active[key];
-    if (!entry) return;
-    entry.controller.finishSuccess();
-    delete active[key];
-    paint();
-  }
-  // La operación falló — limpia SIN grabar estimate (ver HubEstimatedProgress
-  // finishError). Mismo fail-soft de siempre en el consumidor; esto solo
-  // apaga la barra.
-  function fail(key) {
-    const entry = active[key];
-    if (!entry) return;
-    entry.controller.finishError();
-    delete active[key];
-    paint();
-  }
-
-  return { begin, complete, fail };
-})();
-
-// Asignaciones (Staffing) — first load vía htmx (`#staffing-rows`,
-// hx-trigger="load", ver staffing.html), NO un fetch()+Alpine como
-// Reporting. MISMO boundary (HubForegroundProgress) — el listener global de
-// htmx (ya usado arriba para el spinner de Sección/Chat/wizard) es el punto
-// de integración natural: detecta la request por el elemento que la
-// disparó, nunca por asumir "cualquier fetch Graph es foreground" (background
-// prefetch de Reporting/Staffing NUNCA pasa por htmx con este id, así que
-// nunca activa esto). Sin seed histórico confiable todavía — 8000ms
-// (default de HubForegroundProgress.begin) y que EWMA aprenda.
-//
-// Carga de Horas (OP01, 2.ª vista): la botonera segmentada del hero dispara la request DESDE FUERA de `#staffing-rows` pero con target
-// `#staffing-rows` → se reconoce también por target. Key propia por operación ("timenotes": descarga del CSV de Time Notes, otra duración que
-// Asignaciones) para que el EWMA no mezcle. Al liquidar, se re-emite un `scroll` en document: el MISMO listener de progreso de lectura de
-// `copilotLayout().init()` vuelve a pintar la posición real del scroller (en vez de dejar la barra en 0 tras la carga).
-function staffingRowsRequestKey(detail) {
-  const inRows = detail?.elt?.closest?.("#staffing-rows") || detail?.target?.closest?.("#staffing-rows");
-  if (!inRows) return "";
-  return String(detail?.pathInfo?.requestPath || "").includes("/carga-horas/") ? "timenotes" : "assignments";
-}
-document.body.addEventListener("htmx:beforeRequest", event => {
-  const key = staffingRowsRequestKey(event.detail);
-  if (key) HubForegroundProgress.begin(key);
-});
-document.body.addEventListener("htmx:afterRequest", event => {
-  const key = staffingRowsRequestKey(event.detail);
-  if (!key) return;
-  if (event.detail.successful) HubForegroundProgress.complete(key);
-  else HubForegroundProgress.fail(key);
-});
-document.body.addEventListener("htmx:afterSettle", event => {
-  if (staffingRowsRequestKey(event.detail)) document.dispatchEvent(new Event("scroll"));
-});
-
 // Instalación desde el Catálogo — diálogo «Vincular paquete»: el resumen visible (`#installation-grouping-help`, aria-describedby del dropdown) refleja el
 // alcance ELEGIDO con el texto que ya armó el servidor (`data-summary`). Solo presentación: el servidor recalcula los miembros al ratificar.
 document.addEventListener("change", function (ev) {
@@ -4297,3 +4112,188 @@ function applyPick(form, input) {
     });
   });
 })();
+
+// ============================================================================
+// HubEstimatedProgress — primitivo COMPARTIDO del Hub (Operations) para
+// esperas FOREGROUND causadas por fetch de Graph/SharePoint. Reporting es el
+// PRIMER adopter (ver reporting.js), no el dueño — cualquier otra pestaña del
+// Hub puede reusarlo sin reimplementar esta lógica.
+//
+// Contrato de UX (Graph no expone % real de avance):
+//   - NUNCA porcentaje real/ETA — es tiempo ESTIMADO contra un `seedMs` que
+//     aprende con EWMA (0.70 anterior + 0.30 última duración real) por `key`,
+//     persistido en localStorage (sin backend nuevo, sin requests extra).
+//   - Nunca llega a 100% solo por tiempo (tope ~94%, ver CHECKPOINTS) — el
+//     100%/contenido real lo decide el caller cuando el fetch efectivamente
+//     resuelve, jamás la animación.
+//   - Si el fetch tarda más que el estimado, el llamador debe mostrar un
+//     estado "overrun" (sweep/highlight continuo) en vez de seguir subiendo.
+//
+// Pull-based (sin su propio setInterval): el caller decide la cadencia de
+// re-render llamando `.tick()` cuando le convenga (evita timers duplicados
+// por cada consumidor).
+const HubEstimatedProgress = (() => {
+  const STORAGE_PREFIX = "dw-hub-progress-estimate:";
+  const MIN_ESTIMATE_MS = 1200;
+  // [ratio_transcurrido, porcentaje] — interpolado linealmente entre puntos
+  // consecutivos. Seeds de UX pedidas: inicio ~5-8%, 25% del estimado ~35%,
+  // 50% ~60%, 75% ~80%, fin del estimado ~93-95% (nunca 100).
+  const CHECKPOINTS = [[0, 0.06], [0.25, 0.35], [0.50, 0.60], [0.75, 0.80], [1, 0.94]];
+
+  function percentForRatio(ratio) {
+    const r = Math.max(0, Math.min(1, ratio));
+    for (let i = 1; i < CHECKPOINTS.length; i++) {
+      const [t0, p0] = CHECKPOINTS[i - 1];
+      const [t1, p1] = CHECKPOINTS[i];
+      if (r <= t1) return p0 + (p1 - p0) * ((r - t0) / (t1 - t0));
+    }
+    return CHECKPOINTS[CHECKPOINTS.length - 1][1];
+  }
+
+  function readEstimate(key, seedMs) {
+    try {
+      const v = parseFloat(localStorage.getItem(STORAGE_PREFIX + key));
+      return Number.isFinite(v) && v > 0 ? v : seedMs;
+    } catch (_e) { return seedMs; }
+  }
+
+  function writeEstimate(key, previousMs, actualMs) {
+    try {
+      localStorage.setItem(STORAGE_PREFIX + key, String(previousMs * 0.70 + actualMs * 0.30));
+    } catch (_e) { /* localStorage no disponible (incógnito/cuota) — fail-soft, sigue con el seed */ }
+  }
+
+  // `key` identifica la FUENTE de datos (no la pestaña que la dispara — dos
+  // pestañas que comparten el mismo fetch deben aprender el MISMO estimate).
+  function start(key, { seedMs = 8000 } = {}) {
+    const estimateMs = Math.max(readEstimate(key, seedMs), MIN_ESTIMATE_MS);
+    const startedAt = Date.now();
+    let settled = false;
+    return {
+      tick() {
+        const elapsed = Date.now() - startedAt;
+        const overrun = elapsed > estimateMs;
+        return { percent: Math.round(percentForRatio(overrun ? 1 : elapsed / estimateMs) * 100), overrun };
+      },
+      // Fetch resuelto OK: graba la duración real (EWMA) para la próxima vez.
+      finishSuccess() {
+        if (settled) return;
+        settled = true;
+        writeEstimate(key, estimateMs, Date.now() - startedAt);
+      },
+      // Fetch en error: detiene el estimate SIN grabar (una duración hasta un
+      // error no es evidencia de cuánto tarda un fetch exitoso).
+      finishError() { settled = true; },
+    };
+  }
+
+  return { start, percentForRatio };
+})();
+
+// ============================================================================
+// HubForegroundProgress — el BOUNDARY compartido del Hub para toda espera
+// FOREGROUND visible causada por Graph/SharePoint, sin importar qué vertical
+// la inició (owner corrective: "el loader pertenece al HUB", auditado en
+// Copiloto/Reporting/Staffing — Asignaciones usa htmx, Reporting usa fetch()
+// + Alpine, y ambos deben terminar en la MISMA barra sin que ninguno sepa
+// de su existencia). Los consumidores SOLO notifican lifecycle —
+// begin/complete/fail — nunca tocan DOM/CSS/width/sweep: eso es
+// responsabilidad EXCLUSIVA de este módulo (pinta sobre
+// `.read-progress__fill`, el MISMO nodo que Copiloto alimenta con scroll
+// real — ver `copilotLayout().init()` arriba — nunca un segundo elemento).
+//
+// `key` identifica la FUENTE/operación (p. ej. "cartera", "assignments"),
+// NO el vertical que la dispara — dos consumidores que comparten la MISMA
+// operación real deberían compartir la MISMA key (ver HubEstimatedProgress:
+// EWMA aprende por key). `begin` es idempotente (una operación ya en curso
+// no se reinicia); `complete`/`fail` son no-op si esa key no está activa.
+//
+// Un único timer COMPARTIDO para todas las keys activas (nunca uno por
+// key) — arranca en el primer `begin()`, se auto-limpia cuando la última
+// key activa se liquida. El tick NUNCA dispara render()/side-effects de
+// ningún consumidor: solo re-lee el controller y escribe `style.width`.
+// Sin noción de "operación activa/visible" — si dos keys estuvieran
+// simultáneamente en curso (raro: cada vertical dispara como máximo una a
+// la vez en la práctica), se pinta cualquiera; no se modela más que eso a
+// propósito (YAGNI — ver corrective: "elegir la opción mínima").
+const HubForegroundProgress = (() => {
+  const active = {};  // key -> { controller }
+  let timer = null;
+
+  function paint() {
+    const fill = document.querySelector(".read-progress__fill");
+    if (!fill) return;
+    const keys = Object.keys(active);
+    fill.style.width = keys.length ? active[keys[0]].controller.tick().percent + "%" : "0%";
+  }
+
+  // Sin keys activas el tick solo apaga el timer: NO repinta. `complete`/`fail` ya dejaron la barra en 0% al liquidar; un repintado tardío
+  // (hasta 150ms después) pisaba el progreso de lectura que el scroll vuelve a pintar sobre el MISMO nodo (p. ej. tras alternar la vista).
+  function sweepStep() {
+    if (!Object.keys(active).length) { if (timer) { clearInterval(timer); timer = null; } return; }
+    paint();
+  }
+
+  // Arranca (idempotente) la espera foreground de `key`. `seedMs` es el
+  // seed inicial SOLO la primera vez que se ve esta key (después, el
+  // estimate aprendido de HubEstimatedProgress la reemplaza — ver ahí).
+  function begin(key, { seedMs = 8000 } = {}) {
+    if (active[key]) return;
+    active[key] = { controller: HubEstimatedProgress.start(key, { seedMs }) };
+    if (!timer) timer = setInterval(sweepStep, 150);
+    paint();
+  }
+  // La operación resolvió OK — graba la duración real (EWMA) y limpia.
+  function complete(key) {
+    const entry = active[key];
+    if (!entry) return;
+    entry.controller.finishSuccess();
+    delete active[key];
+    paint();
+  }
+  // La operación falló — limpia SIN grabar estimate (ver HubEstimatedProgress
+  // finishError). Mismo fail-soft de siempre en el consumidor; esto solo
+  // apaga la barra.
+  function fail(key) {
+    const entry = active[key];
+    if (!entry) return;
+    entry.controller.finishError();
+    delete active[key];
+    paint();
+  }
+
+  return { begin, complete, fail };
+})();
+
+// Asignaciones (Staffing) — first load vía htmx (`#staffing-rows`,
+// hx-trigger="load", ver staffing.html), NO un fetch()+Alpine como
+// Reporting. MISMO boundary (HubForegroundProgress) — el listener global de
+// htmx (ya usado arriba para el spinner de Sección/Chat/wizard) es el punto
+// de integración natural: detecta la request por el elemento que la
+// disparó, nunca por asumir "cualquier fetch Graph es foreground" (background
+// prefetch de Reporting/Staffing NUNCA pasa por htmx con este id, así que
+// nunca activa esto). Sin seed histórico confiable todavía — 8000ms
+// (default de HubForegroundProgress.begin) y que EWMA aprenda.
+//
+// Carga de Horas (OP01, 2.ª vista): la botonera segmentada del hero dispara la request DESDE FUERA de `#staffing-rows` pero con target
+// `#staffing-rows` → se reconoce también por target. Key propia por operación ("timenotes": descarga del CSV de Time Notes, otra duración que
+// Asignaciones) para que el EWMA no mezcle. Al liquidar, se re-emite un `scroll` en document: el MISMO listener de progreso de lectura de
+// `copilotLayout().init()` vuelve a pintar la posición real del scroller (en vez de dejar la barra en 0 tras la carga).
+function staffingRowsRequestKey(detail) {
+  const inRows = detail?.elt?.closest?.("#staffing-rows") || detail?.target?.closest?.("#staffing-rows");
+  if (!inRows) return "";
+  return String(detail?.pathInfo?.requestPath || "").includes("/carga-horas/") ? "timenotes" : "assignments";
+}
+document.body.addEventListener("htmx:beforeRequest", event => {
+  const key = staffingRowsRequestKey(event.detail);
+  if (key) HubForegroundProgress.begin(key);
+});
+document.body.addEventListener("htmx:afterRequest", event => {
+  const key = staffingRowsRequestKey(event.detail);
+  if (!key) return;
+  if (event.detail.successful) HubForegroundProgress.complete(key);
+  else HubForegroundProgress.fail(key);
+});
+document.body.addEventListener("htmx:afterSettle", event => {
+  if (staffingRowsRequestKey(event.detail)) document.dispatchEvent(new Event("scroll"));
+});
