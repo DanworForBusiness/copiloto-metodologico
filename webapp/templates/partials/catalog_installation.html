@@ -132,6 +132,7 @@
         </div>
         <input type="hidden" name="flow" value="{{ flow }}"><input type="hidden" name="pack" value="{{ pack }}"><input type="hidden" name="n" value="{{ n }}">
         <input type="hidden" name="base_event_id" value="{{ b.head or '' }}">
+        <div id="installation-bind-error" aria-live="polite" data-installation-error></div>
       </div>
       <div class="dw-confirm__actions"><button type="button" class="btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button><button type="submit" class="btn-primary">Aprobar alcance</button></div>
     </form>
@@ -144,6 +145,7 @@
         <p class="dw-confirm__msg">Se reenvían solo los paquetes de <strong>{{ b.ref.label }}</strong> que todavía no figuran como recibidos, bajo la autorización ya registrada para este alcance. Cada paquete debe ser idéntico al autorizado; si cambió, hace falta una autorización nueva. No crea, aprueba ni ejecuta ninguna instalación.</p>
         <input type="hidden" name="flow" value="{{ flow }}"><input type="hidden" name="pack" value="{{ pack }}"><input type="hidden" name="n" value="{{ n }}">
         <input type="hidden" name="binding_event_id" value="{{ b.head or '' }}"><input type="hidden" name="mode" value="retry">
+        <div id="installation-retry-error" aria-live="polite" data-installation-error></div>
       </div>
       <div class="dw-confirm__actions"><button type="button" class="btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button><button type="submit" class="btn-primary">Reintentar</button></div>
     </form>
@@ -175,6 +177,7 @@
         </div>
         <input type="hidden" name="flow" value="{{ flow }}"><input type="hidden" name="pack" value="{{ pack }}"><input type="hidden" name="n" value="{{ n }}">
         <input type="hidden" name="binding_event_id" value="{{ b.head or '' }}">
+        <div id="installation-transfer-error" aria-live="polite" data-installation-error></div>
       </div>
       <div class="dw-confirm__actions"><button type="button" class="btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button><button type="submit" class="btn-primary">Autorizar y transferir</button></div>
     </form>
@@ -192,6 +195,7 @@
         </div>
         <input type="hidden" name="flow" value="{{ flow }}"><input type="hidden" name="pack" value="{{ pack }}"><input type="hidden" name="n" value="{{ n }}">
         <input type="hidden" name="base_event_id" value="{{ b.head or '' }}">
+        <div id="installation-unbind-error" aria-live="polite" data-installation-error></div>
       </div>
       <div class="dw-confirm__actions"><button type="button" class="btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button><button type="submit" class="btn-primary">Desvincular</button></div>
     </form>

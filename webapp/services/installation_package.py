@@ -44,14 +44,27 @@ def _entry(client: str, entry_id: str):
 
 def _closure_files(res, names: set[str]) -> tuple[dict[str, str], list[str]]:
     from webapp.services import catalog_request_adapter as cra
+    import json
     selected, _ = cra.select_evidence(res.pool_root, frozenset({res.client_dir}))
-    files: dict[str, str] = {}
+    # Cada objeto del cierre se toma del archivo que CONTIENE su definición (no del nombre del archivo): una tabla local con captura delta
+    # tiene dos lecturas en el pool, la de la carpeta por tipo (solo la tabla) y la de diseño con hash en el nombre (tabla + ``<tabla>_Delta``).
+    # Se prefiere la que trae el ``_Delta``: sin él, el servicio declara la tabla insuficiente y el plan no es ejecutable.
+    best: dict[str, tuple[tuple, str, str]] = {}
     for rel, path in selected:
+        if not rel.endswith(".json"):
+            continue
+        text = Path(path).read_text(encoding="utf-8")
+        try:
+            defs = (json.loads(text) or {}).get("definitions") or {}
+        except ValueError:
+            defs = {}
         stem = Path(rel).stem
-        if stem in names and rel.endswith(".json") and rel not in files:
-            files[rel] = Path(path).read_text(encoding="utf-8")
-    found = {Path(r).stem for r in files}
-    return files, sorted(names - found)
+        for name in names & (set(defs) | {stem}):
+            rank = (f"{name}_Delta" in defs, name in defs, stem == name, -len(rel))
+            if name not in best or rank > best[name][0]:
+                best[name] = (rank, rel, text)
+    files = {rel: text for _, rel, text in best.values()}
+    return files, sorted(names - set(best))
 
 
 def _lineage_space(svc, client_dir: str, am: str) -> str | None:

@@ -3553,8 +3553,8 @@ a.btn-primary.is-disabled { opacity: .3; pointer-events: none; }
 /* Acceso directo «Instalar» del encabezado del flujo: btn-primary con ícono, a la altura de los .support-link vecinos. */
 .catalog-actionbar__install { display: inline-flex; align-items: center; gap: 6px; min-height: 0; padding: 8px 14px; text-decoration: none; }
 /* Instalación: botón en curso (preload estándar dentro del botón; sin el atenuado de :disabled). */
-#catalog-installation button.is-busy, #catalog-installation button.is-busy:disabled { opacity: 1; cursor: progress; display: inline-flex; align-items: center; justify-content: center; }
-#catalog-installation button.is-busy .section-analysis-spinner { border-color: rgba(12,12,13,.25); border-top-color: #0c0c0d; }
+#catalog-installation :is(button, a).is-busy, #catalog-installation button.is-busy:disabled { opacity: 1; cursor: progress; display: inline-flex; align-items: center; justify-content: center; }
+#catalog-installation :is(button, a).is-busy .section-analysis-spinner { border-color: rgba(12,12,13,.25); border-top-color: #0c0c0d; }
 /* Con una tarjeta abierta (sus campos a la vista), cada fila toma su propia altura: la abierta no estira a las demás. */
 .catalog-installation__tiles:has(.catalog-installation__tile--fields input:checked),
 .catalog-installation__map .option-list:has(.catalog-installation__tile--fields input:checked) { grid-auto-rows: auto; }
@@ -3618,3 +3618,38 @@ ul.catalog-installation__summary li { display: flex; gap: 8px; font-size: inheri
 [data-installation-page] > #catalog-installation > section > :first-child { margin-top: 0; }
 /* «Nueva instalación» está en el borde superior derecho: su tooltip abre hacia abajo y hacia adentro (mismo patrón que .cp-wsheader), nunca se corta. */
 #installation-actions .chart-tooltip { bottom: auto; top: calc(100% + 8px); left: auto; right: 0; transform: none; width: max-content; max-width: min(300px, 72vw); }
+/* «Vincular paquete»: la ayuda del alcance conserva el estilo de ayuda de los diálogos (`.methodology p` la pisaba); aire inferior hacia «Motivo». */
+#installation-bind-dialog .dw-confirm__hint { margin: 8px 0 14px; font-size: .74rem; line-height: 1.55; }
+#catalog-installation [data-installation-error]:not(:empty) { margin: 14px 0; }
+#catalog-installation [data-installation-error] .callout { margin: 0; }
+#catalog-installation .option-card .section-analysis-spinner { display: inline-block; vertical-align: -2px; margin-left: 6px; }
+/* Tira de contexto de la instalación: rótulo, valor y huella comparten línea base y altura (sin saltos entre texto, negrita y código). */
+#catalog-installation .catalog-installation__context { align-items: baseline; line-height: 1.4; }
+#catalog-installation .catalog-installation__context > span { display: inline-flex; align-items: baseline; gap: 6px; }
+#catalog-installation .catalog-installation__context-k { margin-right: 0; line-height: inherit; }
+#catalog-installation .catalog-installation__context strong { line-height: inherit; }
+#catalog-installation .catalog-installation__context code { font-size: .8rem; line-height: inherit; padding: 0; background: none; border: 0; vertical-align: baseline; }
+#installation-abandon-dialog .dw-confirm__hint { margin: 8px 0 14px; font-size: .74rem; line-height: 1.55; }
+#catalog-installation .hc-notice--dismissible > .hc-notice-close:hover { background: transparent; }
+#catalog-installation .catalog-installation__space-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+/* Tooltips de las acciones de Instalación (fila del destino + barra superior): el MISMO tooltip blanco de las acciones del Hub (`.table-action-btn`,
+   `.panel-close`), sin heredar tamaño/color del botón; anclado al borde del botón para no cortarse contra el contenedor. */
+:is(#catalog-installation .catalog-installation__space-actions, #installation-actions) .chart-tooltip {
+  background: color-mix(in srgb, var(--card) 86%, #fff); color: var(--ink); border: 1px solid rgba(226,232,245,.22); box-shadow: 0 8px 22px rgba(0,0,0,.5);
+  font: 500 .68rem var(--sans); text-transform: none; letter-spacing: 0; text-align: left; min-width: 0; width: max-content; max-width: 240px; }
+.content-theme-light :is(#catalog-installation .catalog-installation__space-actions, #installation-actions) .chart-tooltip { background: #fff; color: #26262a; border-color: #dfe3e8; box-shadow: 0 6px 18px rgba(32,33,36,.16); }
+:is(#catalog-installation .catalog-installation__space-actions, #installation-actions) .chart-tooltip p { margin: 0; color: inherit; font-size: inherit; font-weight: inherit; line-height: 1.35; }
+#catalog-installation .catalog-installation__space-actions .chart-tooltip { left: 0; transform: none; }
+#installation-actions .chart-tooltip { bottom: auto; top: calc(100% + 7px); left: auto; right: 0; transform: none; }
+/* Historial de instalaciones: misma nota de ayuda que el Historial de Solicitudes (`.field-hint` vive en human_capital.css, no cargado acá). */
+#catalog-installation [data-installation-history] .field-hint { margin: 0 0 10px; color: #55555c; font-size: .78rem; line-height: 1.5; }
+.content-theme-dark #catalog-installation [data-installation-history] .field-hint { color: #b2b2bc; }
+#catalog-installation .catalog-installation__history-table td .field-hint { margin: 0; }
+/* Plan a aprobar: una sola tipografía y tamaño en todo el aviso (texto, detalle de operaciones, huella y casilla de ratificación). */
+#catalog-installation [data-installation-plan] .callout__body :is(p, .catalog-note__ev, .dashboard-checkbox-option span) { font-family: var(--sans); font-size: .86rem; font-weight: 400; line-height: 1.55; letter-spacing: 0; text-transform: none; }
+#catalog-installation [data-installation-plan] .catalog-note__ev { color: inherit; opacity: .75; }
+#catalog-installation [data-installation-plan] code { font-size: .8rem; }
+/* Seguimiento de la ejecución: sin caja propia (superficie de la sección); barra `.progress` del Hub con el margen de su uso en el Informe de Cliente. */
+#catalog-installation .catalog-installation__running { margin: 0 0 14px; --line: var(--content-line); }
+#catalog-installation .catalog-installation__running .progress { margin: 8px 0 10px; }
+#catalog-installation .catalog-installation__reconnect { width: 100%; max-width: none; box-sizing: border-box; margin: 0 0 14px; }

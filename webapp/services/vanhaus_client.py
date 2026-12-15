@@ -228,14 +228,19 @@ def _body_shape(data: bytes, doc: Any) -> str:
         return BODY_EMPTY
     if doc is None and data.strip() != b"null":
         return BODY_NON_JSON
-    if isinstance(doc, dict) and doc.get("contract") == SERVICE_ERROR_CONTRACT and isinstance(doc.get("error"), dict):
+    if isinstance(doc, dict) and doc.get("contract") in _ERROR_CONTRACTS and isinstance(doc.get("error"), dict):
         return BODY_SERVICE_ERROR
     return BODY_JSON_OTHER
 
 
+# Contratos publicados que transportan ``error.code``: el error de servicio genérico y la lectura pública de Spaces de Installation
+# (``installation-spaces/v1``: 422 con el diagnóstico SAP sanitizado, p. ej. ``SOURCE_AUTHORIZATION_FAILED`` cuando SAP rechaza el listado).
+_ERROR_CONTRACTS = (SERVICE_ERROR_CONTRACT, "installation-spaces/v1")
+
+
 def _service_code(doc: Any) -> str | None:
-    """Código de servicio SOLO si el cuerpo es un ``service-error/v1`` válido; cualquier otra forma no aporta código (no se infiere)."""
-    if isinstance(doc, dict) and doc.get("contract") == SERVICE_ERROR_CONTRACT and isinstance(doc.get("error"), dict):
+    """Código de servicio SOLO si el cuerpo es un contrato de error publicado; cualquier otra forma no aporta código (no se infiere)."""
+    if isinstance(doc, dict) and doc.get("contract") in _ERROR_CONTRACTS and isinstance(doc.get("error"), dict):
         code = doc["error"].get("code")
         return code if isinstance(code, str) and code else None
     return None
@@ -477,9 +482,9 @@ FLOW_ROUTES = (
     ("GET", r"/installations"), ("POST", r"/installations"), ("GET", rf"/installations/{_IID}"),
     *(("POST", rf"/installations/{_IID}/{v}") for v in ("space", "location", "decisions", "approve", "execute", "stop", "inventory", "scope")),
     ("POST", rf"/installations/{_IID}/executions/{_EID}/resume"),
-    # Lectura pública de Spaces (contrato COORDINADO con VanHaus, pendiente de publicar): listado del tenant y acceso a UN Space, con la conexión
-    # del miembro en el cuerpo. Solo lecturas; en desarrollo las responde el arnés local con datos sintéticos.
-    ("POST", r"/spaces"), ("POST", r"/spaces/[A-Za-z0-9_]{1,64}/access"),
+    # Lectura pública de Spaces (``installation-spaces/v1``): listado del tenant y verificación ESPECÍFICA de UN Space, con la conexión del
+    # miembro en el cuerpo. Solo lecturas; en desarrollo las responde el arnés local con datos sintéticos.
+    ("POST", r"/spaces"), ("POST", r"/spaces/[A-Za-z0-9_]{1,64}"),
 )
 
 

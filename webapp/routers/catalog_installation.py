@@ -117,6 +117,15 @@ def _authorize_owner_write(request: Request, client: str) -> str:
     return str(user.get("sub") or user.get("email") or "").strip().lower()
 
 
+def _dialog_or_render(request: Request, entry, pack: str, n: int, notice: dict | None, slot: str) -> HTMLResponse:
+    """Un error SIN cambio de estado vuelve al diálogo que lo pidió (sigue abierto, con lo cargado); éxito o cambio parcial reemplazan la sección."""
+    if notice and notice.get("tone") == "error" and not notice.get("state_changed") and request.headers.get("hx-request"):
+        from markupsafe import escape
+        return HTMLResponse(f'<div class="callout callout--punch callout--feedback" role="alert"><div class="callout__body"><p>{escape(notice["text"])}</p></div></div>',
+                            headers={"HX-Retarget": f"#{slot}", "HX-Reswap": "innerHTML"})
+    return _render(request, entry, pack, n, notice=notice)
+
+
 def _render(request: Request, entry, pack: str, n: int, *, notice: dict | None = None) -> HTMLResponse:
     subj = _subject(entry)
     if subj is None:
@@ -200,7 +209,7 @@ def installation_bind(request: Request, flow: str = Form(""), source: str = Form
             notice = {"tone": "error", "text": str(exc)}
         except Exception as exc:  # noqa: BLE001 — almacén no disponible/sin confirmar: nunca se informa éxito
             notice = {"tone": "error", "text": f"No se pudo registrar el alcance ({type(exc).__name__}). No hay cambios confirmados."}
-    return _render(request, entry, pack, n, notice=notice)
+    return _dialog_or_render(request, entry, pack, n, notice, "installation-bind-error")
 
 
 @router.post("/catalog/flow/installation/unbind", response_class=HTMLResponse, include_in_schema=False)
@@ -218,7 +227,7 @@ def installation_unbind(request: Request, flow: str = Form(""), rationale: str =
         notice = {"tone": "error", "text": str(exc)}
     except Exception as exc:  # noqa: BLE001 — almacén no disponible/sin confirmar: nunca se informa éxito
         notice = {"tone": "error", "text": f"No se pudo revocar el alcance ({type(exc).__name__}). No hay cambios confirmados."}
-    return _render(request, entry, pack, n, notice=notice)
+    return _dialog_or_render(request, entry, pack, n, notice, "installation-unbind-error")
 
 
 def ipk_transferred_for(client: str, model: str, current: dict) -> bool:
@@ -253,12 +262,12 @@ def installation_transfer(request: Request, flow: str = Form(""), rationale: str
         failed = [d for d in out["delivered"] if d["state"] == "FAILED"]
         notice = {"tone": "ok", "text": "No había paquetes pendientes de recepción."} if not out["delivered"] else ({"tone": "ok", "text": f"Paquete{'s' if len(out['delivered']) != 1 else ''} transferido{'s' if len(out['delivered']) != 1 else ''}."}
                   if not failed else {"tone": "error", "text": f"Transferencia autorizada; {len(failed)} de {len(out['delivered'])} paquetes no se entregaron "
-                                                                f"({failed[0].get('code')}). Podés reintentar: reenviar el mismo paquete no lo duplica."})
+                                                                f"({failed[0].get('code')}). Podés reintentar: reenviar el mismo paquete no lo duplica.", "state_changed": True})
     except ipk.TransferError as exc:
         notice = {"tone": "error", "text": str(exc)}
     except Exception as exc:  # noqa: BLE001 — almacén/servicio no disponible: nunca se informa éxito
         notice = {"tone": "error", "text": f"No se pudo completar la transferencia ({type(exc).__name__}). No hay cambios confirmados."}
-    return _render(request, entry, pack, n, notice=notice)
+    return _dialog_or_render(request, entry, pack, n, notice, "installation-retry-error" if mode == "retry" else "installation-transfer-error")
 
 
 # ───────────────────────── Recorrido guiado (sección 06 · APP_OWNER + cliente autorizado) ─────────────────────────
@@ -319,7 +328,8 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
             if v is None and package and not new_base:
                 # Un enlace sin iid (p. ej. un «Instalar» viejo) recupera primero la instalación que el Hub ya referenció para este modelo;
                 # si el servicio no responde se conserva esa referencia (sin listar ni ofrecer crear).
-                for kid in flow_svc.remembered(client_name, model)[:3]:
+                gone = flow_svc.abandoned(client_name, model)          # abandonadas: solo historial
+                for kid in [k for k in flow_svc.remembered(client_name, model) if k not in gone][:3]:
                     try:
                         got = flow_svc.view(vh_client, kid, memo=_memo(request))
                     except flow_svc.FlowError as exc:
@@ -330,7 +340,8 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
                         v = got
                         break
             if v is None and package and not new_base:
-                existing = flow_svc.installations(vh_client, {package["supply_id"]: package}, memo=_memo(request))
+                existing = [e for e in flow_svc.installations(vh_client, {package["supply_id"]: package}, memo=_memo(request))
+                            if e["installation_id"] not in flow_svc.abandoned(client_name, model)]
                 if existing:                                        # recuperar: la instalación de este paquete ya existe ⇒ se retoma, nunca otra
                     v = flow_svc.view(vh_client, existing[0]["installation_id"])
             if v is None and package:
@@ -345,7 +356,7 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
         block = block or {"code": exc.code, "text": str(exc), "service": exc.blocked}
     if v is not None:
         flow_svc.remember(client_name, model, v["installation_id"], v.get("created_at"))
-        if full and vh_client is not None:
+        if vh_client is not None and not v.get("operation"):           # también en la preparación y tras cada paso (sin polling en curso)
             past = flow_svc.history(vh_client, client_name, model, allowed, v["installation_id"], memo=_memo(request))
         # La referencia (no secreta) de la conexión es la que LEYÓ el destino: solo la actualiza una lectura del destino que salió bien
         # (crear, leer espacios, elegir espacio, releer inventario). Aprobar, iniciar o reanudar la USAN, nunca la reemplazan.
@@ -381,7 +392,8 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
                  "stage": st, "run": run, "state_labels": flow_svc.STATE_LABEL, "op_labels": flow_svc.OP_LABEL,
                  "family_labels": flow_svc.FAMILY_LABEL, "attention_states": flow_svc.ATTENTION,
                  "duration": flow_svc.duration, "summary": flow_svc.summary(v), "rights": rights, "configured": vh_client is not None,
-                 "notice": notice, "block": block, "simulated": ia.simulated(), "review": review, "held": held, "conn": conn or {}, "spaces": spaces,
+                 "notice": notice, "block": block,
+                 "secret_held": bool(v is not None and (conn or {}).get("host") and flow_svc.secret_held(request, v["installation_id"], conn)), "simulated": ia.simulated(), "review": review, "held": held, "conn": conn or {}, "spaces": spaces,
                  "steps": flow_svc.steps(v, spaces), "origin_url": _origin(request),
                  "foreign": foreign, "past": past, "new_base": new_base, "catalog_actions": flow_svc.CATALOG_ACTIONS,
                  "full_page": full,
@@ -470,6 +482,14 @@ async def installation_run_act(request: Request):
         if iid and not data.get("conn_change") and not data.get("profile_id") and not data.get("host"):   # conexión ya elegida para ESTA instalación:
             data.update({("datasphere_client_id" if k == "client_id" else k): x   # el secreto manual nunca se guarda y se vuelve a pedir
                          for k, x in flow_svc.load_connection(request, iid).items()})
+        if data.get("conn_change") or data.get("profile_id"):
+            flow_svc.drop_secret(request, iid or None)                 # reemplazar conexión (o usar un perfil): la custodia anterior no vale
+        elif iid and data.get("host") and not data.get("datasphere_client_secret"):
+            held = flow_svc.held_secret(request, iid, data)            # misma conexión vigente en esta sesión: no se vuelve a pedir el secret
+            if held:
+                data["datasphere_client_secret"] = held
+            else:
+                data["_secret_missing"] = "1"
         conn = flow_svc.public_connection(data)
         action, allowed = str(form.get("action") or ""), flow_svc.allowed_supplies(*subj)
         request.state.inst_action = action
@@ -481,7 +501,8 @@ async def installation_run_act(request: Request):
             pkg = flow_svc.package_for(allowed, entry.entry_id) or {}
             if cur is None and pkg:                                 # conectar crea la instalación (sin espacio): el alcance ya se puede elegir
                 # Recuperación OBLIGATORIA antes de crear (una sola lectura del listado en toda la solicitud; si es incierto, no se crea).
-                existing = flow_svc.installations(vh_client, {pkg["supply_id"]: pkg}, memo=_memo(request))
+                existing = [e for e in flow_svc.installations(vh_client, {pkg["supply_id"]: pkg}, memo=_memo(request))
+                            if e["installation_id"] not in flow_svc.abandoned(*subj)]   # una abandonada nunca se retoma sola
                 fresh = str(data.get("new_base") or "")              # «Nueva instalación» explícita sobre la más reciente que se tenía a la vista
                 cur = (flow_svc.view(vh_client, existing[0]["installation_id"]) if existing and existing[0]["installation_id"] != fresh
                        else flow_svc.act(vh_client, allowed, "create", {**data, "supply_id": pkg["supply_id"], "space": "", "space_pick": ""},
@@ -490,15 +511,41 @@ async def installation_run_act(request: Request):
             if not cur and pkg:
                 pkg = {**pkg, "space": next((x.get("space") for x in ia.list_supplies(vh_client)["supplies"] if x["supply_id"] == pkg["supply_id"]), None)}
             spaces = flow_svc.list_spaces(vh_client, c, origin=((cur or {}).get("supply") or {}).get("space") or pkg.get("space") or "",
-                                          chosen=((cur or {}).get("destination") or {}).get("space") or "")
+                                          chosen=((cur or {}).get("destination") or {}).get("space") or "", request=request)
             c = None
+        elif action == "abandon":
+            cur = flow_svc.view(vh_client, iid, memo=_memo(request))
+            if flow_svc.stage(cur)["id"] == "running":
+                # Ejecución activa: primero la pausa segura existente; se abandona solo cuando el servicio confirma que se detuvo.
+                v = cur if cur.get("stop_request") else flow_svc.act(vh_client, allowed, "stop", data, resolve_profile=profiles.resolve, memo=_memo(request))
+                request.state.inst_notice = {"tone": "note", "text": "Pedimos la pausa segura: se completa la operación en curso y se detiene. "
+                                             "Cuando el servicio confirme que se detuvo, vas a poder abandonarla e iniciar otra."}
+            else:
+                flow_svc.abandon(*subj, iid)
+                flow_svc.drop_secret(request, iid)
+                back = str(data.get("back") or "")
+                return HTMLResponse("", headers={"HX-Redirect": "/catalog/flow/installation/page?" + urlencode(
+                    {"flow": entry.entry_id, "pack": pack, "new": iid, **({"back": back} if back.startswith("/") else {})})})
         elif action == "approve_run":
             v = flow_svc.approve_and_run(vh_client, allowed, data, resolve_profile=profiles.resolve)
         else:
             v = flow_svc.act(vh_client, allowed, action, data, resolve_profile=profiles.resolve, memo=_memo(request))
+        if action in ("create", "spaces", "space", "inventory") and not data.get("profile_id") and data.get("datasphere_client_secret"):
+            inv = ((v or {}).get("inventory") or {}).get("code") or ""
+            if any(t in inv for t in ("CREDENTIAL", "AUTH", "TOKEN")):
+                flow_svc.drop_secret(request, (v or {}).get("installation_id") or iid)   # credenciales rechazadas: no se conservan
+            else:
+                flow_svc.hold_secret(request, (v or {}).get("installation_id") or iid, data)
     except flow_svc.FlowError as exc:
         block = {"code": exc.code, "text": str(exc), "service": exc.blocked}
+        if any(t in exc.code for t in ("CREDENTIAL", "AUTH", "TOKEN", "INVALID_CONNECTION")):
+            flow_svc.drop_secret(request, iid or None)
+            if data.get("_secret_missing"):                         # reinicio, otro worker o sesión nueva: reconexión segura, mismo iid
+                block = {"code": "RECONNECT_REQUIRED", "service": False,
+                         "text": "La conexión manual ya no está disponible en este servidor (sesión nueva, reinicio o vencimiento). "
+                                 "Ingresá de nuevo el Client Secret: seguís en la misma instalación."}
     finally:
         form.clear()                                                # la conexión (con su secret) no sobrevive a la solicitud
         data.clear()
-    return _run_render(request, entry, pack, n, iid=(v or {}).get("installation_id") or iid, v=v, block=block, conn=conn, spaces=spaces)
+    return _run_render(request, entry, pack, n, iid=(v or {}).get("installation_id") or iid, v=v, block=block, conn=conn, spaces=spaces,
+                       notice=getattr(request.state, "inst_notice", None))

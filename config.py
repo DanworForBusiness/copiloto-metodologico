@@ -82,6 +82,8 @@ def governed_assessments_dir() -> Path:
 
 
 GOVERNED_UPDATE_REQUESTS_NAME = "governed-update-requests"
+# Referencias de la Instalación desde el Catálogo (refs/ y connections/): directorio persistido (ver PERSIST_PATHS).
+CATALOG_INSTALLATION_NAME = "catalog-installation"
 
 
 def governed_update_requests_dir() -> Path:
@@ -168,7 +170,11 @@ PERSIST_PATHS     = [p.strip() for p in _env(
     "operations/timenotes,"
     # Solicitudes de actualización del Assessment gobernado (governed-update-request/v1): registro AUTORITATIVO de solicitudes y revisiones
     # (no es telemetría). DEPLOYMENT: si DO define `SPACES_PERSIST_PATHS` explícito, SUMAR "governed-update-requests".
-    "governed-update-requests"
+    "governed-update-requests,"
+    # Instalación desde el Catálogo (sección 06): referencias NO secretas que deben sobrevivir al redeploy (qué iid abrió el Hub para cada
+    # modelo y con qué perfil/host se leyó el destino). Nunca secretos ni tokens. DEPLOYMENT: si DO define `SPACES_PERSIST_PATHS` explícito,
+    # SUMAR "catalog-installation"; sin eso el catálogo recurre al listado del servicio y la conexión se vuelve a elegir.
+    "catalog-installation"
 ).split(",") if p.strip()]
 # ── Modo de persistencia (DANWOR_PERSISTENCE) ────────────────────────────────────────────────────────────────────────────
 # Las credenciales SPACES_* dicen qué está DISPONIBLE, no qué está AUTORIZADO: tenerlas en un `.env` local NO debe habilitar restore/sync/escrituras contra el

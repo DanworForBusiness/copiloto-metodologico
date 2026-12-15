@@ -4119,49 +4119,161 @@ document.addEventListener("change", function (ev) {
       if (first) first.focus();
       return;
     }
-    var secret = form.querySelector("input[type=password]");
-    if (secret && !secret.value) { secret.focus(); return; }
-    if (form.requestSubmit) form.requestSubmit(); else form.submit();
+    applyPick(form, input);
   });
   document.addEventListener("htmx:afterSwap", function (e) { syncFields(e.target); drawLinks(e.target); });
   document.addEventListener("toggle", function (e) { if (e.target && e.target.matches && e.target.matches("details")) drawLinks(e.target); }, true);
   window.addEventListener("resize", function () { drawLinks(document); });
   document.addEventListener("DOMContentLoaded", function () { syncFields(document); drawLinks(document); });
 })();
-// Instalación — opción única preseleccionada (`data-preselected`): ya está marcada, así que no dispara «change»; un clic la confirma y aplica.
-document.addEventListener("click", function (e) {
-  var input = e.target && e.target.closest && e.target.closest(".catalog-installation__tile") ;
-  input = input && input.querySelector("input[data-preselected]");
-  var form = input && input.closest("form[data-pick-apply]");
-  if (!form || !input.checked || input.dataset.applying) return;
+// Instalación — aplicar la tarjeta elegida (`form[data-pick-apply]`). Marcar una tarjeta NO es un destino confirmado: se aplica al servicio en el
+// primer intento, también si ya aparece marcada (un clic sobre ella la confirma). La conexión manual no se guarda en el Hub: si falta su Client
+// Secret, la elección queda PENDIENTE, se indica qué falta y se aplica sola al ingresarlo (Enter o al salir del campo). El secreto nunca se copia.
+function applyPick(form, input) {
   var secret = form.querySelector("input[type=password]");
-  if (secret && !secret.value) { secret.focus(); return; }
-  input.dataset.applying = "1";
+  if (secret && !secret.value) {
+    form.dataset.pendingPick = input.value;
+    var hint = form.querySelector("[data-installation-secret-hint]");
+    if (!hint) { hint = document.createElement("p"); hint.className = "admin-help"; hint.setAttribute("data-installation-secret-hint", ""); hint.setAttribute("aria-live", "polite"); secret.closest(".tree-picker, div").after(hint); }
+    var title = input.closest(".option-card"); title = title && title.querySelector("strong");
+    hint.textContent = "Ingresá el Client Secret para aplicar " + (title ? "«" + title.textContent.trim() + "»" : "tu elección") + ": la conexión manual vence con la sesión y no se guarda.";
+    secret.scrollIntoView({ block: "center", behavior: "smooth" });
+    secret.focus({ preventScroll: true });
+    return;
+  }
+  delete form.dataset.pendingPick;
   if (form.requestSubmit) form.requestSubmit(); else form.submit();
-});
-
-/* Instalación: el botón que envía muestra el preload estándar del Hub («Cargando…») mientras el servicio responde; si la solicitud falla,
-   vuelve a su texto. La respuesta exitosa reemplaza la sección completa. */
+}
 (function () {
+  var wasChecked = null;
+  document.addEventListener("pointerdown", function (e) {             // ¿la tarjeta ya estaba marcada ANTES del clic? (si no, aplica «change»)
+    var tile = e.target && e.target.closest && e.target.closest("form[data-pick-apply] .catalog-installation__tile");
+    var input = tile && tile.querySelector(".option-card input[type=radio]");
+    wasChecked = input && input.checked && !tile.querySelector(".catalog-installation__tile-fields") ? input : null;
+  }, true);
+  document.addEventListener("click", function (e) {
+    var input = wasChecked; wasChecked = null;
+    if (!input || !e.target.closest || !e.target.closest(".option-card") || e.target.closest(".option-card").contains(input) === false) return;
+    var form = input.closest("form[data-pick-apply]");
+    if (!form || !input.checked || form.getAttribute("aria-busy") === "true") return;
+    applyPick(form, input);
+  });
+  function pending(el) {
+    var form = el && el.matches && el.matches("input[type=password]") && el.closest("form[data-pick-apply]");
+    var input = form && form.dataset.pendingPick && form.querySelector(".catalog-installation__tile input:checked");
+    return input && el.value ? form : null;
+  }
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Enter") return;
+    var form = pending(e.target);
+    if (form) { e.preventDefault(); applyPick(form, form.querySelector(".catalog-installation__tile input:checked")); }
+  });
+  document.addEventListener("change", function (e) {
+    var form = pending(e.target);
+    if (form) applyPick(form, form.querySelector(".catalog-installation__tile input:checked"));
+  });
+})();
+
+/* Instalación (sección 06, sus diálogos y el recorrido): UN manejador para todo envío. El botón activado muestra el preload estándar del Hub con
+   el texto de la acción, queda deshabilitado y conserva su tamaño; un envío por tarjeta (sin botón) marca la tarjeta elegida y deja el formulario
+   ocupado. Los diálogos siguen abiertos hasta que el servidor confirma (la respuesta exitosa reemplaza la sección); un error vuelve a su espacio
+   del diálogo o del formulario, con los campos intactos. Sesión vencida o respuesta incierta: se detiene y se ofrece la recuperación, sin reintentar. */
+(function () {
+  var SCOPE = "#catalog-installation form[hx-post]";
+  var LABELS = { bind: "Aprobando…", unbind: "Guardando…", transfer: "Transfiriendo…", spaces: "Conectando…", create: "Conectando…",
+                 inventory: "Conectando…", approve_run: "Iniciando…", resume: "Iniciando…", stop: "Guardando…" };
+  function actionOf(form) {
+    var a = form.querySelector("input[name=action]"), m = /\/installation\/(bind|unbind|transfer)/.exec(form.getAttribute("hx-post") || "");
+    return (a && a.value) || (m && m[1]) || "";
+  }
+  function errorSlot(form) {
+    var slot = form.querySelector("[data-installation-error]");
+    if (!slot) { slot = document.createElement("div"); slot.setAttribute("data-installation-error", ""); slot.setAttribute("aria-live", "polite"); form.prepend(slot); }
+    return slot;
+  }
+  function showError(form, text, link) {
+    var slot = errorSlot(form), box = document.createElement("div"), body = document.createElement("div"), p = document.createElement("p");
+    box.className = "callout callout--punch callout--feedback"; box.setAttribute("role", "alert"); body.className = "callout__body";
+    p.textContent = text;
+    if (link) { var a = document.createElement("a"); a.className = "support-link"; a.href = link.href; a.textContent = link.text; p.append(" ", a); }
+    body.appendChild(p); box.appendChild(body); slot.replaceChildren(box);
+  }
+  function idle(form) {
+    form.querySelectorAll("button.is-busy").forEach(function (btn) {
+      btn.innerHTML = btn.dataset.idleHtml || btn.innerHTML;
+      btn.classList.remove("is-busy"); btn.removeAttribute("aria-busy"); btn.disabled = false; btn.style.minWidth = "";
+    });
+    form.querySelectorAll("[data-installation-busy-spinner]").forEach(function (sp) { sp.remove(); });
+    form.classList.remove("dw-busy-surface"); form.removeAttribute("aria-busy");
+    form.querySelectorAll("a[data-installation-inert]").forEach(function (a) { a.removeAttribute("data-installation-inert"); a.removeAttribute("aria-disabled"); a.style.pointerEvents = ""; });
+  }
   document.addEventListener("htmx:beforeRequest", function (e) {
     var form = e.target, ev = e.detail && e.detail.requestConfig && e.detail.requestConfig.triggeringEvent;
-    if (!form || !form.matches || !form.matches("form[data-installation-run-form]")) return;
-    var btn = ev && ev.submitter;                       // clic en una tarjeta (envío sin botón): no se marca un botón ajeno
+    if (!form || !form.matches || !form.matches(SCOPE)) return;
+    if (form.getAttribute("aria-busy") === "true") { e.preventDefault(); return; }       // un envío por vez
+    var slot = form.querySelector("[data-installation-error]");
+    if (slot) slot.replaceChildren();                                                      // un reintento limpia el error anterior
+    form.setAttribute("aria-busy", "true");
+    form.querySelectorAll("a[hx-get]:is(.btn-primary, .btn-secondary)").forEach(function (a) {   // la otra acción de la misma barra, inerte
+      a.setAttribute("data-installation-inert", ""); a.setAttribute("aria-disabled", "true"); a.style.pointerEvents = "none"; });
+    var btn = ev && ev.submitter;
     if (!btn && !form.hasAttribute("data-pick-apply") && form.querySelectorAll("button[type=submit]").length === 1) btn = form.querySelector("button[type=submit]");
-    if (!btn || btn.classList.contains("is-busy")) return;
-    btn.dataset.idleHtml = btn.innerHTML;
-    btn.classList.add("is-busy");
-    btn.setAttribute("aria-busy", "true");
-    btn.innerHTML = '<span class="section-analysis-spinner"></span>Cargando…';
+    if (btn) {
+      btn.dataset.idleHtml = btn.innerHTML;
+      btn.style.minWidth = btn.offsetWidth + "px";
+      btn.classList.add("is-busy"); btn.setAttribute("aria-busy", "true"); btn.disabled = true;
+      btn.innerHTML = '<span class="section-analysis-spinner"></span>' + (btn.dataset.busyLabel || LABELS[actionOf(form)] || "Guardando…");
+      return;
+    }
+    var card = form.querySelector(".catalog-installation__tile input:checked");          // tarjeta: spinner en la elegida, resto inerte
+    card = card && card.closest(".option-card");
+    if (card) { var sp = document.createElement("i"); sp.className = "section-analysis-spinner"; sp.setAttribute("data-installation-busy-spinner", ""); (card.querySelector("strong") || card).append(" ", sp); }
+    form.classList.add("dw-busy-surface");
   });
   document.addEventListener("htmx:afterRequest", function (e) {
     var form = e.target;
-    if (!form || !form.matches || !form.matches("form[data-installation-run-form]") || !document.contains(form)) return;
-    form.querySelectorAll("button.is-busy").forEach(function (btn) {
-      btn.innerHTML = btn.dataset.idleHtml || btn.innerHTML;
-      btn.classList.remove("is-busy");
-      btn.removeAttribute("aria-busy");
-    });
+    if (!form || !form.matches || !form.matches(SCOPE) || !document.contains(form)) return;
+    idle(form);
+    var d = e.detail || {}, xhr = d.xhr, status = xhr ? xhr.status : 0;
+    if (d.successful) return;
+    var pack = (form.querySelector("input[name=pack]") || {}).value || "";
+    if (status === 401) {
+      showError(form, "Tu sesión venció. No se registró ningún cambio.", { text: "Volver a ingresar",
+        href: "/?pack=" + encodeURIComponent(pack) + "&next=" + encodeURIComponent(location.pathname + location.search) + "#acceso" });
+    } else if (status === 403) {
+      showError(form, "No tenés permiso para esta acción o la solicitud no se pudo validar. No se registró ningún cambio.");
+    } else {
+      showError(form, "No pudimos confirmar el resultado: el servicio no respondió. Puede haberse registrado; revisá el estado antes de repetir.",
+        { text: "Ver estado actual", href: location.pathname + location.search });
+    }
+  });
+})();
+
+/* Instalación — botones-enlace del recorrido (`a.btn-primary|btn-secondary[hx-get]`, p. ej. «Iniciar instalación», «Cambiar conexión»): MISMO feedback que
+   los formularios del recorrido: spinner + «Cargando…» inmediato, sin segundo clic y sin cambiar el tamaño; si la respuesta falla, vuelve a su estado. */
+(function () {
+  var SCOPE = "#catalog-installation a[hx-get]:is(.btn-primary, .btn-secondary)";
+  function idle(a) {
+    if (!a.classList.contains("is-busy")) return;
+    a.innerHTML = a.dataset.idleHtml || a.innerHTML;
+    a.classList.remove("is-busy"); a.removeAttribute("aria-busy"); a.removeAttribute("aria-disabled"); a.style.minWidth = ""; a.style.pointerEvents = "";
+    var f = a.closest("form");
+    if (f) f.querySelectorAll("button[data-installation-held]").forEach(function (b) { b.removeAttribute("data-installation-held"); b.disabled = false; });
+  }
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var a = e.target;
+    if (!a || !a.matches || !a.matches(SCOPE)) return;
+    if (a.classList.contains("is-busy")) { e.preventDefault(); return; }
+    a.dataset.idleHtml = a.innerHTML;
+    a.style.minWidth = a.offsetWidth + "px"; a.style.pointerEvents = "none";
+    a.classList.add("is-busy"); a.setAttribute("aria-busy", "true"); a.setAttribute("aria-disabled", "true");
+    a.innerHTML = '<span class="section-analysis-spinner"></span>' + (a.dataset.busyLabel || "Cargando…");
+    var f = a.closest("form");                                                              // la otra acción de la misma barra, deshabilitada
+    if (f) f.querySelectorAll("button[type=submit]:not(:disabled)").forEach(function (b) { b.setAttribute("data-installation-held", ""); b.disabled = true; });
+  });
+  document.addEventListener("htmx:afterRequest", function (e) {
+    var a = e.target;
+    if (a && a.matches && a.matches(SCOPE) && document.contains(a)) idle(a);
   });
 })();
 

@@ -90,7 +90,7 @@ def allowed_supplies(client: str, model: str) -> dict[str, dict]:
         return {}                                                   # sin transferencia de ESTE alcance vigente no hay nada que instalar
     pkgs = t.get("packages") or []
     return {p["supply_id"]: {"supply_id": p["supply_id"], "label": p.get("label") or p.get("root") or p["supply_id"], "entry_id": p.get("entry_id"),
-                             "root": p.get("root")} for p in pkgs}
+                             "root": p.get("root"), "since": t.get("decided_at")} for p in pkgs}
 
 
 def package_for(allowed: dict[str, dict], entry_id: str) -> dict | None:
@@ -232,6 +232,15 @@ def unavailable(exc: FlowError) -> bool:
     return exc.code in UNAVAILABLE_CODES or exc.status is None or exc.status >= 500
 
 
+def _utc(value):
+    from datetime import datetime, timezone
+    try:
+        d = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
 def installations(client: vh.InstallationClient, allowed: dict[str, dict], limit: int = 12, *, memo: dict | None = None) -> list[dict]:
     """Instalaciones de la organización sobre paquetes de ESTE alcance (recuperación: recargar, volver o reenviar nunca crea otra).
 
@@ -256,6 +265,14 @@ def installations(client: vh.InstallationClient, allowed: dict[str, dict], limit
 
 def _installations(client: vh.InstallationClient, allowed: dict[str, dict], limit: int) -> list[dict]:
     rows = _call(client, "GET", "/installations").get("installations") or []
+    # Una instalación creada ANTES de la transferencia autorizada de los paquetes vigentes no puede ser de ellos: el listado solo trae el rótulo
+    # (todas las versiones de un modelo comparten «Sales Document Item»), y sin este corte las de paquetes anteriores agotan el tope y el
+    # listado queda incierto para siempre. Sin fecha en alguna de las dos puntas no se descarta nada.
+    since = [_utc(p.get("since")) for p in allowed.values()]
+    if since and all(since):
+        from datetime import timedelta
+        floor = min(since) - timedelta(minutes=5)                  # margen por diferencia de reloj Hub↔servicio: esas filas se leen igual
+        rows = [r for r in rows if (_utc(r.get("created_at")) or floor) >= floor]
     # La identidad del paquete es su supply_id (de la VISTA), nunca el rótulo del listado: el rótulo solo prioriza qué filas leer primero.
     labels = {p.get("label") for p in allowed.values()}
     cands = [r for r in rows if r.get("supply") in labels] + [r for r in rows if r.get("supply") not in labels]
@@ -340,6 +357,11 @@ def act(client: vh.InstallationClient, allowed: dict[str, dict], action: str, fo
             rationale = (form.get("rationale") or "").strip()[:300]
             return _call(client, "POST", p + "/decisions", {"key": key, "choice": {
                 "action": "SUBSTITUTE", "target": target, "authorized": True, "structure_declared": True, **({"rationale": rationale} if rationale else {})}})
+        if item.get("kind") == "business_name" and o.get("action") == "EDIT":     # nombre de negocio personalizado: el valor lo indica el dueño
+            value = (form.get("value") or "").strip()
+            if not value or len(value) > 120:
+                raise FlowError("BUSINESS_NAME_INVALID", "Indicá el nombre de negocio (hasta 120 caracteres).")
+            return _call(client, "POST", p + "/decisions", {"key": key, "choice": {"action": "EDIT", "value": value}})
         return _call(client, "POST", p + "/decisions", {"key": key, "choice": {k: o[k] for k in ("action", "target") if k in o}})
     if action == "scope":                                           # alcance DENTRO del paquete autorizado: el servicio resuelve presets, cierre y validez
         if form.get("preset"):
@@ -470,7 +492,7 @@ def _conn_path(request, iid: str):
     # Carpeta PROPIA bajo la base del Hub: no depende de la caché ad hoc de Assessment (que se vacía al arrancar cada proceso y puede no
     # estar disponible), así un reinicio del Hub tampoco cambia la conexión con la que se leyó el destino.
     import config
-    return Path(config.BASE_DIR) / "installation_connections" / f"{key}-{iid}.json"
+    return Path(config.BASE_DIR) / config.CATALOG_INSTALLATION_NAME / "connections" / f"{key}-{iid}.json"
 
 
 def save_connection(request, iid: str, conn: dict) -> None:
@@ -480,8 +502,8 @@ def save_connection(request, iid: str, conn: dict) -> None:
         path = _conn_path(request, iid)
         if path is None or not conn:
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"created_at": time.time(), "conn": {k: conn[k] for k in ("profile_id", "host", "token_url", "client_id") if conn.get(k)}}), encoding="utf-8")
+        from core import remote_store                                   # durable: mismo write-through que el resto de lo persistido del Hub
+        remote_store.write_through(path, json.dumps({"created_at": time.time(), "conn": {k: conn[k] for k in ("profile_id", "host", "token_url", "client_id") if conn.get(k)}}))
     except Exception:                                                   # noqa: BLE001 — solo comodidad: sin contexto se vuelve a pedir
         return
 
@@ -497,6 +519,8 @@ def load_connection(request, iid: str) -> dict:
         rec = json.loads(path.read_text(encoding="utf-8"))
         if time.time() - float(rec.get("created_at", 0)) > dsa.RESULT_TTL_S:
             path.unlink(missing_ok=True)
+            from core import remote_store
+            remote_store.delete_path(path)                              # vencida: también fuera del almacén durable
             return {}
         return {k: str(v) for k, v in (rec.get("conn") or {}).items() if k in ("profile_id", "host", "token_url", "client_id")}
     except Exception:                                                   # noqa: BLE001
@@ -511,26 +535,36 @@ def _affinity(origin: str, space: str) -> tuple:
     return (s != o, -shared, -prefix, s)
 
 
-def list_spaces(client: vh.InstallationClient, conn: dict, *, origin: str = "", chosen: str = "") -> dict:
+def list_spaces(client: vh.InstallationClient, conn: dict, *, origin: str = "", chosen: str = "", request=None) -> dict:
     """Spaces del tenant con la conexión del miembro (lectura pública coordinada). Si SAP rechaza el listado global, NO se infiere nada:
-    el Space ya elegido se verifica con la lectura específica de ese Space y la entrada manual sigue disponible."""
+    el Space ya elegido se verifica con la lectura específica de ese Space y la entrada manual sigue disponible. Con ``request``, el resultado
+    de cada lectura se recuerda en memoria para ESTA sesión y ESTA conexión (``_spaces_seen``): no se repiten lecturas SAP de ~10 s."""
+    seen = _spaces_seen(request, conn)
     try:
-        raw = _call(client, "POST", "/spaces", {"connection": conn}).get("spaces") or []
+        if seen.get("refused"):
+            raise FlowError("SOURCE_AUTHORIZATION_FAILED", "", status=422)
+        raw = seen["listed"] if "listed" in seen else _call(client, "POST", "/spaces", {"connection": conn}).get("spaces") or []
+        seen["listed"] = raw
         items = [{"space": x["space"], "business_name": x.get("business_name")} for x in raw
                  if isinstance(x, dict) and isinstance(x.get("space"), str) and SPACE_RE.match(x["space"])]
         items.sort(key=lambda x: _affinity(origin, x["space"]))
         return {"state": "LISTED", "spaces": items}
     except FlowError as exc:
         # Rechazo de SAP al listado, o servicio que todavía no publica la lectura coordinada (404/405): nada se infiere; queda la entrada manual.
-        if exc.code not in ("SPACES_LIST_REFUSED", "SAP_FORBIDDEN") and not exc.code.endswith("FORBIDDEN") and exc.status not in (403, 404, 405):
+        if exc.code not in ("SOURCE_AUTHORIZATION_FAILED", "SPACES_LIST_REFUSED", "SAP_FORBIDDEN") and not exc.code.endswith("FORBIDDEN") and exc.status not in (403, 404, 405):
             raise
+        seen["refused"] = True
     out = {"state": "REFUSED", "spaces": []}
     if chosen and SPACE_RE.match(chosen):
-        try:
-            acc = _call(client, "POST", f"/spaces/{chosen}/access", {"connection": conn}).get("access")
-        except FlowError:
-            acc = None
-        out["spaces"] = [{"space": chosen, "business_name": None, "access": "VERIFIED" if acc == "VERIFIED" else "NOT_VERIFIED"}]
+        acc = chosen in seen.setdefault("verified", set())
+        if not acc:
+            try:
+                acc = _call(client, "POST", f"/spaces/{chosen}", {"connection": conn}).get("accessible") is True   # verificación específica
+            except FlowError:
+                acc = False
+            if acc:
+                seen["verified"].add(chosen)
+        out["spaces"] = [{"space": chosen, "business_name": None, "access": "VERIFIED" if acc else "NOT_VERIFIED"}]
     return out
 
 
@@ -556,6 +590,9 @@ STEP_DEFS = (
 )
 STEP_KINDS = {"connections": ("connection",), "sources": ("source", "external", "existing"), "orchestration": ("orchestration",), "names": ("business_name",)}
 LATER = "Tras elegir el espacio"
+NO_DECISIONS_LEAD = {"connections": "El plan no requiere mapear conexiones en este destino.",
+                     "sources": "El plan no tiene fuentes de datos ni objetos por confirmar en este destino.",
+                     "orchestration": "El plan no incluye orquestación para adaptar en este destino."}
 
 
 def steps(v: dict | None, spaces: dict | None = None) -> dict:
@@ -601,7 +638,9 @@ def steps(v: dict | None, spaces: dict | None = None) -> dict:
                 st["status"] = "BLOCKED" if any(i.get("rejected") for i in decs) else ("PENDING" if pend else "DONE")
                 st["summary"] = " · ".join(f"{i['subject']} → {_chosen(i)}"
                                            for i in decs[:4]) + (f" · y {len(decs) - 4} más" if len(decs) > 4 else "") if decs else "Sin decisiones"
-                if sid == "connections":
+                if not decs:                                          # el plan no pide nada en este paso: el lead no invita a elegir
+                    st["lead"] = NO_DECISIONS_LEAD[sid]
+                elif sid == "connections":
                     compat = sum(1 for i in decs for o in (i.get("options") or []) if o and o.get("selectable"))
                     st["lead"] = ("Identificamos una conexión compatible con tu modelo en el entorno de destino. Revisá el mapeo sugerido antes de continuar."
                                   if compat == 1 else "Identificamos varias conexiones compatibles en tu entorno de destino. Seleccioná la que corresponda a tu modelo.")
@@ -728,7 +767,7 @@ def _refs_path(client: str, model: str) -> Path:
     import hashlib
     import config
     key = hashlib.sha256(f"{client}\x00{model}".encode("utf-8")).hexdigest()[:32]
-    return Path(config.BASE_DIR) / "installation_refs" / f"{key}.json"
+    return Path(config.BASE_DIR) / config.CATALOG_INSTALLATION_NAME / "refs" / f"{key}.json"
 
 
 def remembered(client: str, model: str) -> list[str]:
@@ -752,8 +791,8 @@ def remember(client: str, model: str, iid: str, at: str | None = None) -> None:
         if any(r.get("iid") == iid for r in rows or []):
             return
         rows = (rows or []) + [{"iid": iid, "at": at or datetime.now(timezone.utc).isoformat(timespec="seconds")}]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"client": client, "model": model, "installations": rows}), encoding="utf-8")
+        from core import remote_store                                   # durable: sobrevive al redeploy (restore al arrancar)
+        remote_store.write_through(path, json.dumps({"client": client, "model": model, "installations": rows}))
     except Exception:                                                   # noqa: BLE001
         return
 
@@ -789,7 +828,8 @@ def catalog_state(client: vh.InstallationClient | None, client_name: str, model:
     conocida y queda «no disponible»: nunca vuelve a ofrecer crear."""
     if client is None or not allowed:
         return {"state": "none", "label": CATALOG_ACTIONS["none"], "iid": None}
-    known = remembered(client_name, model)
+    gone = abandoned(client_name, model)
+    known = [k for k in remembered(client_name, model) if k not in gone]   # abandonadas: solo historial, nunca se retoman solas
     v = None
     try:
         for iid in known[:3]:                                          # la más reciente del alcance aprobado vigente
@@ -801,6 +841,7 @@ def catalog_state(client: vh.InstallationClient | None, client_name: str, model:
             rows = installations(client, allowed, memo=memo)
             for r in rows:
                 remember(client_name, model, r["installation_id"], r.get("created_at"))
+            rows = [r for r in rows if r["installation_id"] not in gone]
             v = view(client, rows[0]["installation_id"], memo=memo) if rows else None
     except FlowError as exc:
         iid = known[0] if known else None
@@ -815,7 +856,7 @@ def history(client: vh.InstallationClient, client_name: str, model: str, allowed
             memo: dict | None = None, limit: int = 12) -> list[dict]:
     """Instalaciones de este modelo (referencia del Hub ∪ listado del servicio, identidad por iid y supply_id), la más reciente primero.
     Incluye las de alcances anteriores ya referenciadas: nunca se pierde el acceso porque cambie el alcance aprobado."""
-    ids = remembered(client_name, model)
+    ids, gone = remembered(client_name, model), abandoned(client_name, model)
     try:
         for r in installations(client, allowed, memo=memo):
             if r["installation_id"] not in ids:
@@ -833,6 +874,119 @@ def history(client: vh.InstallationClient, client_name: str, model: str, allowed
         plan = got.get("plan") or {}
         out.append({"iid": iid, "state": st, "current": iid == current, "space": (got.get("destination") or {}).get("space"),
                     "created_at": got.get("created_at"), "in_scope": (got.get("supply") or {}).get("supply") in allowed,
-                    "package_sha256": (plan.get("inputs") or {}).get("package_sha256"), "supply": (got.get("supply") or {}).get("label")})
+                    "package_sha256": (plan.get("inputs") or {}).get("package_sha256"), "supply": (got.get("supply") or {}).get("label"),
+                    "abandoned": iid in gone})
     out.sort(key=lambda r: r.get("created_at") or "", reverse=True)
     return out
+
+
+# ── Custodia TEMPORAL del Client Secret de una conexión manual ─────────────────────────────────────────────────────────────────────────────
+# Solo en memoria de ESTE proceso, aislada por usuario + sesión (cookie vigente) + instalación + conexión (host/token/client id). Vence con la
+# sesión (claim `exp` del token, fijo: el polling no la renueva). Nunca se escribe en disco, cookies, HTML, URL ni logs. Tras un reinicio, en otro
+# worker o con otra sesión no está: el recorrido vuelve a pedir el secret y conserva el mismo iid.
+import threading as _threading
+_SECRET_LOCK = _threading.Lock()
+_SECRETS: dict[tuple[str, str], tuple[str, float, str]] = {}
+
+
+def _session_of(request) -> tuple[str, float] | None:
+    import hashlib
+    from webapp.services import auth_service
+    token = request.cookies.get(auth_service.COOKIE_NAME) or ""
+    claims = auth_service.decode_session(token) if token else None
+    if not claims:
+        return None
+    email = str(claims.get("sub") or "").strip().lower()
+    return hashlib.sha256(f"installation-secret:{email}:{token}".encode("utf-8")).hexdigest(), float(claims.get("exp") or 0)
+
+
+def _conn_fp(conn: dict) -> str:
+    import hashlib
+    get = lambda k, f: str(conn.get(f) or conn.get(k) or "").strip()    # noqa: E731 — nombres del formulario o del contrato
+    return hashlib.sha256("|".join(get(k, f) for k, f in FORM_FIELDS.items() if k != "client_secret").encode("utf-8")).hexdigest()
+
+
+def _sweep(now: float) -> None:
+    for k in [k for k, (_, exp, _) in _SECRETS.items() if exp <= now]:
+        _SECRETS.pop(k, None)
+
+
+_SPACES: dict[tuple[str, str], dict] = {}
+
+
+def _spaces_seen(request, conn: dict) -> dict:
+    """Lecturas de Spaces ya hechas en ESTA sesión con ESTA conexión (listado o su rechazo, Spaces verificados). Solo memoria del proceso,
+    vence con la sesión; sin sesión, un dict descartable (no se recuerda nada). Nunca guarda credenciales."""
+    import time
+    sess = _session_of(request) if request is not None else None
+    if not sess or sess[1] <= time.time():
+        return {}
+    with _SECRET_LOCK:
+        for k in [k for k, v in _SPACES.items() if v["exp"] <= time.time()]:
+            _SPACES.pop(k, None)
+        return _SPACES.setdefault((sess[0], _conn_fp(conn)), {"exp": sess[1]})
+
+
+def hold_secret(request, iid: str, conn: dict) -> None:
+    import time
+    sess, secret = _session_of(request), str(conn.get("datasphere_client_secret") or conn.get("client_secret") or "")
+    if not sess or not secret or not re.fullmatch(r"ins_[0-9a-z]{1,28}", iid or "") or sess[1] <= time.time():
+        return
+    with _SECRET_LOCK:
+        _sweep(time.time())
+        _SECRETS[(sess[0], iid)] = (secret, sess[1], _conn_fp(conn))
+
+
+def held_secret(request, iid: str, conn: dict) -> str | None:
+    """El secret de ESTA conexión para esta instalación en esta sesión, o None (vencido, otra conexión, otro proceso o reinicio)."""
+    import time
+    sess = _session_of(request)
+    if not sess:
+        return None
+    with _SECRET_LOCK:
+        _sweep(time.time())
+        got = _SECRETS.get((sess[0], iid))
+    return got[0] if got and got[2] == _conn_fp(conn) else None
+
+
+def secret_held(request, iid: str, conn: dict) -> bool:
+    return held_secret(request, iid, conn) is not None
+
+
+def drop_secret(request, iid: str | None = None) -> None:
+    """Invalida la custodia de esta sesión: de una instalación (reemplazar conexión, abandonar) o toda (cerrar sesión)."""
+    sess = _session_of(request)
+    if not sess:
+        return
+    with _SECRET_LOCK:
+        for k in [k for k in _SECRETS if k[0] == sess[0] and (iid is None or k[1] == iid)]:
+            _SECRETS.pop(k, None)
+        if iid is None:                                                 # cierre de sesión: tampoco quedan lecturas de Spaces recordadas
+            for k in [k for k in _SPACES if k[0] == sess[0]]:
+                _SPACES.pop(k, None)
+
+
+def abandon(client: str, model: str, iid: str) -> None:
+    """Marca en la referencia DURABLE del Hub que el dueño abandonó esta instalación: deja de retomarse sola, sigue en el historial y su custodia
+    del servicio no se toca (no elimina objetos SAP ni revierte operaciones)."""
+    import json
+    from datetime import datetime, timezone
+    from core import remote_store
+    path = _refs_path(client, model)
+    rows = (json.loads(path.read_text(encoding="utf-8")).get("installations") or []) if path.is_file() else []
+    if not any(r.get("iid") == iid for r in rows):
+        rows.append({"iid": iid, "at": datetime.now(timezone.utc).isoformat()})
+    for r in rows:
+        if r.get("iid") == iid:
+            r["abandoned_at"] = datetime.now(timezone.utc).isoformat()
+    remote_store.write_through(path, json.dumps({"client": client, "model": model, "installations": rows}))
+
+
+def abandoned(client: str, model: str) -> set[str]:
+    import json
+    try:
+        rows = json.loads(_refs_path(client, model).read_text(encoding="utf-8")).get("installations") or []
+        return {r["iid"] for r in rows if r.get("abandoned_at")}
+    except Exception:                                                   # noqa: BLE001
+        return set()
+

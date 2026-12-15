@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from pathlib import Path
 from fastapi.testclient import TestClient
 
 import config
@@ -575,8 +576,13 @@ def test_guided_flow_end_to_end_against_local_engine(wired, monkeypatch, tmp_pat
         assert 'value="SP_DESTINO"' in listed and "Otro espacio" in listed and "data-scope-presets" in listed   # el alcance ya se puede elegir
         assert eng.flow("GET", f"/installations/{iid}")["inventory"]["state"] == "AWAITING_SPACE"
         (h / "engine_spaces.txt").write_text("refused", encoding="utf-8")
+        again = post("spaces", iid=iid, **conn)                                                             # misma sesión y conexión: lectura recordada
+        assert 'value="SP_DESTINO"' in again                                                                # sin repetir la lectura SAP
+        from webapp.services import installation_flow as _fs
+        _fs._SPACES.clear()                                                                                 # otra sesión/conexión: se vuelve a leer
         refused = post("spaces", iid=iid, **conn)                                                           # listado rechazado: entrada manual intacta
         assert "No pudimos consultar la lista completa de espacios" in refused and 'name="space_other"' in refused
+        _fs._SPACES.clear()
         (h / "engine_spaces.txt").unlink()
         assert len(eng.flow("GET", "/installations")["installations"]) == 1                                 # volver a conectar no crea otra
         r = owner.post("/catalog/flow/installation/run", data={**base, "iid": iid, "action": "space", "space_pick": "SP_DESTINO", **conn}, headers=ORIGIN)
@@ -872,7 +878,7 @@ def test_spaces_route_404_json_other_falls_back_to_manual_fdsdev_on_same_iid():
     class C:
         def flow(self, method, path, body=None):
             calls.append((method, path, (body or {}).get("space")))
-            if path == "/spaces" or path.endswith("/access"):
+            if path == "/spaces" or path.startswith("/spaces/"):
                 raise vh.VanHausError(vh.HTTP_ERROR, http_status=404, body_shape="json_other")
             if method == "GET" and path == "/installations/ins_abc123":
                 return view
@@ -889,6 +895,27 @@ def test_spaces_route_404_json_other_falls_back_to_manual_fdsdev_on_same_iid():
     v = fs.act(C(), allowed, "space", {**conn, "iid": "ins_abc123", "space_pick": "__OTHER__", "space_other": "fdsdev"}, memo={})
     assert v["destination"]["space"] == "FDSDEV" and v["installation_id"] == "ins_abc123"
     assert [x for x in calls if x[0] == "POST"] == [("POST", "/installations/ins_abc123/space", "FDSDEV")]   # nada de crear ni transferir
+
+
+def test_published_spaces_contract_forbidden_listing_keeps_fdsdev_verified():
+    """Engine publicado (``installation-spaces/v1``): listado rechazado por SAP = 422 ``SOURCE_AUTHORIZATION_FAILED``; el Space elegido se
+    verifica con ``POST /spaces/{space}`` (``accessible``) y sigue seleccionable."""
+    from webapp.services import installation_flow as fs
+    calls = []
+
+    class C:
+        def flow(self, method, path, body=None):
+            calls.append(path)
+            if path == "/spaces":
+                raise vh.VanHausError(vh.HTTP_ERROR, http_status=422, service_code="SOURCE_AUTHORIZATION_FAILED", body_shape="service_error")
+            if path == "/spaces/FDSDEV":
+                return {"contract": "installation-spaces/v1", "space": "FDSDEV", "accessible": True, "complete": True, "objects": []}
+            raise AssertionError(path)
+    c = fs.connection_from({"host": "https://t.eu10.hcs.cloud.sap", "token_url": "https://t.authentication.eu10.hana.ondemand.com/oauth/token",
+                            "datasphere_client_id": "cid", "datasphere_client_secret": "test-secret"})
+    assert fs.list_spaces(C(), c, chosen="FDSDEV") == {"state": "REFUSED", "spaces": [{"space": "FDSDEV", "business_name": None, "access": "VERIFIED"}]}
+    assert calls == ["/spaces", "/spaces/FDSDEV"]
+    assert vh._service_code({"contract": "installation-spaces/v1", "error": {"code": "SOURCE_AUTHORIZATION_FAILED"}}) == "SOURCE_AUTHORIZATION_FAILED"
 
 
 def test_supply_flow_is_the_path_the_catalog_composes_over_the_package_pool():
@@ -984,7 +1011,7 @@ def test_connection_reference_survives_relogin_per_user_and_starting_never_repla
                                              "client_secret": "never-stored"})
     assert fs.load_connection(again, "ins_abc123") == {"host": "https://a.example", "token_url": "https://a.example/t", "client_id": "cid"}
     assert fs.load_connection(other, "ins_abc123") == {}
-    assert "never-stored" not in "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "installation_connections").glob("*.json"))
+    assert "never-stored" not in "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "catalog-installation" / "connections").glob("*.json"))
     # Router: un inicio con otra conexión no reemplaza la referencia que leyó el destino.
     from webapp.routers import catalog_installation as ci
     src = open(ci.__file__, encoding="utf-8").read()
@@ -1035,3 +1062,130 @@ def test_catalog_action_follows_registered_state_keeps_reference_and_new_install
     with pytest.raises(fs.FlowError):                                                # reenvío del mismo «Nueva instalación»: no crea una tercera
         fs.act(object(), allowed, "create", {**form, "new_base": "ins_one"})
     assert calls == ["/installations"]
+
+
+def test_installation_references_are_durable_across_redeploy_without_secrets(monkeypatch, tmp_path):
+    """Las referencias (iid por modelo y conexión NO secreta) viven en un directorio de PERSIST_PATHS y se suben por write-through. Tras un
+    redeploy (disco vacío + restore del almacén) el catálogo vuelve al MISMO iid sin listar ni crear; si la conexión no vuelve, el iid se
+    conserva y la pantalla explica la reconexión."""
+    import shutil
+    from types import SimpleNamespace as NS
+    import config
+    from core import remote_store
+    from webapp.services import installation_flow as fs
+    assert "catalog-installation" in config.PERSIST_PATHS and config.CATALOG_INSTALLATION_NAME == "catalog-installation"
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(config, "PERSIST_ENABLED", True)
+    bucket = tmp_path.parent / (tmp_path.name + "-bucket")
+    pushed = []
+
+    def push(path):
+        rel = Path(path).resolve().relative_to(tmp_path.resolve())
+        (bucket / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, bucket / rel)
+        pushed.append(rel.as_posix())
+        return True
+    monkeypatch.setattr(remote_store, "push_path", push)
+    tok = auth_service.create_session({"email": "owner@danwor.com", "name": "Uno", "first_name": "T", "family_name": "U"})
+    req = NS(cookies={auth_service.COOKIE_NAME: tok}, state=NS())
+    fs.remember("Cli", "AM", "ins_one", "2026-12-14T10:00:00+00:00")
+    fs.save_connection(req, "ins_one", {"profile_id": "prof_1", "client_secret": "never-stored"})
+    assert pushed and all(r.startswith("catalog-installation/") for r in pushed)
+    assert "never-stored" not in "".join(p.read_text(encoding="utf-8") for p in bucket.rglob("*.json"))
+    shutil.rmtree(tmp_path / "catalog-installation")                                   # redeploy: FS efímero vacío
+    assert fs.remembered("Cli", "AM") == [] and fs.load_connection(req, "ins_one") == {}
+    shutil.copytree(bucket / "catalog-installation", tmp_path / "catalog-installation")  # restore al arrancar
+    assert fs.remembered("Cli", "AM") == ["ins_one"] and fs.load_connection(req, "ins_one") == {"profile_id": "prof_1"}
+    monkeypatch.setattr(fs, "view", lambda c, iid, memo=None: {"installation_id": iid, "supply": {"supply": "sup_a"}, "history": [],
+                                                              "executions": [{"execution_id": "e1", "outcome": "COMPLETED"}], "guide": {}})
+    monkeypatch.setattr(fs, "installations", lambda *a, **k: pytest.fail("con la referencia restaurada no hace falta listar"))
+    got = fs.catalog_state(object(), "Cli", "AM", {"sup_a": {"supply_id": "sup_a", "label": "A"}})
+    assert got["iid"] == "ins_one" and got["state"] == "completed"
+    tpl = (Path(__file__).resolve().parents[2] / "webapp/templates/partials/catalog_installation_run.html").read_text(encoding="utf-8")
+    assert "data-installation-reconnect" in tpl and "Seguís en la misma instalación" in tpl
+
+
+def test_manual_secret_custody_is_in_memory_isolated_and_expires_with_session(monkeypatch, tmp_path):
+    """El Client Secret de una conexión manual se conserva SOLO en memoria, por usuario + sesión + instalación + conexión; vence con la sesión
+    (sin renovarse), se invalida al reemplazar la conexión o cerrar sesión y nunca toca disco."""
+    import time
+    from types import SimpleNamespace as NS
+    import config
+    from webapp.services import auth_service, installation_flow as fs
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path)
+    fs._SECRETS.clear()
+    user = {"email": "owner@danwor.com", "name": "Owner", "first_name": "Owner"}
+    req = lambda tok: NS(cookies={auth_service.COOKIE_NAME: tok})                       # noqa: E731
+    a, b = req(auth_service.create_session(user)), req(auth_service.create_session({**user, "email": "otro@danwor.com"}))
+    conn = {"host": "https://t.example", "token_url": "https://t.example/oauth", "datasphere_client_id": "cid", "datasphere_client_secret": "s3cr3t"}
+    pub = {k: v for k, v in conn.items() if k != "datasphere_client_secret"}
+    fs.hold_secret(a, "ins_aaa", conn)
+    assert fs.held_secret(a, "ins_aaa", pub) == "s3cr3t"                               # misma sesión, instalación y conexión: sin reingresar
+    assert fs.held_secret(b, "ins_aaa", pub) is None                                   # otro usuario
+    assert fs.held_secret(a, "ins_bbb", pub) is None                                   # otra instalación
+    assert fs.held_secret(a, "ins_aaa", {**pub, "host": "https://otro.example"}) is None   # otra conexión
+    time.sleep(1.1)                                                                     # otra sesión del MISMO usuario (otro token)
+    assert fs.held_secret(req(auth_service.create_session(user)), "ins_aaa", pub) is None
+    assert not any("s3cr3t" in p.read_text(errors="ignore") for p in tmp_path.rglob("*") if p.is_file())
+    key = next(iter(fs._SECRETS))                                                       # vencimiento = exp de la sesión (no se renueva)
+    fs._SECRETS[key] = (fs._SECRETS[key][0], time.time() - 1, fs._SECRETS[key][2])
+    assert fs.held_secret(a, "ins_aaa", pub) is None and not fs._SECRETS
+    fs.hold_secret(a, "ins_aaa", conn)
+    fs.drop_secret(a, "ins_aaa")                                                        # reemplazar conexión / abandonar
+    assert fs.held_secret(a, "ins_aaa", pub) is None
+    fs.hold_secret(a, "ins_aaa", conn)
+    fs.drop_secret(a)                                                                   # cerrar sesión
+    assert not fs._SECRETS
+
+
+def test_abandoned_installation_stays_in_history_but_is_never_resumed(monkeypatch, tmp_path):
+    import config
+    from webapp.services import installation_flow as fs
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(config, "PERSIST_ENABLED", False)
+    fs.remember("Kensing", "M1", "ins_old", "2026-12-14T10:00:00+00:00")
+    fs.abandon("Kensing", "M1", "ins_old")
+    assert fs.remembered("Kensing", "M1") == ["ins_old"] and fs.abandoned("Kensing", "M1") == {"ins_old"}
+    tpl = (Path(__file__).resolve().parents[2] / "webapp/templates/partials/catalog_installation_run.html").read_text(encoding="utf-8")
+    assert "no elimina objetos en SAP ni revierte" in tpl and 'hidden("abandon")' in tpl
+
+
+def test_closure_prefers_the_design_time_read_with_delta_companion(tmp_path, monkeypatch):
+    """Tabla local con captura delta: el pool tiene la lectura por tipo (solo la tabla) y la de diseño con hash (tabla + ``_Delta``). El
+    paquete lleva la de diseño; sin el ``_Delta`` el servicio declara la tabla insuficiente (``ARTIFACT_NOT_SUFFICIENT``)."""
+    import json
+    from types import SimpleNamespace
+    from webapp.services import catalog_request_adapter as cra
+    from webapp.services import installation_package as ip
+    t = {"kind": "entity", "@DataWarehouse.delta": {"type": "UPSERT"}, "elements": {"A": {}}}
+    by_type = tmp_path / "local-tables" / "1TR_T.json"
+    by_type.parent.mkdir()
+    by_type.write_text(json.dumps({"definitions": {"1TR_T": t}}), encoding="utf-8")
+    design = tmp_path / "1TR_T_650d2587.json"
+    design.write_text(json.dumps({"definitions": {"1TR_T": t, "1TR_T_Delta": {"kind": "entity"}}}), encoding="utf-8")
+    view = tmp_path / "views" / "2VD_V.json"
+    view.parent.mkdir()
+    view.write_text(json.dumps({"definitions": {"2VD_V": {"kind": "entity"}}}), encoding="utf-8")
+    sel = [("K/local-tables/1TR_T.json", by_type), ("K/1TR_T_650d2587.json", design), ("K/views/2VD_V.json", view)]
+    monkeypatch.setattr(cra, "select_evidence", lambda root, scope: (sel, {}))
+    files, missing = ip._closure_files(SimpleNamespace(pool_root=tmp_path, client_dir="K"), {"1TR_T", "2VD_V", "3VF_FALTA"})
+    assert sorted(files) == ["K/1TR_T_650d2587.json", "K/views/2VD_V.json"] and missing == ["3VF_FALTA"]
+
+
+def test_installations_before_the_current_transfer_do_not_exhaust_the_listing_cap():
+    """El listado trae solo el rótulo: con más de 12 instalaciones de paquetes ANTERIORES del mismo modelo, el paquete recién transferido no
+    debe quedar «incierto» (no disponible); las creadas antes de su transferencia no se leen."""
+    from webapp.services import installation_flow as fs
+    old = [{"installation_id": f"ins_old{i:02d}", "supply": "Sales Document Item", "created_at": f"2026-12-15T0{i % 9}:00:00Z"} for i in range(20)]
+    read = []
+
+    class C:
+        def flow(self, method, path, body=None):
+            if path == "/installations":
+                return {"installations": old}
+            read.append(path)
+            return {"installation_id": path.rsplit("/", 1)[-1], "supply": {"supply": "sup_old"}}
+    allowed = {"sup_new": {"supply_id": "sup_new", "label": "Sales Document Item", "since": "2026-12-15T13:21:00+00:00"}}
+    assert fs.installations(C(), allowed) == [] and read == []
+    with pytest.raises(fs.FlowError, match="No se pudo confirmar"):                 # sin fecha de transferencia: comportamiento anterior
+        fs.installations(C(), {"sup_new": {"supply_id": "sup_new", "label": "Sales Document Item"}})
