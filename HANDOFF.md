@@ -10295,8 +10295,15 @@ razón de esta regla.
 
 Worktrees de feature persistentes van SIEMPRE bajo:
 ```
-C:\Users\Joe\DanworWorktrees\<propósito>
+C:\Users\Joe\ArquitectoDanwor\.worktrees\<propósito>
 ```
+Crear con `git worktree add .worktrees/<propósito> -b <rama> origin/main` desde
+el repo principal. `/.worktrees/` va excluido en `.git/info/exclude` (no se versiona;
+por ser dot-dir pytest no lo recorre). Retirar solo con `git worktree remove`
+(sin `--force`) y reubicar con `git worktree move`; nunca copiar el repo. Los
+auxiliares persistentes del Hub (respaldos, handoffs) también van dentro del repo,
+en carpetas excluidas (`_backups/`, `_handoffs/`). Política vigente desde el
+housekeeping del 2026-12-15; reemplaza a `C:\Users\Joe\DanworWorktrees\`.
 El worktree normal del owner sigue siendo `C:\Users\Joe\ArquitectoDanwor` —
 **nunca** tocar sus archivos dirty intencionales ahí (`config.py`/
 `webapp/static/tools.css` al momento de escribir esto), nunca stash/reset/
@@ -10307,7 +10314,7 @@ agente puede desaparecer efectivamente del flujo de trabajo normal cuando esa
 sesión/agente se reinicia o se limpia — el batch de Staffing (timeline
 day-accurate + Approved Absence Overlay) usó 2 worktrees de scratchpad
 (`wt-timeline`/`wt-absences`) que funcionaron pero quedaron fuera del
-flujo normal del owner hasta este cierre; `DanworWorktrees\<propósito>` es
+flujo normal del owner hasta este cierre; `ArquitectoDanwor\.worktrees\<propósito>` es
 la ubicación estable equivalente, visible/reusable entre sesiones.
 
 ---
