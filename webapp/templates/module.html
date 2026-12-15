@@ -104,7 +104,10 @@
     {# Slot para el detalle de un flujo del catálogo: el detalle se swapea acá y
        #content toma la clase .catalog-detail-open, que oculta el módulo sin
        destruirlo (scroll-spy/observers/feedback intactos). Ver app.js. #}
-    <div id="catalog-detail-slot"></div>
+    {#- `?detail=/catalog/flow?…` (p. ej. «Volver» desde la página de Instalación): reabre ESE detalle del Catálogo en el panel central, con el mismo
+        swap que un clic en el tile; solo rutas locales del detalle de flujo. -#}
+    {% set _detail = request.query_params.get("detail", "") %}
+    <div id="catalog-detail-slot"{% if _detail.startswith("/catalog/flow?") and "//" not in _detail %} hx-get="{{ _detail }}" hx-trigger="load" hx-swap="innerHTML"{% endif %}></div>
     {# Plantillas de ESTADO del Catálogo que `DwCatalogNav` (app.js) clona: carga del panel central apenas se elige un tile (sin dejar el contenido anterior), y los
        errores de red/HTTP (distintos de "sin datos"). Mismo componente `catalog_state.html` y mismo loader (`.section-analysis-spinner`) que el resto. #}
     <template id="catalog-detail-loading-tpl">

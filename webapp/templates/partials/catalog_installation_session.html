@@ -1,0 +1,9 @@
+{#- Sesión vencida durante el recorrido: reemplaza la sección SIN polling ni acción; la instalación y su ejecución siguen en el servicio. -#}
+<article class="methodology catalog-detail" id="catalog-installation" data-catalog-installation data-installation-run>
+<section id="instalacion" aria-label="Instalación">
+  <div class="callout callout--warn callout--feedback" role="alert" data-installation-session-expired><div class="callout__body">
+    <p><strong>Tu sesión venció.</strong> Ingresá de nuevo para seguir: volvés a esta misma instalación{% if iid %} y ves su estado actual{% endif %}. Si había una instalación en curso, sigue en el servicio; no se repite ni se inicia nada.</p>
+    {% if iid %}<p class="catalog-note__ev">Instalación <code>{{ iid }}</code></p>{% endif %}</div></div>
+  <div class="admin-actions catalog-installation__start"><a class="btn-primary" href="{{ login_url }}" data-installation-relogin>Ingresar y volver</a></div>
+</section>
+</article>

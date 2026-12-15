@@ -1,0 +1,7 @@
+{#- Acciones de la instalación en la barra superior derecha (mismo botón primario del Catálogo). «Nueva instalación» es explícita y secundaria al
+    resultado: crea OTRA identidad; la actual no se sobrescribe ni se actualiza. Se renueva con la sección (hx-swap-oob) al terminar la ejecución. -#}
+<div id="installation-actions" class="support-links heading-supports catalog-actionbar__actions"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if new_url %}<a class="btn-primary catalog-actionbar__install chart-tooltip-anchor" href="{{ new_url }}" data-installation-new-link aria-describedby="installation-new-tip">
+    <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>Nueva instalación
+    <span class="chart-tooltip" id="installation-new-tip" role="tooltip"><p>Crea otra instalación independiente; esta no se sobrescribe ni se actualiza.</p></span></a>{% endif %}
+</div>

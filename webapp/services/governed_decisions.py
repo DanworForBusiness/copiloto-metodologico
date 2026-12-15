@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -27,7 +28,18 @@ SCHEMA = "governed-decision/v1"
 # revisiones metodológicas, Iteración II). Cualquier otro kind se rechaza explícitamente (fail-closed).
 KIND_CONTRACT_RATIFICATION = "CONTRACT_RATIFICATION"
 KIND_REVIEW_RESOLUTION = "REVIEW_RESOLUTION"
-SUPPORTED_KINDS = frozenset({KIND_CONTRACT_RATIFICATION, KIND_REVIEW_RESOLUTION})
+# Vínculo institucional producto del Catálogo ↔ paquete instalable de VanHaus (Installation, incremento 1). Plano propio dentro del MISMO
+# almacén: identidad `{client, technical_id = JSON canónico {"klass": "INSTALLATION_BINDING", "model": <AM terminal>}}` y `package_ref` con el
+# `supply_id` EXACTO que lista VanHaus. No es evidencia ni ratificación de contrato: el Juicio y el inventario de contratos lo ignoran.
+KIND_INSTALLATION_BINDING = "INSTALLATION_BINDING"
+# Autorización de TRANSFERENCIA de las definiciones de un alcance ratificado al servicio de instalación (decisión explícita del dueño, distinta de
+# ratificar el vínculo: ratificar NO autoriza enviar). Conserva el paquete exacto autorizado (supply_id = huella del documento) por modelo.
+KIND_INSTALLATION_TRANSFER = "INSTALLATION_TRANSFER"
+KIND_INSTALLATION_SOURCE_SPACE = "INSTALLATION_SOURCE_SPACE"
+SUPPORTED_KINDS = frozenset({KIND_CONTRACT_RATIFICATION, KIND_REVIEW_RESOLUTION, KIND_INSTALLATION_BINDING, KIND_INSTALLATION_TRANSFER,
+                             KIND_INSTALLATION_SOURCE_SPACE})
+SOURCE_SPACE_BASES = frozenset({"PUBLICATION_LEDGER", "LINEAGE_CAPTURE", "OWNER_CONFIRMED"})
+SOURCE_SPACE_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 
 EVENT_RATIFIED = "RATIFIED"
 EVENT_REVOKED = "REVOKED"
@@ -364,6 +376,12 @@ def validate_event(event: Any) -> None:
 
     if kind == KIND_REVIEW_RESOLUTION:
         _validate_review_specifics(event, etype, decided_at)        # Iteración II — plano separado; NO altera CONTRACT_RATIFICATION
+    elif kind == KIND_INSTALLATION_BINDING:
+        _validate_installation_binding_specifics(event, etype)
+    elif kind == KIND_INSTALLATION_SOURCE_SPACE:
+        _validate_installation_source_space_specifics(event, etype)
+    elif kind == KIND_INSTALLATION_TRANSFER:
+        _validate_installation_transfer_specifics(event, etype)      # Installation — plano separado; NO altera los demás kinds
     else:
         _validate_contract_specifics(event, etype, decided_at)      # v4.B — comportamiento CDS EXACTO (sin cambios)
 
@@ -428,6 +446,217 @@ def _validate_review_specifics(event: dict, etype: str, decided_at: Any) -> None
         _require_exact_text(event.get("revokes_event_id"), "revokes_event_id")
         if any(k in event for k in ("evidence_ref", "review_by", "disposition", "klass")):
             raise ValidationError("un REVOKED de revisión no lleva evidence_ref/review_by/disposition/klass")
+
+
+# ─────────────────────────── INSTALLATION_BINDING (Installation, incremento 1) ───────────────────────────
+SUPPLY_ID_RE = re.compile(r"^sup_[0-9a-f]{16}$")             # identidad EXACTA de un suministro de VanHaus (`installation-supply/v1`)
+_PACKAGE_REF_KEYS = frozenset({"supply_id", "label", "root", "space"})
+# Agrupación PROPIA del Hub (alternativa al suministro): miembros = flujos del Catálogo del MISMO cliente (`entry_id`, identidad estable del Catálogo).
+# Identidad derivada del contenido ⇒ la misma agrupación tiene el mismo id en cualquier vínculo; cambiar los miembros es otra agrupación (nueva ratificación).
+HUB_GROUPING_ID_RE = re.compile(r"^hg_[0-9a-f]{16}$")
+# FLOW = el modelo solo · SELECTION = modelos del cliente elegidos (filtro opcional por LoB vigente). DOMAIN/CUSTOM: decisiones anteriores, se conservan válidas.
+HUB_GROUPING_ORIGINS = frozenset({"FLOW", "SELECTION", "DOMAIN", "CUSTOM"})
+_HUB_MEMBER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,199}$")
+_GROUPING_REF_KEYS = frozenset({"grouping_id", "label", "members", "origin", "snapshot", "lob_filter"})
+_SNAPSHOT_KEYS = frozenset({"entry_id", "name", "model", "lob", "flow_sha256", "assessment_at"})
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+HUB_GROUPING_MAX_MEMBERS = 50
+
+
+def hub_grouping_id(client: str, members) -> str:
+    """Identidad de una agrupación del Hub: `hg_` + sha256 del JSON canónico {client, miembros ordenados}[:16]. Pura."""
+    body = canonical_json({"client": client, "members": sorted(set(members))})
+    return "hg_" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+
+
+def _validate_grouping_ref(ref: dict, client: str) -> None:
+    if not set(ref) <= _GROUPING_REF_KEYS or not {"grouping_id", "label", "members", "origin"} <= set(ref):
+        raise ValidationError("package_ref de agrupación debe ser {grouping_id, label, members, origin}")
+    members = ref.get("members")
+    if (not isinstance(members, list) or not 0 < len(members) <= HUB_GROUPING_MAX_MEMBERS
+            or any(not isinstance(m, str) or not _HUB_MEMBER_RE.match(m) for m in members) or members != sorted(set(members))):
+        raise ValidationError("package_ref.members debe ser una lista ordenada y sin repetidos de 1 a 50 flujos del Catálogo")
+    if ref.get("origin") not in HUB_GROUPING_ORIGINS:
+        raise ValidationError("package_ref.origin inválido")
+    if not isinstance(ref.get("label"), str) or not 0 < len(ref["label"]) <= 200:
+        raise ValidationError("package_ref.label debe ser texto de 1 a 200 caracteres")
+    snap = ref.get("snapshot")
+    if snap is not None:
+        # Selección concreta conservada al ratificar: un ítem por miembro, con nombre/LoB/huellas de ESE momento (no se recalcula después).
+        if not isinstance(snap, list) or [x.get("entry_id") if isinstance(x, dict) else None for x in snap] != members:
+            raise ValidationError("package_ref.snapshot debe tener un ítem por miembro, en el mismo orden")
+        for x in snap:
+            if not set(x) <= _SNAPSHOT_KEYS or not {"entry_id", "name", "lob"} <= set(x):
+                raise ValidationError("ítem de snapshot inválido")
+            for k in ("name", "model", "lob", "assessment_at"):
+                if k in x and (not isinstance(x[k], str) or not 0 < len(x[k]) <= 200):
+                    raise ValidationError(f"snapshot.{k} debe ser texto de 1 a 200 caracteres")
+            if "flow_sha256" in x and (not isinstance(x["flow_sha256"], str) or not _SHA256_RE.match(x["flow_sha256"])):
+                raise ValidationError("snapshot.flow_sha256 inválido")
+    if "lob_filter" in ref and (not isinstance(ref["lob_filter"], str) or not re.fullmatch(r"[A-Z_]{1,40}", ref["lob_filter"])):
+        raise ValidationError("package_ref.lob_filter inválido")
+    if not isinstance(ref.get("grouping_id"), str) or not HUB_GROUPING_ID_RE.match(ref["grouping_id"]) \
+            or ref["grouping_id"] != hub_grouping_id(client, members):
+        raise ValidationError("package_ref.grouping_id no corresponde a {client, members}")
+
+
+def is_grouping_ref(ref) -> bool:
+    return isinstance(ref, dict) and "grouping_id" in ref
+
+
+def installation_binding_technical_id(model: str) -> str:
+    """Identidad del sujeto de un vínculo: JSON canónico con klass propia ⇒ nunca colisiona con una CDS ni con una revisión."""
+    _require_exact_text(model, "model")
+    return canonical_json({"klass": KIND_INSTALLATION_BINDING, "model": model})
+
+
+def _validate_installation_binding_specifics(event: dict, etype: str) -> None:
+    """Forma de un vínculo. RATIFIED: `package_ref` = suministro `{supply_id, label?, root?, space?}` (supply_id exacto; el resto es el rótulo
+    observado al vincular, solo para mostrar) o agrupación del Hub `{grouping_id, label, members, origin}` (id derivado de {client, members}). REVOKED: `revokes_event_id`. Ambos: `base_event_id` (cabeza vista) opcional. Sin evidencia, vigencia ni alcance."""
+    try:
+        ident = json.loads(event["subject"]["technical_id"])
+    except (ValueError, TypeError, KeyError) as exc:
+        raise ValidationError("technical_id de un vínculo debe ser JSON canónico de la identidad") from exc
+    if not isinstance(ident, dict) or set(ident) != {"klass", "model"} or ident.get("klass") != KIND_INSTALLATION_BINDING:
+        raise ValidationError("identidad de vínculo inválida (se exige {klass: INSTALLATION_BINDING, model})")
+    _require_exact_text(ident.get("model"), "technical_id.model")
+    if event["subject"]["technical_id"] != canonical_json(ident):
+        raise ValidationError("technical_id de un vínculo no está en forma canónica")
+    if event.get("base_event_id") is not None:
+        _require_exact_text(event.get("base_event_id"), "base_event_id")
+    if any(k in event for k in ("evidence_ref", "review_by", "applies_to", "klass", "disposition", "supersedes_event_ids")):
+        raise ValidationError("un vínculo no lleva evidence_ref/review_by/applies_to/klass/disposition/supersedes_event_ids")
+    if etype == EVENT_RATIFIED:
+        ref = event.get("package_ref")
+        if is_grouping_ref(ref):
+            _validate_grouping_ref(ref, event["subject"]["client"])
+        else:
+            if not isinstance(ref, dict) or not set(ref) <= _PACKAGE_REF_KEYS:
+                raise ValidationError("package_ref debe ser objeto {supply_id, label?, root?, space?} o una agrupación del Hub")
+            if not isinstance(ref.get("supply_id"), str) or not SUPPLY_ID_RE.match(ref["supply_id"]):
+                raise ValidationError("package_ref.supply_id debe ser un identificador exacto sup_<16 hex>")
+            for k in ("label", "root", "space"):
+                if k in ref and (not isinstance(ref[k], str) or not 0 < len(ref[k]) <= 200):
+                    raise ValidationError(f"package_ref.{k} debe ser texto de 1 a 200 caracteres")
+        if "revokes_event_id" in event:
+            raise ValidationError("un RATIFIED de vínculo no lleva revokes_event_id")
+    elif etype == EVENT_REVOKED:
+        _require_exact_text(event.get("revokes_event_id"), "revokes_event_id")
+        if "package_ref" in event:
+            raise ValidationError("un REVOKED de vínculo no lleva package_ref")
+
+
+def installation_transfer_technical_id(model: str) -> str:
+    _require_exact_text(model, "model")
+    return canonical_json({"klass": KIND_INSTALLATION_TRANSFER, "model": model})
+
+
+_TRANSFER_PKG_KEYS = frozenset({"entry_id", "root", "supply_id", "files", "label", "space", "space_basis"})
+
+
+def _validate_installation_transfer_specifics(event: dict, etype: str) -> None:
+    """Autorización de transferencia: SOLO RATIFIED (append-only). Ata el vínculo vigente (`binding_event_id` + `grouping_id`) con el paquete EXACTO
+    por modelo (`packages`: supply_id = huella del documento enviado). No es una firma criptográfica: es la decisión auditada del dueño."""
+    try:
+        ident = json.loads(event["subject"]["technical_id"])
+    except (ValueError, TypeError, KeyError) as exc:
+        raise ValidationError("technical_id de una transferencia debe ser JSON canónico") from exc
+    if not isinstance(ident, dict) or set(ident) != {"klass", "model"} or ident.get("klass") != KIND_INSTALLATION_TRANSFER \
+            or event["subject"]["technical_id"] != canonical_json(ident):
+        raise ValidationError("identidad de transferencia inválida")
+    if etype != EVENT_RATIFIED:
+        raise ValidationError("una transferencia solo se registra como RATIFIED")
+    if any(k in event for k in ("evidence_ref", "review_by", "applies_to", "klass", "disposition", "supersedes_event_ids", "package_ref", "revokes_event_id")):
+        raise ValidationError("campos no admitidos en una transferencia")
+    _require_exact_text(event.get("binding_event_id"), "binding_event_id")
+    if not isinstance(event.get("grouping_id"), str) or not HUB_GROUPING_ID_RE.match(event["grouping_id"]):
+        raise ValidationError("grouping_id inválido")
+    pkgs = event.get("packages")
+    if not isinstance(pkgs, list) or not 0 < len(pkgs) <= HUB_GROUPING_MAX_MEMBERS:
+        raise ValidationError("packages debe listar de 1 a 50 paquetes")
+    for x in pkgs:
+        if not isinstance(x, dict) or not set(x) <= _TRANSFER_PKG_KEYS or not {"entry_id", "root", "supply_id", "files"} <= set(x):
+            raise ValidationError("paquete de transferencia inválido")
+        if not isinstance(x["supply_id"], str) or not SUPPLY_ID_RE.match(x["supply_id"]):
+            raise ValidationError("packages.supply_id inválido")
+        if not isinstance(x["files"], int) or not 0 < x["files"] <= 500:
+            raise ValidationError("packages.files inválido")
+        if "space_basis" in x and x["space_basis"] not in SOURCE_SPACE_BASES:
+            raise ValidationError("packages.space_basis inválido")
+        for k in ("entry_id", "root", "label", "space"):
+            if k in x and (not isinstance(x[k], str) or not 0 < len(x[k]) <= 200):
+                raise ValidationError(f"packages.{k} inválido")
+
+
+def installation_source_space_technical_id(model: str) -> str:
+    """Identidad de la confirmación del Space de ORIGEN de un modelo (el Space SAP desde el que se publicó; nunca el destino)."""
+    return canonical_json({"klass": KIND_INSTALLATION_SOURCE_SPACE, "model": model})
+
+
+def _validate_installation_source_space_specifics(event: dict, etype: str) -> None:
+    """Confirmación explícita del dueño del Space de origen de UN modelo, cuando no hay procedencia acreditada. SOLO RATIFIED (append-only; la
+    última confirmación vale). Es una declaración atribuida, no evidencia de publicación."""
+    try:
+        ident = json.loads(event["subject"]["technical_id"])
+    except (ValueError, TypeError, KeyError) as exc:
+        raise ValidationError("technical_id de un Space de origen debe ser JSON canónico") from exc
+    if not isinstance(ident, dict) or set(ident) != {"klass", "model"} or ident.get("klass") != KIND_INSTALLATION_SOURCE_SPACE \
+            or event["subject"]["technical_id"] != canonical_json(ident):
+        raise ValidationError("identidad de Space de origen inválida")
+    if etype != EVENT_RATIFIED:
+        raise ValidationError("un Space de origen solo se registra como RATIFIED")
+    if any(k in event for k in ("evidence_ref", "review_by", "applies_to", "klass", "disposition", "supersedes_event_ids", "package_ref",
+                                "revokes_event_id", "packages", "grouping_id", "binding_event_id")):
+        raise ValidationError("campos no admitidos en un Space de origen")
+    if not isinstance(event.get("source_space"), str) or not SOURCE_SPACE_RE.match(event["source_space"]):
+        raise ValidationError("source_space inválido")
+
+
+def build_installation_source_space(*, event_id: str, client: str, model: str, source_space: str, rationale: str, actor: str,
+                                    decided_at: str) -> dict:
+    event = {"schema": SCHEMA, "event_id": event_id, "event": EVENT_RATIFIED, "kind": KIND_INSTALLATION_SOURCE_SPACE,
+             "subject": {"client": client, "technical_id": installation_source_space_technical_id(model)},
+             "source_space": source_space, "rationale": rationale, "actor": actor, "decided_at": decided_at}
+    validate_event(event)
+    return event
+
+
+def build_installation_transfer(*, event_id: str, client: str, model: str, binding_event_id: str, grouping_id: str, packages: list[dict],
+                                rationale: str, actor: str, decided_at: str) -> dict:
+    event = {"schema": SCHEMA, "event_id": event_id, "event": EVENT_RATIFIED, "kind": KIND_INSTALLATION_TRANSFER,
+             "subject": {"client": client, "technical_id": installation_transfer_technical_id(model)},
+             "binding_event_id": binding_event_id, "grouping_id": grouping_id, "packages": packages,
+             "rationale": rationale, "actor": actor, "decided_at": decided_at}
+    validate_event(event)
+    return event
+
+
+def build_installation_binding(*, event_id: str, client: str, model: str, package_ref: dict, rationale: str, actor: str, decided_at: str,
+                               base_event_id: str | None = None, request_id: str | None = None) -> dict:
+    """Arma (y valida) un vínculo RATIFIED. `event_id`/`decided_at`/`actor` los impone el backend."""
+    event = {"schema": SCHEMA, "event_id": event_id, "event": EVENT_RATIFIED, "kind": KIND_INSTALLATION_BINDING,
+             "subject": {"client": client, "technical_id": installation_binding_technical_id(model)},
+             "package_ref": dict(package_ref) if isinstance(package_ref, dict) else package_ref,
+             "rationale": rationale, "actor": actor, "decided_at": decided_at}
+    if base_event_id is not None:
+        event["base_event_id"] = base_event_id
+    if request_id is not None:
+        event["request_id"] = request_id
+    validate_event(event)
+    return event
+
+
+def build_installation_unbinding(*, event_id: str, client: str, model: str, revokes_event_id: str, rationale: str, actor: str,
+                                 decided_at: str, request_id: str | None = None) -> dict:
+    """Arma (y valida) la revocación de un vínculo (append-only; nunca edita el RATIFIED). La cabeza vista es el vínculo que revoca."""
+    event = {"schema": SCHEMA, "event_id": event_id, "event": EVENT_REVOKED, "kind": KIND_INSTALLATION_BINDING,
+             "subject": {"client": client, "technical_id": installation_binding_technical_id(model)},
+             "revokes_event_id": revokes_event_id, "base_event_id": revokes_event_id,
+             "rationale": rationale, "actor": actor, "decided_at": decided_at}
+    if request_id is not None:
+        event["request_id"] = request_id
+    validate_event(event)
+    return event
 
 
 # ─────────────────────────── constructores puros (sin I/O/reloj/azar) ───────────────────────────

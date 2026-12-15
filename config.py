@@ -229,6 +229,10 @@ VANHAUS_CLIENT_SECRET    = os.getenv("VANHAUS_CLIENT_SECRET", "").strip()
 # SOLO DESARROLLO (Hub local → servicio local): admite ADEMÁS http(s)://<loopback>:<puerto> como VANHAUS_API_BASE_URL. Se IGNORA salvo con
 # DANWOR_PERSISTENCE=local (protección contra loopback productivo). No es configuración productiva.
 VANHAUS_DEV_LOOPBACK_HTTP = os.getenv("VANHAUS_DEV_LOOPBACK_HTTP", "").strip()
+# Installation (sección 06 del Catálogo, solo APP_OWNER): API Key de APLICACIÓN ``vhk_…`` con alcance ``installation`` que emite el Control Plane de VanHaus.
+# Es OTRA credencial: la superficie ``/api/v1/governed/installation`` rechaza HTTP Basic (la credencial institucional Direct de arriba) con 401.
+# Mismo destino (``VANHAUS_API_BASE_URL``) y mismas protecciones del cliente. Ausente ⇒ Installation no configurado (sin camino LOCAL). Solo backend.
+VANHAUS_INSTALLATION_API_KEY = os.getenv("VANHAUS_INSTALLATION_API_KEY", "").strip()
 
 # LLM
 MODEL        = _env("OPENAI_MODEL", "gpt-4o-mini")

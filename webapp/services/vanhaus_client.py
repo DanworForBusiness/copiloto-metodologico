@@ -38,6 +38,7 @@ from __future__ import annotations
 import gzip
 import json
 import logging
+import re
 import ssl
 import time
 from collections.abc import Mapping
@@ -451,3 +452,196 @@ def _is_tls(exc: BaseException) -> bool:
             return True
         e, seen = e.__cause__ or e.__context__, seen + 1
     return False
+
+
+# ─────────────────────────── Installation (incremento 1: SOLO lectura) ───────────────────────────
+# Superficie ``/api/v1/governed/installation`` del Engine. Credencial PROPIA: API Key de aplicación ``vhk_`` (Bearer) con alcance ``installation``
+# emitida por el Control Plane; el Engine rechaza Basic ahí (401). Mismo destino y protecciones que arriba (host autorizado o loopback de desarrollo,
+# TLS verificado, ``trust_env=False``, sin redirects ni reintentos, errores con códigos estables, jamás registra la clave ni cuerpos).
+# Endpoints CERRADOS de lectura; ninguna llamada mutativa existe en este cliente.
+INSTALLATION_PREFIX = "/api/v1/governed/installation"
+INSTALLATION_SUPPLIES_ENDPOINT = INSTALLATION_PREFIX + "/supplies"
+INSTALLATION_READ_ENDPOINTS = frozenset({INSTALLATION_SUPPLIES_ENDPOINT})
+# Escritura ÚNICA permitida: entrega de un paquete ``installation-supply/v1`` (recepción de VanHaus, ``POST …/supplies``). Nada de crear/aprobar/ejecutar.
+INSTALLATION_WRITE_ENDPOINTS = frozenset({INSTALLATION_SUPPLIES_ENDPOINT})
+INSTALLATION_DELIVERY_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=60.0, pool=5.0)
+SUPPLY_CONTRACT = "installation-supply/v1"
+DELIVERY_INVALID = "DELIVERY_INVALID"
+INSTALLATION_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)
+INSTALLATION_KEY_PATTERN = r"^vhk_[\x21-\x7e]{20,196}$"                  # forma que valida el Engine (``installation_commercial.API_KEY``)
+SUPPLY_ID_PATTERN = r"^sup_[0-9a-f]{16}$"
+SUPPLIES_INVALID = "SUPPLIES_INVALID"
+# Recorrido guiado (contrato desplegado Engine e7f66cb): rutas CERRADAS, nada fuera de esta lista. Sin herramientas de desarrollo (``interrupt``).
+_IID, _EID = r"ins_[0-9a-z]{1,28}", r"exe_[0-9a-z_]{1,64}"
+FLOW_ROUTES = (
+    ("GET", r"/installations"), ("POST", r"/installations"), ("GET", rf"/installations/{_IID}"),
+    *(("POST", rf"/installations/{_IID}/{v}") for v in ("space", "location", "decisions", "approve", "execute", "stop", "inventory", "scope")),
+    ("POST", rf"/installations/{_IID}/executions/{_EID}/resume"),
+    # Lectura pública de Spaces (contrato COORDINADO con VanHaus, pendiente de publicar): listado del tenant y acceso a UN Space, con la conexión
+    # del miembro en el cuerpo. Solo lecturas; en desarrollo las responde el arnés local con datos sintéticos.
+    ("POST", r"/spaces"), ("POST", r"/spaces/[A-Za-z0-9_]{1,64}/access"),
+)
+
+
+@dataclass(frozen=True)
+class InstallationSettings:
+    base_url: str
+    api_key: str
+
+    def __repr__(self) -> str:                                            # nunca expone la clave
+        return f"InstallationSettings(base_url={self.base_url!r}, api_key=<redacted>)"
+
+
+def installation_settings_from_config() -> tuple[InstallationSettings | None, str | None]:
+    """(InstallationSettings, None) o (None, motivo estable): ``NOT_CONFIGURED`` (sin clave), ``CONFIG_INCOMPLETE`` (clave sin destino),
+    ``DESTINATION_NOT_AUTHORIZED`` o ``CREDENTIALS_NOT_REPRESENTABLE`` (la clave no tiene la forma ``vhk_``)."""
+    key = getattr(config, "VANHAUS_INSTALLATION_API_KEY", "") or ""
+    if not key:
+        return None, "NOT_CONFIGURED"
+    url = config.VANHAUS_API_BASE_URL
+    if not url:
+        return None, "CONFIG_INCOMPLETE"
+    base = _destination(url)
+    if base is None:
+        return None, "DESTINATION_NOT_AUTHORIZED"
+    if not re.match(INSTALLATION_KEY_PATTERN, key):
+        return None, "CREDENTIALS_NOT_REPRESENTABLE"
+    return InstallationSettings(base_url=base, api_key=key), None
+
+
+class _Bearer(httpx.Auth):
+    def __init__(self, token: str):
+        self._token = token
+
+    def auth_flow(self, request):
+        request.headers["Authorization"] = f"Bearer {self._token}"
+        yield request
+
+
+class InstallationClient:
+    """Cliente de LECTURA de Installation. Una solicitud por llamada, sin reintentos. ``transport`` solo para pruebas (simulado)."""
+
+    def __init__(self, settings: InstallationSettings, *, transport: httpx.BaseTransport | None = None):
+        self._settings = settings
+        self._transport = transport
+
+    def _client(self) -> httpx.Client:
+        s = self._settings
+        return httpx.Client(base_url=s.base_url, auth=_Bearer(s.api_key), verify=True, trust_env=False, follow_redirects=False,
+                            timeout=INSTALLATION_TIMEOUT, transport=self._transport)
+
+    def _get(self, endpoint: str) -> dict:
+        if endpoint not in INSTALLATION_READ_ENDPOINTS:
+            raise VanHausError(CONFIG_INVALID, reason=ENDPOINT_NOT_ALLOWED)
+        return self._send("GET", endpoint)
+
+    def _send(self, method: str, endpoint: str, body: bytes | None = None) -> dict:
+        try:
+            with self._client() as client:
+                if method == "GET":
+                    r = client.get(endpoint, headers={"Accept": "application/json"})
+                else:
+                    r = client.post(endpoint, content=body, timeout=INSTALLATION_DELIVERY_TIMEOUT,
+                                    headers={"Accept": "application/json", "Content-Type": "application/json"})
+                data = r.content
+        except httpx.TimeoutException:
+            raise VanHausError(TIMEOUT_ERROR) from None
+        except httpx.ConnectError as exc:
+            raise VanHausError(TLS_ERROR if _is_tls(exc) else TRANSPORT_ERROR) from None
+        except httpx.HTTPError:
+            raise VanHausError(TRANSPORT_ERROR) from None
+        doc = _json(data)
+        meta = {"http_status": r.status_code, "service_code": _service_code(doc), "body_shape": _body_shape(data, doc),
+                "retry_after_present": "retry-after" in r.headers}
+        if 300 <= r.status_code < 400:
+            raise VanHausError(REDIRECT_REFUSED, **meta)
+        if r.status_code == 401:
+            raise VanHausError(UNAUTHORIZED, **meta)
+        if r.status_code == 503 and meta["service_code"] == ENGINE_BUSY:
+            raise VanHausError(ENGINE_BUSY, **meta)
+        if r.status_code not in (200, 201):
+            raise VanHausError(HTTP_ERROR, **meta)
+        if not isinstance(doc, dict):
+            raise VanHausError(RESPONSE_INVALID, http_status=r.status_code, reason=NOT_JSON)
+        return doc
+
+    def deliver_supply(self, document: dict) -> dict:
+        """Entrega UN paquete ``installation-supply/v1`` (``POST …/supplies``) y devuelve ``{supply_id, state}``. El cuerpo es el documento tal cual
+        (JSON canónico); la organización la determina VanHaus por la API Key. El ``supply_id`` devuelto debe ser la huella del documento enviado: otra
+        cosa es ``RESPONSE_INVALID`` (fail-closed). Una sola solicitud, sin reintentos; reenviar el mismo paquete es idempotente del lado de VanHaus."""
+        if not isinstance(document, dict) or document.get("contract") != SUPPLY_CONTRACT:
+            raise VanHausError(CONFIG_INVALID, reason=DELIVERY_INVALID)
+        endpoint = INSTALLATION_SUPPLIES_ENDPOINT
+        if endpoint not in INSTALLATION_WRITE_ENDPOINTS:
+            raise VanHausError(CONFIG_INVALID, reason=ENDPOINT_NOT_ALLOWED)
+        body = supply_canonical(document)
+        doc = self._send("POST", endpoint, body)
+        sid = doc.get("supply")
+        if not isinstance(sid, str) or sid != supply_id_of(document):
+            raise VanHausError(RESPONSE_INVALID, http_status=200, reason=DELIVERY_INVALID)
+        state = doc.get("state") if isinstance(doc.get("state"), str) else None
+        return {"supply_id": sid, "state": state}
+
+    def flow(self, method: str, path: str, body: dict | None = None) -> dict:
+        """Recorrido guiado: UNA solicitud a una ruta CERRADA del contrato (``FLOW_ROUTES``). VanHaus conserva planificación, hashes, aprobación
+        técnica, ejecución, custodia y medición; esto solo transporta. Un rechazo conserva estado HTTP y código del servicio para mostrarlo tal cual."""
+        if not any(m == method and re.fullmatch(rx, path) for m, rx in FLOW_ROUTES):
+            raise VanHausError(CONFIG_INVALID, reason=ENDPOINT_NOT_ALLOWED)
+        data = None if body is None else json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return self._send(method, INSTALLATION_PREFIX + path, data)
+
+    def supplies(self) -> list[dict]:
+        return self.listing()[0]
+
+    def listing(self) -> tuple[list[dict], dict | None]:
+        """``(paquetes, derechos)`` de UNA lectura de ``GET …/supplies``. Los derechos salen SOLO del campo explícito ``rights`` de esa respuesta
+        (forma ``meter.consumption`` del Control Plane: ``active``, ``rights``, ``available_units``, ``consumed``, ``committed``); nunca se
+        deducen de la lista. Ausente ⇒ ``None``; con forma inválida ⇒ ``{"invalid": True}`` (no se lee como derecho)."""
+        """Paquetes instalables de la organización de la clave (``GET …/supplies``), validados: ``supply`` exacto y textos acotados. Una forma
+        inesperada es ``RESPONSE_INVALID`` (fail-closed: nunca se completa ni se recorta en silencio). Listar NO acredita derechos de ejecución."""
+        doc = self._get(INSTALLATION_SUPPLIES_ENDPOINT)
+        items = doc.get("supplies")
+        rights = _rights(doc.get("rights")) if "rights" in doc else None
+        if not isinstance(items, list):
+            raise VanHausError(RESPONSE_INVALID, http_status=200, reason=SUPPLIES_INVALID)
+        out: list[dict] = []
+        for it in items:
+            if not isinstance(it, dict) or not isinstance(it.get("supply"), str) or not re.match(SUPPLY_ID_PATTERN, it["supply"]):
+                raise VanHausError(RESPONSE_INVALID, http_status=200, reason=SUPPLIES_INVALID)
+            rec = {"supply_id": it["supply"]}
+            for k in ("label", "root", "space", "distribution", "nota"):
+                v = it.get(k)
+                if v is not None and (not isinstance(v, str) or len(v) > 2000):
+                    raise VanHausError(RESPONSE_INVALID, http_status=200, reason=SUPPLIES_INVALID)
+                rec[k] = v
+            out.append(rec)
+        return out, rights
+
+
+def supply_canonical(document: dict) -> bytes:
+    """Bytes canónicos de un paquete: MISMA forma que VanHaus (``productive.canonical``: claves ordenadas, UTF-8, sin espacios)."""
+    import json as _json_mod
+    return _json_mod.dumps(document, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def supply_id_of(document: dict) -> str:
+    """``supply_id`` que VanHaus asigna a un paquete: ``sup_`` + sha256 de sus bytes canónicos [:16] (``productive.supply_id``)."""
+    import hashlib as _hashlib
+    return "sup_" + _hashlib.sha256(supply_canonical(document)).hexdigest()[:16]
+
+
+def _rights(raw) -> dict:
+    """Derechos comerciales de Installation tal como los informa el Control Plane. Fail-closed: cualquier forma inesperada es ``invalid``."""
+    def count(v):
+        return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 10**9
+    if not isinstance(raw, dict) or not isinstance(raw.get("rights"), bool) or not count(raw.get("available_units")):
+        return {"invalid": True}
+    if "active" in raw and not isinstance(raw["active"], bool):
+        return {"invalid": True}
+    out = {"active": raw.get("active"), "rights": raw["rights"], "available_units": raw["available_units"]}
+    for k in ("consumed", "committed"):
+        if k in raw:
+            if not count(raw[k]):
+                return {"invalid": True}
+            out[k] = raw[k]
+    return out

@@ -4072,3 +4072,116 @@ document.body.addEventListener("htmx:afterRequest", event => {
 document.body.addEventListener("htmx:afterSettle", event => {
   if (staffingRowsRequestKey(event.detail)) document.dispatchEvent(new Event("scroll"));
 });
+
+// Instalación desde el Catálogo — diálogo «Vincular paquete»: el resumen visible (`#installation-grouping-help`, aria-describedby del dropdown) refleja el
+// alcance ELEGIDO con el texto que ya armó el servidor (`data-summary`). Solo presentación: el servidor recalcula los miembros al ratificar.
+document.addEventListener("change", function (ev) {
+  if (!ev.target.matches || !ev.target.matches("[data-installation-grouping]")) return;
+  const help = ev.target.form && ev.target.form.querySelector("[data-installation-help]");
+  const opt = ev.target.options[ev.target.selectedIndex];
+  if (help && opt) help.textContent = opt.dataset.summary || "";
+});
+
+// Instalación — tarjetas de elección (`form[data-pick-apply]`): elegir una tarjeta APLICA (como el recorrido de referencia); las que piden datos
+// (`.catalog-installation__tile-fields`) aplican con su propio botón. Si la conexión manual pide el secreto y está vacío, se enfoca en vez de enviar.
+// Conector `[data-map-link]`: curva del linaje (.ln-edge) desde el origen hasta la opción elegida (o la primera), recalculada al cambiar o redimensionar.
+(function () {
+  function drawLinks(root) {
+    (root || document).querySelectorAll(".catalog-installation__map").forEach(function (map) {
+      var svg = map.querySelector("[data-map-link]"), origin = map.querySelector("[data-map-origin]");
+      if (!svg || !origin || !svg.getClientRects().length) return;
+      var checked = map.querySelector(".catalog-installation__tile input:checked:not(:disabled)");
+      var target = checked ? checked.closest(".catalog-installation__tile") : map.querySelector(".catalog-installation__tile:not([data-map-origin])");
+      var path = svg.querySelector("path.ln-edge");
+      if (!target || !path) return;
+      var b = svg.getBoundingClientRect(), o = origin.getBoundingClientRect(), t = target.querySelector(".option-card").getBoundingClientRect();
+      var y1 = o.top + o.height / 2 - b.top, y2 = t.top + t.height / 2 - b.top, w = b.width;
+      path.setAttribute("d", "M0," + y1.toFixed(1) + " C" + (w * 0.5) + "," + y1.toFixed(1) + " " + (w * 0.5) + "," + y2.toFixed(1) + " " + (w - 4) + "," + y2.toFixed(1));
+    });
+  }
+  // Los campos de una tarjeta NO elegida quedan deshabilitados: no se validan (p. ej. «Nombre» obligatorio de «Otro espacio») ni se envían.
+  function syncFields(root) {
+    (root || document).querySelectorAll("form[data-pick-apply] .catalog-installation__tile").forEach(function (tile) {
+      var radio = tile.querySelector(".option-card input[type=radio]"), on = !!(radio && radio.checked);
+      tile.querySelectorAll(".catalog-installation__tile-fields input, .catalog-installation__tile-fields select, .catalog-installation__tile-fields button")
+        .forEach(function (el) { el.disabled = !on; });
+    });
+  }
+  document.addEventListener("change", function (e) {
+    var input = e.target;
+    var form = input && input.closest && input.closest("form[data-pick-apply]");
+    if (!form || input.type !== "radio") return;
+    syncFields(form);
+    drawLinks(form);
+    var tile = input.closest(".catalog-installation__tile");
+    if (tile && tile.querySelector(".catalog-installation__tile-fields")) {                       // pide datos: se completa y aplica con su botón
+      var first = tile.querySelector(".catalog-installation__tile-fields input, .catalog-installation__tile-fields select");
+      if (first) first.focus();
+      return;
+    }
+    var secret = form.querySelector("input[type=password]");
+    if (secret && !secret.value) { secret.focus(); return; }
+    if (form.requestSubmit) form.requestSubmit(); else form.submit();
+  });
+  document.addEventListener("htmx:afterSwap", function (e) { syncFields(e.target); drawLinks(e.target); });
+  document.addEventListener("toggle", function (e) { if (e.target && e.target.matches && e.target.matches("details")) drawLinks(e.target); }, true);
+  window.addEventListener("resize", function () { drawLinks(document); });
+  document.addEventListener("DOMContentLoaded", function () { syncFields(document); drawLinks(document); });
+})();
+// Instalación — opción única preseleccionada (`data-preselected`): ya está marcada, así que no dispara «change»; un clic la confirma y aplica.
+document.addEventListener("click", function (e) {
+  var input = e.target && e.target.closest && e.target.closest(".catalog-installation__tile") ;
+  input = input && input.querySelector("input[data-preselected]");
+  var form = input && input.closest("form[data-pick-apply]");
+  if (!form || !input.checked || input.dataset.applying) return;
+  var secret = form.querySelector("input[type=password]");
+  if (secret && !secret.value) { secret.focus(); return; }
+  input.dataset.applying = "1";
+  if (form.requestSubmit) form.requestSubmit(); else form.submit();
+});
+
+/* Instalación: el botón que envía muestra el preload estándar del Hub («Cargando…») mientras el servicio responde; si la solicitud falla,
+   vuelve a su texto. La respuesta exitosa reemplaza la sección completa. */
+(function () {
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var form = e.target, ev = e.detail && e.detail.requestConfig && e.detail.requestConfig.triggeringEvent;
+    if (!form || !form.matches || !form.matches("form[data-installation-run-form]")) return;
+    var btn = ev && ev.submitter;                       // clic en una tarjeta (envío sin botón): no se marca un botón ajeno
+    if (!btn && !form.hasAttribute("data-pick-apply") && form.querySelectorAll("button[type=submit]").length === 1) btn = form.querySelector("button[type=submit]");
+    if (!btn || btn.classList.contains("is-busy")) return;
+    btn.dataset.idleHtml = btn.innerHTML;
+    btn.classList.add("is-busy");
+    btn.setAttribute("aria-busy", "true");
+    btn.innerHTML = '<span class="section-analysis-spinner"></span>Cargando…';
+  });
+  document.addEventListener("htmx:afterRequest", function (e) {
+    var form = e.target;
+    if (!form || !form.matches || !form.matches("form[data-installation-run-form]") || !document.contains(form)) return;
+    form.querySelectorAll("button.is-busy").forEach(function (btn) {
+      btn.innerHTML = btn.dataset.idleHtml || btn.innerHTML;
+      btn.classList.remove("is-busy");
+      btn.removeAttribute("aria-busy");
+    });
+  });
+})();
+
+/* Catálogo — «Instalar» (acceso rápido): la página de instalación tarda en armarse (lectura del servicio); al hacer clic el botón muestra el
+   preload estándar del Hub («Cargando…») y no admite un segundo clic. Al volver con «Atrás» (bfcache) recupera su estado. */
+(function () {
+  document.addEventListener("click", function (e) {
+    var a = e.target && e.target.closest && e.target.closest("a[data-installation-quick]");
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;   // nueva pestaña: intacto
+    if (a.classList.contains("is-busy")) { e.preventDefault(); return; }
+    a.dataset.idleHtml = a.innerHTML;
+    a.classList.add("is-busy");
+    a.setAttribute("aria-busy", "true");
+    a.innerHTML = '<span class="section-analysis-spinner"></span>Cargando…';
+  });
+  window.addEventListener("pageshow", function () {
+    document.querySelectorAll("a[data-installation-quick].is-busy").forEach(function (a) {
+      a.classList.remove("is-busy");
+      a.removeAttribute("aria-busy");
+      if (a.dataset.idleHtml) a.innerHTML = a.dataset.idleHtml;
+    });
+  });
+})();

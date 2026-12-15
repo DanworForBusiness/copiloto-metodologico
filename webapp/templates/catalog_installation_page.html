@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% from "partials/platform_topbar.html" import platform_topbar %}
+{% block title %}{{ model }} · Instalación{% endblock %}
+{% block body %}
+{#- Página propia del recorrido de instalación (sección 06, solo APP_OWNER + cliente autorizado). MISMO shell que las páginas de detalle del Copiloto
+    (topbar, navegación, sin panel derecho) y el «← Volver» transversal al flujo del Catálogo de origen. La identidad de la instalación vive en la
+    URL (`iid`): volver o recargar retoma el MISMO recorrido, nunca crea otro. -#}
+<div x-data="copilotLayout('{{ active_group }}', {{ 'true' if readonly else 'false' }})" x-init="init()" class="app-shell no-copilot">
+  {% set _identity_html %}<iframe src="/brand/dancing/{{ pack }}?title={{ config.APP_TITLE | urlencode }}&subtitle={{ config.APP_SUBTITLE | urlencode }}" title="Danwor" tabindex="-1" aria-hidden="true"></iframe>{% endset %}
+  {% call platform_topbar(current_workspace, available_workspaces, "/?pack=" ~ pack, _identity_html, "Módulos") %}{% endcall %}
+  {% include "partials/copilot_nav.html" %}
+  <main id="content" class="module-content" data-installation-page>
+    <div class="catalog-actionbar">
+      {#- Vuelve a la pantalla del Catálogo de origen (módulo con su panel derecho); sin origen conocido, al detalle del flujo. -#}
+      {% set _flow_url = '/catalog/flow?flow=' ~ (flow | urlencode) ~ '&pack=' ~ (pack | urlencode) %}
+      <a class="catalog-back" href="{{ (origin_url ~ ('&' if '?' in origin_url else '?') ~ 'detail=' ~ (_flow_url | urlencode)) if origin_url and origin_url.startswith('/modules/') else (origin_url or _flow_url) }}" data-installation-back>← Volver</a>
+      {% with oob = false %}{% include "partials/catalog_installation_actions.html" %}{% endwith %}
+    </div>
+    <section class="module-hero asr-hero">
+      <p class="eyebrow">Instalación · {{ client }}</p>
+      <h1 class="asr-title">{{ model_title or model }}</h1>
+      {% if model_title and model_title != model %}<p class="asr-subid"><code>{{ model }}</code></p>{% endif %}
+      {#- Qué viene a continuación (texto homologado del recorrido de instalación). -#}
+      <p class="hero-lead" data-installation-lead>Adaptá este modelo a tu entorno de destino. Nada se instala hasta que revises y apruebes el plan; después seguís su avance y su resultado acá mismo.</p>
+    </section>
+    {% include "partials/catalog_installation_run.html" %}
+  </main>
+</div>
+{% endblock %}

@@ -1,0 +1,504 @@
+"""
+catalog_installation.py — Installation desde el detalle del Catálogo (incremento 1: vínculo + disponibilidad). Sin wizard ni mutaciones a VanHaus.
+
+Rutas (fragmentos HTMX del detalle del flujo):
+  GET  /catalog/flow/installation          estado de las tres dimensiones (vínculo · paquete · derechos) del producto.
+  POST /catalog/flow/installation/bind     ratifica el vínculo con una agrupación PROPIA del Hub (elegida o armada desde modelos del Catálogo del
+                                           cliente) o, como alternativa, con un `supply_id` exacto que VanHaus lista HOY (solo APP_OWNER).
+  POST /catalog/flow/installation/unbind   revoca el vínculo vigente (solo APP_OWNER).
+  POST /catalog/flow/installation/transfer autoriza (decisión gobernada) y ENTREGA los paquetes del alcance vigente (solo APP_OWNER). Solo entrega.
+
+Autorización (predicados VIGENTES, sin roles nuevos):
+  * ver el panel: sesión + quien puede operar contra el tenant de un cliente (`datasphere_publication_service.can_execute`) +
+    `client_authorized(cliente)` — un consultor restringido nunca ve productos ni paquetes de otros clientes;
+  * vincular / desvincular: sesión + mismo origen + `APP_OWNER` (el mismo `_authorize_write` de las decisiones gobernadas) + `client_authorized`.
+Sin `VANHAUS_INSTALLATION_API_KEY` válida el panel se ofrece igual (agrupaciones del Hub); los paquetes del servicio figuran «no configurados». La API Key solo vive en el backend: nunca llega a plantillas, respuestas ni logs.
+Escritura del vínculo: el almacén gobernado existente (en desarrollo, su backend local opt-in; nunca se escribe al bucket desde localhost).
+"""
+from __future__ import annotations
+
+import re
+from urllib.parse import urlencode
+
+from fastapi import APIRouter, Form, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from core.content_registry import DEFAULT_PACK
+from webapp import access, same_origin_guard
+from webapp.services import assessment_service as svc
+from webapp.services import auth_service, catalog_reads
+from webapp.services import datasphere_publication_service as pub
+from webapp.services import installation_availability as ia
+from webapp.services import installation_binding as ib
+from webapp.services import installation_groupings as groupings
+from webapp.services import installation_package as ipk
+from webapp.services import datasphere_profiles as profiles
+from webapp.templating import templates
+
+router = APIRouter()
+
+
+def _entry_or_404(flow: str):
+    mod, entries = catalog_reads._catalog_entries()
+    entry = mod.find_flow_by_id(entries, flow) if (mod and flow) else None
+    if entry is None:
+        raise HTTPException(404, "Flujo no encontrado en el catálogo")
+    return entry
+
+
+def _subject(entry) -> tuple[str, str] | None:
+    """`{client, AM terminal}` del flujo, con la MISMA resolución del Assessment (grafo del pool, nunca por nombre). Sin AM: no hay producto."""
+    status = svc.status_for_entry(entry)
+    return (status.client, status.terminal_am) if status.client and status.terminal_am else None
+
+
+def _can_view(request: Request, client: str) -> bool:
+    """Sección 06 — Instalación: EXCLUSIVA de APP_OWNER (instrucción del owner 2026-12-14; se mantiene en producción hasta nueva instrucción
+    explícita suya). Se suma a las reglas vigentes —ejecución del Catálogo y autorización por cliente—, nunca las reemplaza. Es la ÚNICA puerta
+    de lectura: sin ella no se ofrece el slot (``panel_url``) ni se sirve el panel (lectura, vínculo, disponibilidad, diálogos)."""
+    user = auth_service.session_user(request)
+    return bool(user) and access.is_owner_user(user) and pub.can_execute(request) and pub.client_authorized(request, client)
+
+
+def panel_url(request: Request, entry, pack: str) -> str | None:
+    """URL del panel para el detalle del flujo, o None si no corresponde ofrecerlo (sin configuración, sin permiso o sin AM terminal).
+    Nunca rompe el detalle."""
+    try:
+        subj = _subject(entry)
+        if subj is None or not _can_view(request, subj[0]):
+            return None
+        return "/catalog/flow/installation?" + urlencode({"flow": entry.entry_id, "pack": pack})
+    except Exception:                                    # noqa: BLE001 — sección opcional
+        return None
+
+
+def _memo(request: Request) -> dict:
+    """Lecturas del servicio ya hechas en ESTA solicitud del Hub (p. ej. el listado de instalaciones y su falla): nunca se repiten."""
+    memo = getattr(request.state, "installation_memo", None)
+    if memo is None:
+        memo = request.state.installation_memo = {}
+    return memo
+
+
+def install_action(request: Request, entry, pack: str) -> dict | None:
+    """Acción del encabezado del flujo según el estado REGISTRADO de la instalación del modelo (APP_OWNER + cliente autorizado + vínculo
+    vigente): Instalar · Continuar instalación · Ver progreso · Reanudar · Ver instalación · Revisar instalación. Con una instalación conocida
+    el enlace lleva su iid. None si no corresponde. Nunca rompe el detalle."""
+    try:
+        subj = _subject(entry)
+        if subj is None or not _can_view(request, subj[0]) or not access.is_owner_user(auth_service.session_user(request)):
+            return None
+        if ib.read(*subj)["state"] != ib.BOUND:
+            return None
+        st = flow_svc.catalog_state(ia.client_from_config(), subj[0], subj[1], flow_svc.allowed_supplies(*subj), memo=_memo(request))
+        back = _origin(request)
+        url = "/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, **({"iid": st["iid"]} if st.get("iid") else {}),
+                                                              **({"back": back} if back else {})})
+        new_url = ("/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, "new": st["iid"], **({"back": back} if back else {})})
+                   if st.get("iid") else None)              # «Nueva instalación»: SIN iid (identidad nueva), con la base que se tenía a la vista
+        return {**st, "url": url, "new_url": new_url}
+    except Exception:                                    # noqa: BLE001 — acceso opcional
+        return None
+
+
+def install_url(request: Request, entry, pack: str) -> str | None:
+    a = install_action(request, entry, pack)
+    return a["url"] if a else None
+
+
+def _authorize_owner_write(request: Request, client: str) -> str:
+    user = auth_service.session_user(request)
+    if not user:
+        raise HTTPException(401, "Sin sesión")
+    if not same_origin_guard.is_same_origin_write(request):
+        raise HTTPException(403, "Origen no permitido")
+    if not access.is_owner_user(user) or not pub.client_authorized(request, client):
+        raise HTTPException(403, "No autorizado")
+    return str(user.get("sub") or user.get("email") or "").strip().lower()
+
+
+def _render(request: Request, entry, pack: str, n: int, *, notice: dict | None = None) -> HTMLResponse:
+    subj = _subject(entry)
+    if subj is None:
+        raise HTTPException(404, "El flujo no resuelve un modelo terminal")
+    client_name, model = subj
+    if not _can_view(request, client_name):
+        raise HTTPException(403, "No autorizado")
+    vh_client = ia.client_from_config()                  # None ⇒ los paquetes del servicio quedan «no configurados»; las agrupaciones del Hub siguen
+    state = ia.resolve(client_name, model, vh_client=vh_client)
+    is_owner = access.is_owner_user(auth_service.session_user(request))
+    choices = None
+    if is_owner and state["binding"]["state"] in (ib.NONE, ib.BOUND):
+        listing = state["supplies"] or ia.list_supplies(vh_client)        # una sola lectura por render
+        bound = (state["binding"]["ref"] or {}).get("supply_id")
+        options = [{**s, "same_root": s.get("root") == model, "bound": s["supply_id"] == bound} for s in listing["supplies"]]
+        options.sort(key=lambda s: (not s["same_root"], (s.get("label") or "").lower(), s["supply_id"]))
+        hub = groupings.options_for(client_name, entry)
+        choices = {"state": listing["state"], "code": listing.get("code"), "options": options, "hub": hub}
+    sources = None                                       # Space de origen por miembro, solo para el diálogo de transferencia del dueño
+    if is_owner and state["binding"]["state"] == ib.BOUND and state.get("grouping") \
+            and state["package"]["state"] in (ia.PKG_NOT_TRANSFERRED, ia.PKG_NOT_ACCESSIBLE, ia.PKG_PARTIAL):
+        sources = [ipk.member_source(client_name, m) for m in state["binding"]["ref"]["members"]]
+    action = install_action(request, entry, pack) if is_owner and state["binding"]["state"] == ib.BOUND else None
+    return templates.TemplateResponse(
+        request=request, name="partials/catalog_installation.html",
+        context={"s": state, "flow": entry.entry_id, "pack": pack, "n": n, "client": client_name, "model": model, "inst_action": action,
+                 "is_owner": is_owner, "choices": choices, "notice": notice,
+                 "sources": sources, "simulated": ia.simulated(), "origin_url": _origin(request)})
+
+
+@router.get("/catalog/flow/installation", response_class=HTMLResponse, include_in_schema=False)
+def installation_panel(request: Request, flow: str = "", pack: str = Query(DEFAULT_PACK), n: int = Query(0, ge=0, le=99)):
+    if not auth_service.session_user(request):
+        raise HTTPException(401, "Sin sesión")
+    return _render(request, _entry_or_404(flow), pack, n)
+
+
+_SELECTION_ERRORS = {"GROUPING_MEMBER_INVALID": "La selección incluye modelos que no están hoy en el Catálogo de este cliente.",
+                     "GROUPING_TOO_LARGE": "Un alcance admite hasta 50 modelos.",
+                     "GROUPING_SCOPE_UNKNOWN": "El alcance elegido ya no está disponible. Volvé a cargar el panel."}
+
+
+def _hub_grouping_ref(client: str, entry, scope: str) -> dict:
+    """Alcance elegido (este modelo · una Línea de negocio vigente · todos), con miembros recalculados contra el Catálogo DE HOY del mismo cliente."""
+    try:
+        members, lob = groupings.members_for(client, entry, (scope or "flow").strip())
+        return groupings.selection_ref(client, entry, members, lob=lob)
+    except ValueError as exc:
+        raise ib.BindingError(str(exc), _SELECTION_ERRORS.get(str(exc), "Selección inválida.")) from exc
+
+
+@router.post("/catalog/flow/installation/bind", response_class=HTMLResponse, include_in_schema=False)
+def installation_bind(request: Request, flow: str = Form(""), source: str = Form("hub"), supply_id: str = Form(""),
+                      grouping: str = Form("flow"),
+                      rationale: str = Form(""), base_event_id: str = Form(""), pack: str = Form(DEFAULT_PACK), n: int = Form(0)):
+    entry = _entry_or_404(flow)
+    subj = _subject(entry)
+    if subj is None:
+        raise HTTPException(404, "El flujo no resuelve un modelo terminal")
+    actor = _authorize_owner_write(request, subj[0])
+    ref, notice = None, None
+    if source == "supply":
+        listing = ia.list_supplies(ia.client_from_config())
+        item = next((s for s in listing["supplies"] if s["supply_id"] == supply_id), None)
+        if listing["state"] != ia.PKG_ACCESSIBLE:
+            notice = {"tone": "error", "text": f"No se pudo verificar la disponibilidad del paquete ({listing.get('code')}). No se registró ningún alcance."}
+        elif item is None:
+            notice = {"tone": "error", "text": "El paquete elegido no figura hoy entre los disponibles para la organización. No se registró ningún alcance."}
+        else:
+            ref = {"supply_id": item["supply_id"], **{k: item[k] for k in ("label", "root", "space") if isinstance(item.get(k), str) and 0 < len(item[k]) <= 200}}
+    else:
+        try:
+            ref = _hub_grouping_ref(subj[0], entry, grouping)
+        except ib.BindingError as exc:
+            notice = {"tone": "error", "text": str(exc)}
+    if ref is not None:
+        try:
+            ib.bind(client=subj[0], model=subj[1], package_ref=ref, rationale=rationale, actor=actor, base_event_id=base_event_id or None)
+            notice = {"tone": "ok", "text": "Alcance aprobado."}
+        except ib.BindingError as exc:
+            notice = {"tone": "error", "text": str(exc)}
+        except Exception as exc:  # noqa: BLE001 — almacén no disponible/sin confirmar: nunca se informa éxito
+            notice = {"tone": "error", "text": f"No se pudo registrar el alcance ({type(exc).__name__}). No hay cambios confirmados."}
+    return _render(request, entry, pack, n, notice=notice)
+
+
+@router.post("/catalog/flow/installation/unbind", response_class=HTMLResponse, include_in_schema=False)
+def installation_unbind(request: Request, flow: str = Form(""), rationale: str = Form(""), base_event_id: str = Form(""),
+                        pack: str = Form(DEFAULT_PACK), n: int = Form(0)):
+    entry = _entry_or_404(flow)
+    subj = _subject(entry)
+    if subj is None:
+        raise HTTPException(404, "El flujo no resuelve un modelo terminal")
+    actor = _authorize_owner_write(request, subj[0])
+    try:
+        ib.unbind(client=subj[0], model=subj[1], rationale=rationale, actor=actor, base_event_id=base_event_id or None)
+        notice = {"tone": "ok", "text": "Alcance revocado."}
+    except ib.BindingError as exc:
+        notice = {"tone": "error", "text": str(exc)}
+    except Exception as exc:  # noqa: BLE001 — almacén no disponible/sin confirmar: nunca se informa éxito
+        notice = {"tone": "error", "text": f"No se pudo revocar el alcance ({type(exc).__name__}). No hay cambios confirmados."}
+    return _render(request, entry, pack, n, notice=notice)
+
+
+def ipk_transferred_for(client: str, model: str, current: dict) -> bool:
+    """¿Hay ya una transferencia autorizada para ESTE alcance vigente? (otro alcance nunca cuenta: no se reutiliza su entrega)."""
+    tr = ipk.latest_transfer(client, model)
+    ref = (current.get("binding") or {}).get("package_ref") or {}
+    return bool(tr) and tr.get("binding_event_id") == current["head"] and tr.get("grouping_id") == ref.get("grouping_id")
+
+
+@router.post("/catalog/flow/installation/transfer", response_class=HTMLResponse, include_in_schema=False)
+def installation_transfer(request: Request, flow: str = Form(""), rationale: str = Form(""), binding_event_id: str = Form(""),
+                          source_entry: list[str] = Form([]), source_space: list[str] = Form([]), mode: str = Form(""),
+                          pack: str = Form(DEFAULT_PACK), n: int = Form(0)):
+    """Autoriza y entrega los paquetes del alcance VIGENTE (solo APP_OWNER). Ratificar el vínculo no autoriza enviar: esta es la decisión explícita,
+    auditada en el almacén gobernado antes de enviar. Solo entrega paquetes (``POST …/supplies``): no crea, aprueba ni ejecuta instalaciones."""
+    entry = _entry_or_404(flow)
+    subj = _subject(entry)
+    if subj is None:
+        raise HTTPException(404, "El flujo no resuelve un modelo terminal")
+    actor = _authorize_owner_write(request, subj[0])
+    try:
+        current = ib.read(subj[0], subj[1])
+        if current["state"] != ib.BOUND or current["head"] != (binding_event_id or None):
+            raise ipk.TransferError("BINDING_CHANGED", "El alcance cambió desde que lo viste. Volvé a cargar el panel antes de autorizar.")
+        if mode == "retry":                                         # solo lo pendiente de la autorización YA registrada para este alcance
+            out = ipk.retry_pending(client=subj[0], model=subj[1], binding=current["binding"], vh_client=ia.client_from_config())
+        else:
+            if ipk_transferred_for(subj[0], subj[1], current):
+                raise ipk.TransferError("ALREADY_TRANSFERRED", "Este alcance ya tiene una transferencia autorizada. Si falta recibir algo, usá «Reintentar transferencia».")
+            out = ipk.authorize_and_deliver(client=subj[0], model=subj[1], binding=current["binding"], rationale=rationale, actor=actor,
+                                            vh_client=ia.client_from_config(), source_spaces=dict(zip(source_entry, source_space)))
+        failed = [d for d in out["delivered"] if d["state"] == "FAILED"]
+        notice = {"tone": "ok", "text": "No había paquetes pendientes de recepción."} if not out["delivered"] else ({"tone": "ok", "text": f"Paquete{'s' if len(out['delivered']) != 1 else ''} transferido{'s' if len(out['delivered']) != 1 else ''}."}
+                  if not failed else {"tone": "error", "text": f"Transferencia autorizada; {len(failed)} de {len(out['delivered'])} paquetes no se entregaron "
+                                                                f"({failed[0].get('code')}). Podés reintentar: reenviar el mismo paquete no lo duplica."})
+    except ipk.TransferError as exc:
+        notice = {"tone": "error", "text": str(exc)}
+    except Exception as exc:  # noqa: BLE001 — almacén/servicio no disponible: nunca se informa éxito
+        notice = {"tone": "error", "text": f"No se pudo completar la transferencia ({type(exc).__name__}). No hay cambios confirmados."}
+    return _render(request, entry, pack, n, notice=notice)
+
+
+# ───────────────────────── Recorrido guiado (sección 06 · APP_OWNER + cliente autorizado) ─────────────────────────
+from webapp.services import installation_flow as flow_svc  # noqa: E402
+
+
+PROFILE_STEM = "04_Modelado_y_Desarrollo"                          # mismo endpoint de perfiles de clientes que Assessment/Catalog
+
+
+def _origin(request: Request) -> str:
+    """Pantalla del Catálogo desde la que se abrió la sección (``HX-Current-URL``), SOLO como ruta local: «Volver» regresa ahí, con su panel."""
+    from urllib.parse import urlsplit
+    raw = request.headers.get("HX-Current-URL") or request.query_params.get("back") or ""
+    u = urlsplit(raw)
+    if u.netloc and u.netloc != request.url.netloc:
+        return ""
+    if u.path.startswith("/catalog/flow/installation"):                # dentro de la propia página: su origen viaja en ``back``
+        from urllib.parse import parse_qs
+        u = urlsplit((parse_qs(u.query).get("back") or [request.query_params.get("back") or ""])[0])
+    from urllib.parse import parse_qsl, urlencode as _ue
+    q = _ue([(k, x) for k, x in parse_qsl(u.query, keep_blank_values=True) if k != "detail"])   # sin un «detail» previo: lo agrega «Volver»
+    path = (u.path or "") + (("?" + q) if q else "")
+    return path if path.startswith("/") and not path.startswith("//") and len(path) <= 1000 else ""
+
+
+def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v: dict | None = None, notice: dict | None = None,
+                block: dict | None = None, full: bool = False, conn: dict | None = None, spaces: dict | None = None) -> HTMLResponse:
+    subj = _subject(entry)
+    if subj is None:
+        raise HTTPException(404, "El flujo no resuelve un modelo terminal")
+    client_name, model = subj
+    if not _can_view(request, client_name):
+        raise HTTPException(403, "No autorizado")
+    vh_client = ia.client_from_config()
+    package, rights, held, foreign, past = None, ia.rights_state(None), None, False, []
+    allowed = {}
+    new_base = str(request.query_params.get("new") or "").strip()
+    new_base = new_base if re.fullmatch(r"ins_[0-9a-z]{1,28}", new_base) else ""
+    try:
+        allowed = flow_svc.allowed_supplies(client_name, model)
+        package = flow_svc.package_for(allowed, entry.entry_id)
+        if vh_client is not None:
+            if v is None and iid:
+                try:
+                    v = flow_svc.view(vh_client, iid, memo=_memo(request))
+                except flow_svc.FlowError as exc:
+                    # Indisponibilidad al leer una instalación CONOCIDA: se conserva su iid, no se lista ni se ofrece crear, no se sigue
+                    # consultando (sin polling); queda un reintento manual. Nunca se interpreta como ausencia.
+                    if flow_svc.held_on_read(exc):
+                        held = {"iid": iid, "code": exc.code, "status": exc.status}
+                    raise
+            if v is not None and (v.get("supply") or {}).get("supply") not in allowed:
+                if v["installation_id"] in flow_svc.remembered(client_name, model):
+                    foreign = True                                  # instalación anterior de ESTE modelo (otro alcance): se ve, no se opera
+                else:
+                    v = None
+                    raise flow_svc.FlowError("SUPPLY_NOT_IN_SCOPE", "La instalación no corresponde al alcance aprobado de este modelo.")
+            if v is None and package and not new_base:
+                # Un enlace sin iid (p. ej. un «Instalar» viejo) recupera primero la instalación que el Hub ya referenció para este modelo;
+                # si el servicio no responde se conserva esa referencia (sin listar ni ofrecer crear).
+                for kid in flow_svc.remembered(client_name, model)[:3]:
+                    try:
+                        got = flow_svc.view(vh_client, kid, memo=_memo(request))
+                    except flow_svc.FlowError as exc:
+                        if flow_svc.held_on_read(exc):
+                            held = {"iid": kid, "code": exc.code, "status": exc.status}
+                        raise
+                    if (got.get("supply") or {}).get("supply") in allowed:
+                        v = got
+                        break
+            if v is None and package and not new_base:
+                existing = flow_svc.installations(vh_client, {package["supply_id"]: package}, memo=_memo(request))
+                if existing:                                        # recuperar: la instalación de este paquete ya existe ⇒ se retoma, nunca otra
+                    v = flow_svc.view(vh_client, existing[0]["installation_id"])
+            if v is None and package:
+                listing = ia.list_supplies(vh_client)
+                got = next((x for x in listing["supplies"] if x["supply_id"] == package["supply_id"]), None)
+                package = {**package, "received": (got is not None) if listing["state"] == ia.PKG_ACCESSIBLE else None,   # None = no se pudo leer
+                           "space": (got or {}).get("space")}   # espacio de origen, del servicio
+                rights = ia.rights_state(listing.get("rights")) if listing.get("rights") is not None else rights
+            elif v is not None:
+                rights = flow_svc.rights_of(v)
+    except flow_svc.FlowError as exc:
+        block = block or {"code": exc.code, "text": str(exc), "service": exc.blocked}
+    if v is not None:
+        flow_svc.remember(client_name, model, v["installation_id"], v.get("created_at"))
+        if full and vh_client is not None:
+            past = flow_svc.history(vh_client, client_name, model, allowed, v["installation_id"], memo=_memo(request))
+        # La referencia (no secreta) de la conexión es la que LEYÓ el destino: solo la actualiza una lectura del destino que salió bien
+        # (crear, leer espacios, elegir espacio, releer inventario). Aprobar, iniciar o reanudar la USAN, nunca la reemplazan.
+        reads_target = getattr(request.state, "inst_action", "") in ("create", "spaces", "space", "inventory") and request.method == "POST"
+        if conn and reads_target and not block:
+            flow_svc.save_connection(request, v["installation_id"], conn)
+        stored = flow_svc.load_connection(request, v["installation_id"])
+        conn = stored or conn
+    # Revisión y aprobación = vista propia (como el Workspace): «Iniciar instalación» la pide (?review=1); un intento de aprobar que vuelve sin
+    # ejecutar se queda en ella para mostrar el motivo.
+    review = request.query_params.get("review") == "1" or (request.method == "POST" and getattr(request.state, "inst_action", "") == "approve_run")
+    shell = {}
+    if full:
+        from webapp.routers.governed_updates import _shell
+        from webapp.services import assessment_presenter as ap
+        try:                                                        # MISMO título que el detalle del Catálogo (nombre de negocio del modelo terminal)
+            title, _tech = ap.flow_heading(entry, ap.header_for(entry, pack))
+        except Exception:                                           # noqa: BLE001 — sin título resoluble: el identificador técnico
+            title = None
+        shell = {**_shell(request, auth_service.session_user(request), pack), "model_title": title if title and title != ap.NO_TERMINAL_TITLE else None}
+    st, run = flow_svc.stage(v), None
+    if vh_client is not None and v is not None and st["id"] == "running":
+        run = flow_svc.live(vh_client, v)
+    elif vh_client is not None and v is not None and st["id"] == "result":
+        qp = request.query_params
+        run = flow_svc.result(vh_client, v, st["last"], view_mode=qp.get("view") or "artifacts", page=qp.get("pg") or 1, size=qp.get("rows"),
+                              base_url="/catalog/flow/installation/run",
+                              params={"flow": entry.entry_id, "pack": pack, "n": n, "iid": v["installation_id"],
+                                      **({"back": _origin(request)} if _origin(request) else {})})
+    resp = templates.TemplateResponse(
+        request=request, name="catalog_installation_page.html" if full else "partials/catalog_installation_run.html",
+        context={**shell, "flow": entry.entry_id, "pack": pack, "n": n, "client": client_name, "model": model, "v": v, "package": package,
+                 "stage": st, "run": run, "state_labels": flow_svc.STATE_LABEL, "op_labels": flow_svc.OP_LABEL,
+                 "family_labels": flow_svc.FAMILY_LABEL, "attention_states": flow_svc.ATTENTION,
+                 "duration": flow_svc.duration, "summary": flow_svc.summary(v), "rights": rights, "configured": vh_client is not None,
+                 "notice": notice, "block": block, "simulated": ia.simulated(), "review": review, "held": held, "conn": conn or {}, "spaces": spaces,
+                 "steps": flow_svc.steps(v, spaces), "origin_url": _origin(request),
+                 "foreign": foreign, "past": past, "new_base": new_base, "catalog_actions": flow_svc.CATALOG_ACTIONS,
+                 "full_page": full,
+                 "new_url": (("/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, "new": v["installation_id"],
+                                                                               **({"back": _origin(request)} if _origin(request) else {})}))
+                             if v is not None and (foreign or (st["id"] == "result" and (st.get("last") or {}).get("outcome") in
+                                                               ("COMPLETED", "FAILED", "PARTIAL", "INDETERMINATE", "REFUSED"))) else None),
+                 "scope_label": flow_svc.SCOPE_LABEL, "scope_sub": flow_svc.SCOPE_SUB,
+                 "focus_step": {"scope": "scope", "naming": "scope", "spaces": "space"}.get(
+                     getattr(request.state, "inst_action", "") if request.method == "POST" else "", ""),
+                 "profiles_url": profiles.selector_url(PROFILE_STEM, access.is_owner_user(auth_service.session_user(request)))})
+    if v and not full:                                              # la URL de la página conserva la identidad: recargar o volver retoma ESTA instalación
+        resp.headers["HX-Push-Url"] = "/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, "iid": v["installation_id"],
+                                                                                       **({"back": _origin(request)} if _origin(request) else {}),
+                                                                                       **({"review": "1"} if review else {})})
+    return resp
+
+
+def _resume_url(request: Request, flow: str, pack: str, iid: str) -> str:
+    """URL de la página propia que retoma ESTA instalación (identidad + origen de «Volver»)."""
+    q = {"flow": flow, "pack": pack, **({"iid": iid} if iid.startswith("ins_") else {})}
+    if _origin(request):
+        q["back"] = _origin(request)
+    return "/catalog/flow/installation/page?" + urlencode(q)
+
+
+def _session_lost(request: Request, flow: str, pack: str, iid: str):
+    """Sin sesión: la página propia pide ingresar y vuelve a la misma instalación; un fragmento (polling o acción) se REEMPLAZA por el aviso
+    (200 para que htmx lo pinte y el polling termine) y la acción NO se ejecuta. Nunca se pierde el iid ni se repite un inicio."""
+    resume = _resume_url(request, flow, pack, iid)
+    if not request.headers.get("HX-Request"):
+        return RedirectResponse("/?" + urlencode({"pack": pack, "next": resume}) + "#acceso", status_code=307)
+    login = "/?" + urlencode({"pack": pack, "next": resume}) + "#acceso"
+    resp = templates.TemplateResponse(request=request, name="partials/catalog_installation_session.html",
+                                      context={"iid": iid if iid.startswith("ins_") else "", "login_url": login})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@router.get("/catalog/flow/installation/run", response_class=HTMLResponse, include_in_schema=False)
+def installation_run(request: Request, flow: str = "", iid: str = "", pack: str = Query(DEFAULT_PACK), n: int = Query(0, ge=0, le=99)):
+    user = auth_service.session_user(request)
+    if not user:
+        return _session_lost(request, flow, pack, iid)
+    entry = _entry_or_404(flow)
+    subj = _subject(entry)
+    if subj is None or not access.is_owner_user(user):
+        raise HTTPException(403, "No autorizado")
+    return _run_render(request, entry, pack, n, iid=iid)
+
+
+@router.get("/catalog/flow/installation/page", response_class=HTMLResponse, include_in_schema=False)
+def installation_page(request: Request, flow: str = "", iid: str = "", pack: str = Query(DEFAULT_PACK)):
+    """Página PROPIA del recorrido (no reemplaza la sección 06). Mismas puertas: sesión + APP_OWNER + cliente autorizado (``_can_view``)."""
+    user = auth_service.session_user(request)
+    if not user:
+        return _session_lost(request, flow, pack, iid)
+    entry = _entry_or_404(flow)
+    if _subject(entry) is None or not access.is_owner_user(user):
+        raise HTTPException(403, "No autorizado")
+    return _run_render(request, entry, pack, 1, iid=iid if iid.startswith("ins_") else "", full=True)
+
+
+@router.post("/catalog/flow/installation/run", response_class=HTMLResponse, include_in_schema=False)
+async def installation_run_act(request: Request):
+    """UNA acción del recorrido (crear · Space · inventario · ubicación · decisión · aprobar · ejecutar · reanudar · detener). La conexión SAP llega
+    en el formulario del dueño, se reenvía al servicio en esta misma solicitud y se descarta: nunca se guarda ni vuelve a la plantilla."""
+    raw_form = await request.form()
+    form = dict(raw_form)
+    if not auth_service.session_user(request):                             # sin sesión: la acción NO se ejecuta; aviso con retorno al mismo iid
+        return _session_lost(request, str(form.get("flow") or ""), str(form.get("pack") or DEFAULT_PACK), str(form.get("iid") or ""))
+    picked = [str(x) for x in raw_form.getlist("items")]                    # selección por objeto (casillas múltiples)
+    entry = _entry_or_404(str(form.get("flow") or ""))
+    subj = _subject(entry)
+    if subj is None:
+        raise HTTPException(404, "El flujo no resuelve un modelo terminal")
+    _authorize_owner_write(request, subj[0])
+    pack, n = str(form.get("pack") or DEFAULT_PACK), int(form.get("n") or 0) if str(form.get("n") or "0").isdigit() else 0
+    vh_client = ia.client_from_config()
+    v, block, iid, conn, data, spaces = None, None, str(form.get("iid") or ""), {}, {}, None
+    try:
+        if vh_client is None:
+            raise flow_svc.FlowError("NOT_CONFIGURED", "El Hub no tiene configurado el servicio de instalación.")
+        data = {k: str(x) for k, x in form.items()}
+        data["items"] = "\n".join(picked)
+        if iid and not data.get("conn_change") and not data.get("profile_id") and not data.get("host"):   # conexión ya elegida para ESTA instalación:
+            data.update({("datasphere_client_id" if k == "client_id" else k): x   # el secreto manual nunca se guarda y se vuelve a pedir
+                         for k, x in flow_svc.load_connection(request, iid).items()})
+        conn = flow_svc.public_connection(data)
+        action, allowed = str(form.get("action") or ""), flow_svc.allowed_supplies(*subj)
+        request.state.inst_action = action
+        if action == "spaces":                                      # lectura de Spaces del tenant con la conexión del miembro (sin crear nada)
+            c = flow_svc.connection_from(data, resolve_profile=profiles.resolve)
+            if c is None:
+                raise flow_svc.FlowError("CREDENTIALS_REQUIRED", flow_svc.BLOCKS["CREDENTIALS_REQUIRED"])
+            cur = flow_svc.view(vh_client, iid, memo=_memo(request)) if iid else None
+            pkg = flow_svc.package_for(allowed, entry.entry_id) or {}
+            if cur is None and pkg:                                 # conectar crea la instalación (sin espacio): el alcance ya se puede elegir
+                # Recuperación OBLIGATORIA antes de crear (una sola lectura del listado en toda la solicitud; si es incierto, no se crea).
+                existing = flow_svc.installations(vh_client, {pkg["supply_id"]: pkg}, memo=_memo(request))
+                fresh = str(data.get("new_base") or "")              # «Nueva instalación» explícita sobre la más reciente que se tenía a la vista
+                cur = (flow_svc.view(vh_client, existing[0]["installation_id"]) if existing and existing[0]["installation_id"] != fresh
+                       else flow_svc.act(vh_client, allowed, "create", {**data, "supply_id": pkg["supply_id"], "space": "", "space_pick": ""},
+                                         resolve_profile=profiles.resolve, memo=_memo(request)))
+                v, iid = cur, cur["installation_id"]
+            if not cur and pkg:
+                pkg = {**pkg, "space": next((x.get("space") for x in ia.list_supplies(vh_client)["supplies"] if x["supply_id"] == pkg["supply_id"]), None)}
+            spaces = flow_svc.list_spaces(vh_client, c, origin=((cur or {}).get("supply") or {}).get("space") or pkg.get("space") or "",
+                                          chosen=((cur or {}).get("destination") or {}).get("space") or "")
+            c = None
+        elif action == "approve_run":
+            v = flow_svc.approve_and_run(vh_client, allowed, data, resolve_profile=profiles.resolve)
+        else:
+            v = flow_svc.act(vh_client, allowed, action, data, resolve_profile=profiles.resolve, memo=_memo(request))
+    except flow_svc.FlowError as exc:
+        block = {"code": exc.code, "text": str(exc), "service": exc.blocked}
+    finally:
+        form.clear()                                                # la conexión (con su secret) no sobrevive a la solicitud
+        data.clear()
+    return _run_render(request, entry, pack, n, iid=(v or {}).get("installation_id") or iid, v=v, block=block, conn=conn, spaces=spaces)

@@ -73,6 +73,8 @@ def _load_all_client_events(client: str) -> dict:
         subj = event.get("subject") or {}
         if subj.get("client") != client:
             continue                                               # colisión de slug: evento de otro cliente, no de éste
+        if event.get("kind") in (gd.KIND_INSTALLATION_BINDING, gd.KIND_INSTALLATION_TRANSFER, gd.KIND_INSTALLATION_SOURCE_SPACE):
+            continue                                               # vínculo de Installation: plano propio, no es contrato ni entra al Juicio
         groups.setdefault(subj.get("technical_id"), []).append(event)
     return groups
 
