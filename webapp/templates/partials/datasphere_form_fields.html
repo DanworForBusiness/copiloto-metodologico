@@ -20,21 +20,21 @@
 </div>
 </div>
 {% endmacro %}
-{% macro datasphere_connection_fields(p, form, profiles_url="") %}
+{% macro datasphere_connection_fields(p, form, profiles_url="", manual_label="") %}
 {% if profiles_url %}
 {# Selector "Cliente" (solo dueño): MISMOS primitivos del selector del Catálogo (`.tree-picker` + `.tool-label` + `.tree-picker-row` + select; el
    `.tree-picker` aporta el divisor gris de cierre). Sin `name`: no se envía; solo `profile_id` (opaco) viaja con el POST. #}
 <div class="tree-picker" data-dw-owner-profile data-profiles-url="{{ profiles_url }}">
   <label class="tool-label" for="{{ p }}-profile">Cliente</label>
   <div class="tree-picker-row">
-    <select id="{{ p }}-profile" data-dw-profile-select><option value="">Elegí un cliente...</option></select>
+    <select id="{{ p }}-profile" data-dw-profile-select><option value="">{{ manual_label or "Elegí un cliente..." }}</option></select>
     <p class="feedback-error" data-dw-profile-warning role="status" hidden></p>
   </div>
   <input type="hidden" name="profile_id" value="" data-dw-profile-id>
   <input type="hidden" name="graph_token" value="" data-dw-graph-field>
 </div>
 {% endif %}
-<div class="tree-picker catalog-picker--secondary">
+<div class="tree-picker catalog-picker--secondary" data-dw-manual-connection>
   <span class="admin-result-title">Conexión Datasphere</span>
   {{ ds_field(p, "host", "URL del tenant", "url", "https://mi-tenant.eu10.hcs.cloud.sap", first=True, value=form.get("host", "")) }}
   {{ ds_field(p, "token_url", "Token URL (OAuth)", "url", "https://mi-tenant.authentication.eu10.hana.ondemand.com/oauth/token", value=form.get("token_url", "")) }}

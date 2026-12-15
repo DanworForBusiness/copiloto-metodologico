@@ -1,0 +1,206 @@
+{# Instalación desde el Catálogo — incremento 1: vínculo ratificado · paquete accesible · derechos para ejecutar (tres dimensiones independientes).
+   Fragmento HTMX que reemplaza su propio contenedor. Acciones en el margen superior derecho (`heading(..., supports=...)`, patrón del Hub):
+   «Vincular paquete» / «Cambiar paquete» / «Desvincular» SOLO para el dueño del Catálogo (agrupación PROPIA del Hub, elegida o armada desde modelos
+   del Catálogo del cliente; o, como alternativa, un paquete del servicio de instalación); «Instalar» visible para quien ve el panel una vez
+   ratificado el vínculo (el recorrido guiado llega en el próximo incremento). La UI no nombra el motor de instalación. #}
+{% from "partials/assessment_report_macros.html" import heading, callout, info_parts %}
+{% set b = s.binding %}{% set p = s.package %}{% set r = s.rights %}
+{% set BINDING = {
+  "NONE": ("neutra", "Sin alcance", "Este modelo no tiene un alcance aprobado para su instalación."),
+  "BOUND": ("plena", "Aprobado", "El dueño del Catálogo aprobó este alcance para preparar su instalación. La aprobación es una decisión de gobierno: no acredita que el modelo sea técnicamente instalable."),
+  "CONTESTED": ("parcial", "En conflicto", "El historial del alcance no es lineal: no hay un alcance utilizable hasta resolverlo."),
+  "UNREADABLE": ("parcial", "No legible", "No se pudo leer el registro de decisiones; no equivale a «sin alcance»."),
+} %}
+{% set PACKAGE = {
+  "NOT_EVALUATED": ("neutra", "No evaluado", "Sin un alcance aprobado no se consulta el paquete."),
+  "NOT_CONFIGURED": ("neutra", "No configurado", "El Hub no tiene configurado el servicio de instalación."),
+  "ACCESSIBLE": ("plena", "Recibido", "El paquete está recibido y accesible para la organización. Todavía no acredita un plan válido para un destino."),
+  "NOT_ACCESSIBLE": ("parcial", "No recibido", "El paquete del alcance no figura hoy entre los recibidos para la organización."),
+  "ACCESS_REFUSED": ("parcial", "Acceso rechazado", "El servicio de instalación rechazó la credencial o el acceso de la organización."),
+  "SERVICE_UNAVAILABLE": ("neutra", "Servicio no disponible", "No se pudo consultar el paquete; el alcance aprobado no cambia."),
+  "NOT_TRANSFERRED": ("neutra", "Sin transferir", "Aprobar el alcance no envía el paquete: el dueño del Catálogo debe autorizar la transferencia de sus definiciones al servicio de instalación."),
+  "PARTIAL": ("parcial", "Recepción incompleta", "Algunos paquetes del alcance todavía no figuran como recibidos."),
+} %}
+{% set GROUPING = {
+  "PREPARED": ("plena", "Presentes", "Todos los modelos del alcance están hoy en el Catálogo del cliente."),
+  "INCOMPLETE": ("parcial", "Incompletos", "Algunos modelos del alcance ya no están en el Catálogo del cliente."),
+} %}
+{% set ORIGIN = {"FLOW": "este modelo", "SELECTION": "selección de modelos del cliente", "DOMAIN": "dominio del Catálogo", "CUSTOM": "armada desde el Catálogo"} %}
+{% set is_group = b.state == "BOUND" and b.ref and b.ref.grouping_id %}
+{#- Ayuda de cada opción del diálogo: qué selecciona/crea, quién la gobierna y que elegirla solo PREPARA (ratifica un vínculo): nunca transfiere ni instala. -#}
+{% set HELP = {
+  "hub": ["Usa una agrupación de modelos del Catálogo gobernada por el Hub: identidad, alcance y aprobación quedan en Danwor.",
+          "Elegila cuando el paquete se arma con modelos del Catálogo. Solo prepara el paquete: no transfiere ni instala nada."],
+  "supply": ["Usa un paquete ya publicado por el servicio de instalación para la organización; su contenido lo gobierna ese servicio.",
+             "Elegila solo si ese paquete ya existe y corresponde a este modelo. Solo registra el alcance: no inicia ninguna operación."],
+} %}
+{% set RIGHTS = {
+  "NOT_DETERMINED": ("neutra", "No determinadas", "El servicio de instalación no informó las unidades de la organización. Que el paquete esté recibido no las acredita."),
+  "NOT_GRANTED": ("parcial", "Sin derechos", "La organización no tiene derechos comerciales contratados para instalar."),
+  "INACTIVE": ("parcial", "Servicio no operativo", "El servicio de instalación no admite nuevas ejecuciones por ahora."),
+  "EXHAUSTED": ("parcial", "Saldo agotado", "La organización tiene derechos contratados, pero no le quedan unidades disponibles."),
+  "AVAILABLE": ("plena", "Con saldo", "La organización tiene unidades disponibles para ejecutar instalaciones."),
+} %}
+{% set bt = BINDING[b.state] %}{% set pt = PACKAGE[p.state] %}{% set rt = RIGHTS[r.state] %}
+{% set owner_actions = is_owner and choices is not none %}
+{% set supports %}
+  {#- Acción según el estado REGISTRADO por el servicio (Instalar · Continuar · Ver progreso · Reanudar · Ver instalación · Revisar). Con
+      una instalación conocida el enlace lleva su iid; si la consulta falla se conserva la referencia y nunca se vuelve a ofrecer crear. -#}
+  {%- if b.state == "BOUND" and is_owner and inst_action -%}<a class="support-link" href="{{ inst_action.url }}" data-installation-install="{{ inst_action.state }}">{{ inst_action.label }}<span>↗</span></a>
+    {%- if inst_action.state in ("completed", "attention") and inst_action.new_url -%}<a class="support-link" href="{{ inst_action.new_url }}" data-installation-new-link>Nueva instalación<span>↗</span></a>{%- endif -%}
+  {%- elif b.state == "BOUND" and is_owner -%}<a class="support-link" href="/catalog/flow/installation/page?flow={{ flow|urlencode }}&pack={{ pack|urlencode }}{% if origin_url %}&back={{ origin_url|urlencode }}{% endif %}" data-installation-install="none">Instalar<span>↗</span></a>{%- endif -%}
+  {#- Transferir SOLO mientras el alcance vigente no fue entregado; con una entrega fallida o parcial de ESTE alcance, reintentar lo pendiente. -#}
+  {%- if owner_actions and is_group and p.state == "NOT_TRANSFERRED" -%}<button type="button" class="support-link" data-dialog-open="installation-transfer-dialog" data-installation-transfer>Transferir paquete<span>↗</span></button>{%- endif -%}
+  {%- if owner_actions and is_group and s.transfer and p.state in ("NOT_ACCESSIBLE", "PARTIAL") -%}<button type="button" class="support-link" data-dialog-open="installation-retry-dialog" data-installation-retry>Reintentar transferencia<span>↗</span></button>{%- endif -%}
+  {%- if owner_actions -%}<button type="button" class="support-link" data-dialog-open="installation-bind-dialog" data-installation-bind>{{ "Cambiar paquete" if b.state == "BOUND" else "Vincular paquete" }}<span>↗</span></button>{%- endif -%}
+  {%- if owner_actions and b.state == "BOUND" -%}<button type="button" class="support-link" data-dialog-open="installation-unbind-dialog" data-installation-unbind>Desvincular<span>↗</span></button>{%- endif -%}
+{% endset %}
+<article class="methodology catalog-detail" id="catalog-installation" data-catalog-installation>
+<section id="instalacion" class="content-section" aria-label="Instalación">
+  {{ heading(n, "Instalación", "Preparación del modelo para su instalación: alcance aprobado, paquete recibido y unidades disponibles.", supports=supports|trim) }}
+  {#- Entorno simulado (destino local de desarrollo): aviso visible con el aviso compacto del Hub. Nunca aparece con el destino productivo. -#}
+  {% if simulated %}<div class="callout callout--warn callout--feedback" role="note" data-installation-simulated><div class="callout__body"><p>Entorno simulado. La transferencia, SAP y el saldo son de prueba: no se consumen derechos productivos ni se modifica SAP real.</p></div></div>{% endif %}
+  {#- Aviso del resultado: MISMO aviso compacto del Hub (`.callout--feedback`, una línea) con la × transversal (`.panel-close.hc-notice-close`). -#}
+  {% if notice %}<div class="callout callout--{{ 'success' if notice.tone == 'ok' else 'punch' }} callout--feedback hc-notice--dismissible" role="status" data-hc-dismissible data-installation-notice>
+    <div class="callout__body"><p>{% if notice.tone == "ok" %}<strong>{{ notice.text|replace(".", "") }}</strong>{% else %}{{ notice.text }}{% endif %}</p></div>
+    <button type="button" class="panel-close hc-notice-close" data-hc-notice-close aria-label="Cerrar notificación" title="Cerrar notificación" onclick="this.closest('[data-hc-dismissible]').remove()">×</button>
+  </div>{% endif %}
+  <table class="catalog-installation__dims" data-installation-dims>
+    <thead><tr><th>Dimensión</th><th>Estado</th><th>Detalle</th></tr></thead>
+    <tbody>
+      <tr data-dim="binding"><td>Alcance aprobado</td><td><span class="catalog-card__verdict catalog-card__verdict--{{ bt[0] }}">{{ bt[1] }}</span></td>
+        <td>{{ bt[2] }}{% if is_group %}<br>Agrupación del Hub <strong>{{ b.ref.label }}</strong> · {{ b.ref.members|length }} modelo{{ "s" if b.ref.members|length != 1 }} · {{ ORIGIN[b.ref.origin] }} · <code>{{ b.ref.grouping_id }}</code>
+        {% elif b.state == "BOUND" %}<br><code>{{ b.ref.supply_id }}</code>{% if b.ref.label %} · {{ b.ref.label }}{% endif %}{% if b.ref.root %} · raíz <code>{{ b.ref.root }}</code>{% endif %}{% if b.ref.space %} · Space <code>{{ b.ref.space }}</code>{% endif %}{% endif %}{% if b.state == "BOUND" %}
+        <br><span class="catalog-note__ev">Aprobado por {{ b.event.actor }} · {{ b.event.decided_at[:16]|replace("T", " ") }} UTC · {{ b.event.rationale }}</span>{% endif %}
+        {% if b.code and b.state != "BOUND" %}<br><span class="catalog-note__ev">Código: {{ b.code }}</span>{% endif %}</td></tr>
+      {% if is_group and s.grouping %}{% set gt = GROUPING[s.grouping.state] %}
+      <tr data-dim="grouping"><td>Modelos incluidos</td><td><span class="catalog-card__verdict catalog-card__verdict--{{ gt[0] }}">{{ gt[1] }}</span></td>
+        <td>{{ gt[2] }}<br><span class="catalog-note__ev">{% for m in s.grouping.members %}{{ m.label }}{% if m.model %} <code>{{ m.model }}</code>{% endif %}{% if not m.present %} (no está en el Catálogo){% endif %}{{ " · " if not loop.last }}{% endfor %}</span></td></tr>
+      {% endif %}
+      <tr data-dim="package"><td>Paquete de instalación</td><td><span class="catalog-card__verdict catalog-card__verdict--{{ pt[0] }}">{{ pt[1] }}</span></td>
+        <td>{{ pt[2] }}{% if s.transfer %}<br><span class="catalog-note__ev">Transferencia autorizada por {{ s.transfer.actor }} · {{ s.transfer.decided_at[:16]|replace("T", " ") }} UTC · {{ s.transfer.packages|length }} paquete{{ "s" if s.transfer.packages|length != 1 }}{% if p.missing %} · sin entregar: {{ p.missing|join(", ") }}{% endif %}</span>{% endif %}{% if p.code %}<br><span class="catalog-note__ev">Código: {{ p.code }}{% if p.http_status %} (HTTP {{ p.http_status }}){% endif %}</span>{% endif %}
+        {% if p.state == "ACCESSIBLE" and p.item and p.item.nota %}<br><span class="catalog-note__ev">{{ p.item.nota }}</span>{% endif %}</td></tr>
+      <tr data-dim="rights"><td>Unidades disponibles</td><td><span class="catalog-card__verdict catalog-card__verdict--{{ rt[0] }}">{{ rt[1] }}</span></td>
+        <td>{{ rt[2] }}{% if r.available_units is defined %}<br><span class="catalog-note__ev">{{ r.available_units }} unidad{{ "es" if r.available_units != 1 }} disponible{{ "s" if r.available_units != 1 }}{% if r.consumed is defined %} · {{ r.consumed }} consumida{{ "s" if r.consumed != 1 }}{% endif %}{% if r.committed %} · {{ r.committed }} comprometida{{ "s" if r.committed != 1 }}{% endif %}</span>{% endif %}{% if r.code %}<br><span class="catalog-note__ev">Código: {{ r.code }}</span>{% endif %}</td></tr>
+    </tbody>
+  </table>
+
+  {% if b.history %}
+  <details class="dashboard-section" id="installation-history">
+    <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Historial del alcance</span><span class="dashboard-section__count">{{ b.history|length }} decisión{{ "es" if b.history|length != 1 }}</span></summary>
+    <div class="dashboard-section__body">
+      <table><thead><tr><th>Fecha (UTC)</th><th>Decisión</th><th>Paquete</th><th>Quién · motivo</th></tr></thead><tbody>
+      {% for e in b.history|reverse %}<tr><td>{{ e.decided_at[:16]|replace("T", " ") }}</td><td>{{ "Aprobación" if e.event == "RATIFIED" else "Revocación" }}</td>
+        <td>{% if e.package_ref and e.package_ref.grouping_id %}Agrupación {{ e.package_ref.label }} · {{ e.package_ref.members|length }} modelo{{ "s" if e.package_ref.members|length != 1 }}{% elif e.package_ref %}<code>{{ e.package_ref.supply_id }}</code>{% if e.package_ref.label %} · {{ e.package_ref.label }}{% endif %}{% else %}—{% endif %}</td><td>{{ e.actor }} · {{ e.rationale }}</td></tr>{% endfor %}
+      </tbody></table>
+    </div>
+  </details>
+  {% endif %}
+
+  {% if owner_actions %}
+  <dialog class="dw-confirm" id="installation-bind-dialog" aria-labelledby="installation-bind-title">
+    <form hx-post="/catalog/flow/installation/bind" hx-target="#catalog-installation" hx-swap="outerHTML" class="catalog-installation__form" data-installation-form>
+      <div class="dw-confirm__body">
+        <h2 class="dw-confirm__title" id="installation-bind-title">{{ "Cambiar paquete" if b.state == "BOUND" else "Vincular paquete" }}</h2>
+        <p class="dw-confirm__msg">Como responsable Danwor, aprobás el alcance de <strong>{{ model }}</strong> ({{ client }}) para preparar su instalación con el paquete exacto elegido. Tu decisión queda registrada como marco de gobierno: no acredita aptitud técnica para instalar, no transfiere definiciones ni habilita su ejecución.</p>
+        <div class="dw-confirm__select">
+          <fieldset class="catalog-installation__source">
+            <legend>Origen del paquete</legend>
+            <label><input type="radio" name="source" value="hub" checked data-source-hub> Agrupación del Hub <span class="chart-tooltip-anchor">{{ info_parts("Agrupación del Hub", HELP.hub) }}</span></label>
+            <label><input type="radio" name="source" value="supply" data-source-supply> Paquete del servicio de instalación <span class="chart-tooltip-anchor">{{ info_parts("Paquete del servicio de instalación", HELP.supply) }}</span></label>
+          </fieldset>
+          <div class="catalog-installation__pane" data-pane="hub">
+            {% set scopes = choices.hub.scopes %}
+            <label for="installation-grouping">Agrupación</label>
+            <select id="installation-grouping" name="grouping" aria-describedby="installation-grouping-help" data-installation-grouping>
+              {% for o in scopes %}<option value="{{ o.value }}" data-summary="{{ o.summary }}"{% if loop.first %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+            </select>
+            <p class="dw-confirm__hint" id="installation-grouping-help" aria-live="polite" data-installation-help>{{ scopes[0].summary }}</p>
+          </div>
+          <div class="catalog-installation__pane" data-pane="supply">
+            {% if choices.state != "ACCESSIBLE" %}<p class="catalog-note__ev">Los paquetes del servicio no están disponibles: {{ PACKAGE[choices.state][1]|lower }} ({{ choices.code }}).</p>
+            {% elif not choices.options %}<p class="catalog-note__ev">No hay paquetes del servicio disponibles para la organización.</p>
+            {% else %}
+            <label for="installation-supply">Paquete</label>
+            <select id="installation-supply" name="supply_id">
+              {% for o in choices.options %}<option value="{{ o.supply_id }}"{% if o.bound %} disabled{% endif %}>{{ o.label or o.supply_id }} · {{ o.root or "—" }}{% if o.space %} · {{ o.space }}{% endif %}{% if o.same_root %} · misma raíz{% endif %}{% if o.bound %} (vigente){% endif %} · {{ o.supply_id }}</option>{% endfor %}
+            </select>
+            {% endif %}
+          </div>
+          <label for="installation-bind-rationale">Motivo</label>
+          <textarea id="installation-bind-rationale" name="rationale" rows="2" required maxlength="500" class="catalog-installation__rationale"></textarea>
+        </div>
+        <input type="hidden" name="flow" value="{{ flow }}"><input type="hidden" name="pack" value="{{ pack }}"><input type="hidden" name="n" value="{{ n }}">
+        <input type="hidden" name="base_event_id" value="{{ b.head or '' }}">
+        <div id="installation-bind-error" aria-live="polite" data-installation-error></div>
+      </div>
+      <div class="dw-confirm__actions"><button type="button" class="btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button><button type="submit" class="btn-primary">Aprobar alcance</button></div>
+    </form>
+  </dialog>
+  {% if is_group and s.transfer and p.state in ("NOT_ACCESSIBLE", "PARTIAL") %}
+  <dialog class="dw-confirm" id="installation-retry-dialog" aria-labelledby="installation-retry-title">
+    <form hx-post="/catalog/flow/installation/transfer" hx-target="#catalog-installation" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
+      <div class="dw-confirm__body">
+        <h2 class="dw-confirm__title" id="installation-retry-title">Reintentar transferencia</h2>
+        <p class="dw-confirm__msg">Se reenvían solo los paquetes de <strong>{{ b.ref.label }}</strong> que todavía no figuran como recibidos, bajo la autorización ya registrada para este alcance. Cada paquete debe ser idéntico al autorizado; si cambió, hace falta una autorización nueva. No crea, aprueba ni ejecuta ninguna instalación.</p>
+        <input type="hidden" name="flow" value="{{ flow }}"><input type="hidden" name="pack" value="{{ pack }}"><input type="hidden" name="n" value="{{ n }}">
+        <input type="hidden" name="binding_event_id" value="{{ b.head or '' }}"><input type="hidden" name="mode" value="retry">
+        <div id="installation-retry-error" aria-live="polite" data-installation-error></div>
+      </div>
+      <div class="dw-confirm__actions"><button type="button" class="btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button><button type="submit" class="btn-primary">Reintentar</button></div>
+    </form>
+  </dialog>
+  {% endif %}
+  {% if is_group and p.state == "NOT_TRANSFERRED" %}
+  <dialog class="dw-confirm" id="installation-transfer-dialog" aria-labelledby="installation-transfer-title">
+    <form hx-post="/catalog/flow/installation/transfer" hx-target="#catalog-installation" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
+      <div class="dw-confirm__body">
+        <h2 class="dw-confirm__title" id="installation-transfer-title">Transferir paquete</h2>
+        <p class="dw-confirm__msg">Como responsable Danwor, autorizás transferir al servicio de instalación las definiciones de <strong>{{ b.ref.label }}</strong> ({{ b.ref.members|length }} modelo{{ "s" if b.ref.members|length != 1 }} de {{ client }}): un paquete por modelo, con el cierre de definiciones de su Assessment. Tu autorización queda registrada con tu identidad; no crea, aprueba ni ejecuta ninguna instalación.</p>
+        {% set pending_sources = (sources or [])|selectattr("space", "none")|list %}
+        {% if pending_sources %}
+        <fieldset class="catalog-installation__source">
+          <legend>Space de origen</legend>
+          <p class="dw-confirm__hint">Sin procedencia registrada para {{ pending_sources|length }} modelo{{ "s" if pending_sources|length != 1 }}. Confirmá el Space de SAP Datasphere desde el que se publicó cada uno; queda registrado con tu identidad. No es el Space donde se instalará.</p>
+          {% for m in pending_sources %}
+          <div class="dw-confirm__select">
+            <label for="installation-source-{{ loop.index }}">{{ m.label }}{% if m.root %} <code>{{ m.root }}</code>{% endif %}</label>
+            <input type="hidden" name="source_entry" value="{{ m.entry_id }}">
+            <input id="installation-source-{{ loop.index }}" name="source_space" required maxlength="64" pattern="[A-Za-z0-9_]{1,64}" autocomplete="off">
+          </div>
+          {% endfor %}
+        </fieldset>
+        {% endif %}
+        <div class="dw-confirm__select">
+          <label for="installation-transfer-rationale">Motivo</label>
+          <textarea id="installation-transfer-rationale" name="rationale" rows="2" required maxlength="500" class="catalog-installation__rationale"></textarea>
+        </div>
+        <input type="hidden" name="flow" value="{{ flow }}"><input type="hidden" name="pack" value="{{ pack }}"><input type="hidden" name="n" value="{{ n }}">
+        <input type="hidden" name="binding_event_id" value="{{ b.head or '' }}">
+        <div id="installation-transfer-error" aria-live="polite" data-installation-error></div>
+      </div>
+      <div class="dw-confirm__actions"><button type="button" class="btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button><button type="submit" class="btn-primary">Autorizar y transferir</button></div>
+    </form>
+  </dialog>
+  {% endif %}
+  {% if b.state == "BOUND" %}
+  <dialog class="dw-confirm" id="installation-unbind-dialog" aria-labelledby="installation-unbind-title">
+    <form hx-post="/catalog/flow/installation/unbind" hx-target="#catalog-installation" hx-swap="outerHTML">
+      <div class="dw-confirm__body">
+        <h2 class="dw-confirm__title" id="installation-unbind-title">Desvincular paquete</h2>
+        <p class="dw-confirm__msg">{{ model }} dejará de tener un paquete instalable asociado. La aprobación anterior se conserva en el historial (append-only).</p>
+        <div class="dw-confirm__select">
+          <label for="installation-unbind-rationale">Motivo</label>
+          <textarea id="installation-unbind-rationale" name="rationale" rows="2" required maxlength="500" class="catalog-installation__rationale"></textarea>
+        </div>
+        <input type="hidden" name="flow" value="{{ flow }}"><input type="hidden" name="pack" value="{{ pack }}"><input type="hidden" name="n" value="{{ n }}">
+        <input type="hidden" name="base_event_id" value="{{ b.head or '' }}">
+        <div id="installation-unbind-error" aria-live="polite" data-installation-error></div>
+      </div>
+      <div class="dw-confirm__actions"><button type="button" class="btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button><button type="submit" class="btn-primary">Desvincular</button></div>
+    </form>
+  </dialog>
+  {% endif %}
+  {% endif %}
+</section>
+</article>

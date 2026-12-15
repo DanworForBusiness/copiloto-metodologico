@@ -25,6 +25,10 @@
     {{ assessment_action(ah) }}
     {# Informe de Cliente (consolidado V1): `.support-link` hermano del assessment del flujo; carga en el MISMO slot y su "← Volver" regresa a este flujo. #}
     <a class="support-link" href="#" role="button" hx-get="/catalog/client/assessment?flow={{ entry_id|urlencode }}&pack={{ pack|urlencode }}" hx-target="#catalog-detail-slot" hx-swap="innerHTML" @click.prevent>Ver Informe de Cliente<span>↗</span></a>
+    {# Acceso directo a Instalación (APP_OWNER, cuando la sección 06 ya habilita instalar): el botón primario con ícono de las barras de selección. #}
+    {% set ia_ = install_action or ({"url": install_url, "label": "Instalar", "state": "none"} if install_url else none) %}
+    {% if ia_ %}<a class="{{ 'btn-secondary' if ia_.state == 'unavailable' else 'btn-primary' }} catalog-actionbar__install" href="{{ ia_.url }}" data-installation-quick="{{ ia_.state }}"{% if ia_.state == 'unavailable' %} title="No se pudo consultar el estado de la instalación. Abrila para reintentar."{% endif %}>
+      <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>{{ ia_.label }}</a>{% endif %}
   </div>
 </div>
 <section class="module-hero">
@@ -120,4 +124,6 @@
 </section>
 </article>
 {% endif %}
+{# Installation (incremento 1): vínculo ratificado · paquete accesible · derechos. Carga diferida (consulta VanHaus solo con vínculo vigente); sin URL no se ofrece. #}
+{% if installation_url %}{% set inst_num = (eval_num + 1) if ah else ((sections | length) + 1) %}<div hx-get="{{ installation_url }}&n={{ inst_num }}" hx-trigger="load" hx-swap="outerHTML" data-catalog-installation-slot></div>{% endif %}
 {% include "partials/catalog_feedback.html" %}

@@ -82,6 +82,8 @@ def governed_assessments_dir() -> Path:
 
 
 GOVERNED_UPDATE_REQUESTS_NAME = "governed-update-requests"
+# Referencias de la Instalación desde el Catálogo (refs/ y connections/): directorio persistido (ver PERSIST_PATHS).
+CATALOG_INSTALLATION_NAME = "catalog-installation"
 
 
 def governed_update_requests_dir() -> Path:
@@ -168,7 +170,11 @@ PERSIST_PATHS     = [p.strip() for p in _env(
     "operations/timenotes,"
     # Solicitudes de actualización del Assessment gobernado (governed-update-request/v1): registro AUTORITATIVO de solicitudes y revisiones
     # (no es telemetría). DEPLOYMENT: si DO define `SPACES_PERSIST_PATHS` explícito, SUMAR "governed-update-requests".
-    "governed-update-requests"
+    "governed-update-requests,"
+    # Instalación desde el Catálogo (sección 06): referencias NO secretas que deben sobrevivir al redeploy (qué iid abrió el Hub para cada
+    # modelo y con qué perfil/host se leyó el destino). Nunca secretos ni tokens. DEPLOYMENT: si DO define `SPACES_PERSIST_PATHS` explícito,
+    # SUMAR "catalog-installation"; sin eso el catálogo recurre al listado del servicio y la conexión se vuelve a elegir.
+    "catalog-installation"
 ).split(",") if p.strip()]
 # ── Modo de persistencia (DANWOR_PERSISTENCE) ────────────────────────────────────────────────────────────────────────────
 # Las credenciales SPACES_* dicen qué está DISPONIBLE, no qué está AUTORIZADO: tenerlas en un `.env` local NO debe habilitar restore/sync/escrituras contra el
@@ -229,6 +235,10 @@ VANHAUS_CLIENT_SECRET    = os.getenv("VANHAUS_CLIENT_SECRET", "").strip()
 # SOLO DESARROLLO (Hub local → servicio local): admite ADEMÁS http(s)://<loopback>:<puerto> como VANHAUS_API_BASE_URL. Se IGNORA salvo con
 # DANWOR_PERSISTENCE=local (protección contra loopback productivo). No es configuración productiva.
 VANHAUS_DEV_LOOPBACK_HTTP = os.getenv("VANHAUS_DEV_LOOPBACK_HTTP", "").strip()
+# Installation (sección 06 del Catálogo, solo APP_OWNER): API Key de APLICACIÓN ``vhk_…`` con alcance ``installation`` que emite el Control Plane de VanHaus.
+# Es OTRA credencial: la superficie ``/api/v1/governed/installation`` rechaza HTTP Basic (la credencial institucional Direct de arriba) con 401.
+# Mismo destino (``VANHAUS_API_BASE_URL``) y mismas protecciones del cliente. Ausente ⇒ Installation no configurado (sin camino LOCAL). Solo backend.
+VANHAUS_INSTALLATION_API_KEY = os.getenv("VANHAUS_INSTALLATION_API_KEY", "").strip()
 
 # LLM
 MODEL        = _env("OPENAI_MODEL", "gpt-4o-mini")

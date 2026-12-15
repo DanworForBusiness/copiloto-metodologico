@@ -1,0 +1,450 @@
+{# Instalación — recorrido guiado (sección 06, solo APP_OWNER + cliente autorizado). MISMA experiencia que el recorrido de referencia, con los
+   primitivos del Hub: 7 pasos numerados y plegables en orden FIJO (los que se leen del espacio quedan en su lugar «Tras elegir el espacio»),
+   badge de estado, guía superior, elecciones en tarjetas (`.option-card`), mapeo origen → destino en dos columnas, loader de procesos largos
+   y, al cierre, «Iniciar instalación» (revisar y aprobar el plan exacto antes de ejecutar). Todo sale de la vista del servicio.
+   Conexión: el formulario compartido del panel derecho (perfiles del cliente + «Conexión manual») a ancho completo; el secreto nunca vuelve. #}
+{% from "partials/assessment_report_macros.html" import info_parts %}
+{% from "partials/pager.html" import render_pager %}
+{% from "partials/datasphere_form_fields.html" import datasphere_connection_fields, ds_field %}
+{% set base = "/catalog/flow/installation" %}
+{% set self_url = base ~ "/run?flow=" ~ (flow|urlencode) ~ "&pack=" ~ (pack|urlencode) ~ "&n=" ~ n ~ ("&iid=" ~ (v.installation_id if v else held.iid) if (v or held) else "") ~ ("&back=" ~ (origin_url|urlencode) if origin_url else "") ~ ("&new=" ~ new_base if new_base and not v else "") %}
+{% set page_url_base = base ~ "/page?flow=" ~ (flow|urlencode) ~ "&pack=" ~ (pack|urlencode) ~ ("&back=" ~ (origin_url|urlencode) if origin_url else "") %}
+{% set review_url = self_url ~ "&review=1" %}
+{% set BADGE = {"DONE": ("green", "Resuelto"), "PENDING": ("amber", "Pendiente"), "BLOCKED": ("red", "Bloqueado"), "OPTIONAL": ("grey", "Opcional"), "LATER": ("grey", "Tras elegir el espacio")} %}
+{% set ACT = {"MAP": "Asignar a", "DECLARE_AVAILABLE": "Disponible en el destino", "SUBSTITUTE": "Sustituir", "REJECT": "Rechazar", "ADAPT": "Adaptar",
+              "EXCLUDE": "Excluir", "DEPENDENCIES_PRESENT": "Dependencias presentes", "INCLUDE": "Incluir en el alcance", "REUSE": "Reutilizar", "USE_SUFFIX": "Usar sufijo"} %}
+{% set STATE = state_labels %}{% set OPL = op_labels %}{% set FAM = family_labels %}{% set ATTN = attention_states %}{% set dur = duration %}
+{% set OUTCOME = {"COMPLETED": ("green", "Completada"), "INTERRUPTED": ("amber", "Pausada"), "STOPPED": ("amber", "Detenida"), "FAILED": ("red", "Fallida"), "INDETERMINATE": ("amber", "Indeterminada")} %}
+{% macro hidden(action) %}<input type="hidden" name="flow" value="{{ flow }}"><input type="hidden" name="pack" value="{{ pack }}"><input type="hidden" name="n" value="{{ n }}"><input type="hidden" name="action" value="{{ action }}">{% if v %}<input type="hidden" name="iid" value="{{ v.installation_id }}">{% elif new_base %}<input type="hidden" name="new_base" value="{{ new_base }}">{% endif %}{% endmacro %}
+{% macro form_open(pick=False) %}<form{% if pick %} data-pick-apply autocomplete="off"{% endif %} hx-post="{{ base }}/run" hx-target="#catalog-installation" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]" class="catalog-installation__form tool-tab-panel dsa-panel" data-installation-run-form>{% endmacro %}
+{#- Historial del modelo: MISMO formato que el Historial de Solicitudes (sección plegable + `dashboard-table`), una fila por instalación. -#}
+{% macro history_block() %}{% if past and past|length > 1 %}
+  <div class="dashboard-sections"><details class="dashboard-section" data-installation-history>
+    <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Instalaciones de este modelo</span><span class="dashboard-section__count">{{ past|length }} instalaciones</span></summary>
+    <div class="dashboard-section__body">
+      <div class="field-hint">Cada instalación es independiente: abrir una anterior no la modifica. Fechas en UTC.</div>
+      <div class="matrix-scroll"><table class="dashboard-table catalog-installation__history-table">
+        <colgroup><col style="width:22%"><col style="width:24%"><col style="width:20%"><col style="width:22%"><col style="width:12%"></colgroup>
+        <thead><tr><th class="left">Fecha</th><th class="left">Espacio de destino</th><th class="left">Paquete</th><th class="left">Estado</th><th class="left"></th></tr></thead>
+        <tbody>{% for h in past %}{% set ab = h.abandoned and h.state != "completed" %}
+          {% set tone = "grey" if ab else {"completed": "green", "running": "amber", "paused": "amber", "preparing": "grey", "attention": "red"}.get(h.state, "grey") %}
+          <tr data-installation-past="{{ h.iid }}"{% if h.current %} aria-current="true"{% endif %}>
+            <td class="left">{{ (h.created_at or "")[:16]|replace("T", " ") or "—" }}</td>
+            <td class="left">{{ h.space or "Sin elegir" }}{% if not h.in_scope and h.state != "unavailable" %} <span class="field-hint">· alcance anterior</span>{% endif %}</td>
+            <td class="left">{% if h.package_sha256 %}<code>{{ h.package_sha256[:12] }}</code>{% else %}—{% endif %}</td>
+            <td class="left"><span class="dashboard-status-badge dashboard-status-badge--{{ tone }}">{{ "Abandonada" if ab else {"completed": "Completada", "running": "En ejecución", "paused": "Pausada", "preparing": "En preparación", "attention": "Requiere revisión", "unavailable": "No disponible"}.get(h.state, h.state) }}</span></td>
+            <td class="left">{% if h.current %}<span class="field-hint" title="La que estás viendo">Actual</span>{% else %}<a class="assistant-ref" href="{{ page_url_base }}&iid={{ h.iid }}">Abrir</a>{% endif %}</td>
+          </tr>{% endfor %}</tbody>
+      </table></div>
+    </div></details></div>
+{% endif %}{% endmacro %}
+{#- Conexión: lo ya elegido acompaña a la instalación (perfil o datos no secretos); si no, el formulario compartido del panel derecho. -#}
+{% macro connection(note=True) %}
+  {% if conn.profile_id %}<input type="hidden" name="profile_id" value="{{ conn.profile_id }}" data-dw-profile-id><input type="hidden" name="graph_token" value="" data-dw-graph-field>
+    <p class="admin-help" data-installation-conn-ref>Usamos el mismo perfil de conexión con el que se leyó el destino.</p>
+  {% elif conn.host %}<input type="hidden" name="host" value="{{ conn.host }}"><input type="hidden" name="token_url" value="{{ conn.token_url }}"><input type="hidden" name="datasphere_client_id" value="{{ conn.client_id }}">
+    {% if secret_held %}{% if note %}<p class="admin-help" data-installation-conn-ref data-installation-secret-held>Usamos la misma conexión manual a <code>{{ conn.host }}</code>, vigente durante esta sesión: no hace falta volver a ingresar el Client Secret.</p>{% endif %}
+    {% else %}<div class="tree-picker"><p class="admin-help">Conexión manual a <code>{{ conn.host }}</code>. Ingresá el Client Secret: lo conservamos solo en memoria mientras dure esta sesión, sin guardarlo.</p>
+    {{ ds_field("dvi", "client_secret", "Client Secret", "password", "", first=True, field_name="datasphere_client_secret") }}</div>{% endif %}
+  {% else %}{% if v and (v.destination or {}).space %}<div class="callout callout--punch callout--feedback hc-notice--dismissible catalog-installation__reconnect" role="note" data-hc-dismissible data-installation-reconnect><div class="callout__body"><p>Seguís en la misma instalación (<code>{{ v.installation_id }}</code>); no se creó otra ni se perdió su historial. No tenemos a mano la conexión con la que se leyó el espacio <code>{{ v.destination.space }}</code> (por ejemplo, tras un reingreso o una actualización del Hub): elegí esa misma conexión. Con otra, el servicio no inicia la instalación y hay que volver a leer el destino.</p></div>
+    <button type="button" class="panel-close hc-notice-close" aria-label="Cerrar" data-hc-notice-close onclick="this.closest('[data-hc-dismissible]').remove()">×</button></div>{% endif %}
+    <div class="catalog-installation__conn">{{ datasphere_connection_fields("dvi", {}, profiles_url, manual_label="Conexión manual") }}</div>
+  {% endif %}
+{% endmacro %}
+{#- Tarjeta seleccionable (`.option-card`); sus campos van DENTRO y aparecen solo al elegirla. -#}
+{% macro tile(name, value, title, sub="", checked=False, disabled=False, fields="", tip="", preselected=False) %}
+  <div class="catalog-installation__tile{% if fields %} catalog-installation__tile--fields{% endif %}{% if disabled %} is-disabled{% endif %}">
+    <label class="option-card"><input type="radio" name="{{ name }}" value="{{ value }}"{% if checked or preselected %} checked{% endif %}{% if preselected %} data-preselected{% endif %}{% if disabled %} disabled{% endif %} required><span><strong>{{ title }}</strong>{% if sub %}<small>{{ sub }}</small>{% endif %}</span></label>
+    {% if tip %}<div class="chart-tooltip-anchor catalog-installation__tile-tip">{{ info_parts(title, [tip]) }}</div>{% endif %}
+    {% if fields %}<div class="catalog-installation__tile-fields">{{ fields }}<div class="admin-actions"><button type="submit" class="btn-primary">{{ "Usar" if value == "__OTHER__" else ("Confirmar" if name == "choice" else "Aplicar") }}</button></div></div>{% endif %}
+  </div>
+{% endmacro %}
+<article class="methodology catalog-detail" id="catalog-installation" data-catalog-installation data-installation-run>
+<section id="instalacion" aria-label="Instalación">
+  {% if block and not held %}<div class="callout callout--punch callout--feedback hc-notice--dismissible" role="status" data-hc-dismissible data-installation-block="{{ block.code }}">
+    <div class="callout__body"><p>{% if block.service %}<strong>Bloqueo del servicio de instalación</strong> · {% endif %}{{ block.text }} <span class="catalog-note__ev">Código: {{ block.code }}</span></p></div>
+    <button type="button" class="panel-close hc-notice-close" aria-label="Cerrar" data-hc-notice-close onclick="this.closest('[data-hc-dismissible]').remove()">×</button></div>{% endif %}
+  {% if notice %}<div class="callout callout--note callout--feedback hc-notice--dismissible" role="status" data-hc-dismissible data-installation-notice>
+    <div class="callout__body"><p>{{ notice.text }}</p></div>
+    <button type="button" class="panel-close hc-notice-close" aria-label="Cerrar" data-hc-notice-close onclick="this.closest('[data-hc-dismissible]').remove()">×</button></div>{% endif %}
+
+  {% set sim_dest = (v and ((v.destination or {}).kind == "SAP_SIMULATED" or (v.destination_inventory or {}).synthetic)) or (not v and simulated) %}
+  {% if held %}
+    {#- Indisponibilidad al leer una instalación conocida: estado conservado, sin polling ni otras acciones; reintento manual. -#}
+    <div class="callout callout--warn callout--feedback" role="status" data-installation-unavailable="{{ held.code }}"><div class="callout__body">
+      {% if held.code == "BODY_TOO_LARGE" %}<p>El servicio de instalación leyó esta instalación pero no pudo completar la respuesta: su registro comercial rechazó el tamaño de la vista. La instalación se conserva; si acabás de enviar un cambio (por ejemplo, el espacio), puede haber quedado guardado. No lo repitas: reintentá la lectura.</p>
+      {% else %}<p>No pudimos leer el estado de esta instalación: el servicio no respondió a tiempo o no está disponible. La instalación se conserva tal como estaba; no se creó ni se modificó nada.</p>{% endif %}
+      <p class="catalog-note__ev">Instalación <code>{{ held.iid }}</code> · {{ held.code }}{% if held.status %} · HTTP {{ held.status }}{% endif %}</p></div></div>
+    <div class="admin-actions catalog-installation__start"><button type="button" class="btn-primary" hx-get="{{ self_url }}" hx-target="#catalog-installation" hx-swap="outerHTML" data-installation-retry>Reintentar</button></div>
+  {% else %}
+  {% if sim_dest %}<div class="callout callout--warn callout--feedback" role="note" data-installation-simulated><div class="callout__body"><p><strong>Destino simulado.</strong> Las conexiones, objetos y carpetas del destino salen de un SAP simulado del entorno local: no son lecturas de tu tenant ni prueban que existan. Nada se instala en SAP real.</p></div></div>{% endif %}
+  {% if v %}{% set S0 = steps %}{% set cur0 = (S0.rows|selectattr("id", "equalto", S0.current)|first) if S0.current else none %}
+    {#- Contexto estable: destino y momento del recorrido (se actualiza con la sección; el título del modelo queda en la cabecera). -#}
+    <p class="catalog-installation__context" data-installation-context>
+      <span><span class="catalog-installation__context-k">Destino</span> <strong>{{ v.destination.space or "Sin elegir" }}</strong></span>
+      <span><span class="catalog-installation__context-k">Momento</span> <strong data-installation-moment="{{ stage.id }}">{% if stage.id == "running" %}Instalando{% elif stage.id == "result" %}Resultado{% elif stage.id == "refused" %}No se inició{% elif stage.id == "acquiring" %}Leyendo el destino{% elif review and S0.ready %}Revisión y aprobación{% elif cur0 %}Paso {{ cur0.n }} de {{ S0.rows|length }} · {{ cur0.title }}{% elif S0.ready %}Listo para revisar el plan{% else %}Recorrido{% endif %}</strong></span>
+      {% if v.scope and v.scope.preset %}<span><span class="catalog-installation__context-k">Alcance</span> <strong>{{ scope_label.get(v.scope.preset, "Selección propia") }}</strong></span>{% endif %}
+      {% set psha = ((v.plan or {}).inputs or {}).package_sha256 %}{% if psha %}<span title="Huella del paquete con el que se armó esta instalación"><span class="catalog-installation__context-k">Paquete</span> <strong><code>{{ psha[:12] }}</code></strong></span>{% endif %}
+    </p>
+    {% set can_abandon = not foreign and not (stage.id == "result" and (stage.last or {}).outcome == "COMPLETED") %}
+    {% if can_abandon %}{% set running = stage.id == "running" %}
+    <dialog class="dw-confirm" id="installation-abandon-dialog" aria-labelledby="installation-abandon-title">
+      {{ form_open() }}{{ hidden("abandon") }}
+        <div class="dw-confirm__body">
+          <h2 class="dw-confirm__title" id="installation-abandon-title">Abandonar instalación</h2>
+          {% if running %}<p class="dw-confirm__msg">La instalación se está ejecutando. Primero pedimos la pausa segura: se completa la operación en curso y se detiene. Cuando el servicio confirme que se detuvo, vas a poder abandonarla e iniciar otra.</p>
+          {% else %}<p class="dw-confirm__msg">Salís de esta instalación y podés iniciar otra. Queda en el historial con su registro.</p>{% endif %}
+          <p class="dw-confirm__hint">Abandonar no elimina objetos en SAP ni revierte operaciones ya hechas. La nueva instalación vuelve a leer el destino: si encuentra objetos existentes, el servicio lo indica y decidís cómo seguir; nada se sobrescribe ni se limpia automáticamente.</p>
+          {% if running %}{{ connection() }}{% endif %}
+          <div id="installation-abandon-error" aria-live="polite" data-installation-error></div>
+        </div>
+        <div class="dw-confirm__actions"><button type="button" class="btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button><button type="submit" class="btn-primary" data-busy-label="{{ 'Pausando…' if running else 'Abandonando…' }}">{{ "Pausar" if running else "Abandonar" }}</button></div>
+      </form>
+    </dialog>
+    {% endif %}
+    {% if foreign %}<div class="callout callout--note callout--feedback" role="note" data-installation-foreign><div class="callout__body"><p>Esta es una instalación anterior de este modelo, hecha con un alcance que ya no está vigente. La podés consultar; para instalar el alcance actual usá «Nueva instalación».</p></div></div>{% endif %}
+  {% elif new_base %}
+    <div class="callout callout--note callout--feedback hc-notice--dismissible" role="note" data-hc-dismissible data-installation-new><div class="callout__body"><p><strong>Nueva instalación.</strong> Se crea una instalación nueva e independiente: no sobrescribe ni actualiza la anterior, que sigue disponible en el historial. <a class="assistant-ref" href="{{ page_url_base }}&iid={{ new_base }}" data-installation-new-cancel>Volver a la instalación anterior</a></p></div>
+      <button type="button" class="panel-close hc-notice-close" aria-label="Cerrar" data-hc-notice-close onclick="this.closest('[data-hc-dismissible]').remove()">×</button></div>
+  {% endif %}
+  {% if not configured %}<p>El Hub no tiene configurado el servicio de instalación.</p>
+  {% elif not v and not package %}<p>No hay un paquete transferido bajo el alcance aprobado de este modelo. Transferilo desde la sección Instalación del Catálogo.</p>
+  {% elif stage.id == "refused" %}
+    {#- Ejecución rechazada antes de iniciarse: el rechazo REAL con su código; sin volver al plan ni ofrecer otra ejecución. -#}
+    <div class="callout callout--punch callout--feedback" role="alert" data-installation-refused="{{ stage.code }}"><div class="callout__body">
+      <p><strong>La instalación no se inició.</strong> El servicio rechazó la ejecución ({{ stage.code }}){% if stage.at %} · {{ stage.at[:19]|replace("T", " ") }} UTC{% endif %}. No se creó ninguna ejecución y no se aplicó ningún cambio en el destino.</p>
+      {% if stage.text %}<p>{{ stage.text }}</p>{% endif %}
+      <p class="catalog-note__ev">Instalación <code>{{ v.installation_id }}</code> · espacio <code>{{ v.destination.space }}</code></p></div></div>
+    {{ form_open() }}{{ hidden("inventory") }}
+      <div class="catalog-installation__plan-conn">{{ connection() }}</div>
+      <div class="admin-actions catalog-installation__start"><button type="submit" class="btn-primary" data-installation-reread>Volver a leer el espacio</button></div></form>
+  {% elif stage.id in ("running", "result") %}
+    {#- Ejecución y resultado: UNA misma experiencia (reemplaza a los pasos; el plan aprobado ya no admite cambios). Datos del servicio tal cual. -#}
+    {% macro op_line(op, show_object=False) -%}
+      {%- set sl = STATE.get(op.state, ("grey", op.state)) -%}
+      <li class="catalog-installation__op"><span class="catalog-installation__op-what"><strong>{{ OPL.get(op.kind, op.kind) }}</strong>{% if show_object %} <span class="catalog-note__ev">· {% if op.object %}{{ op.object }}{% else %}Operación global{% endif %}</span>{% endif %}</span>
+        <span class="catalog-installation__op-state">{% if op.duration_ms is not none and op.duration_ms is defined %}<span class="catalog-note__ev">{{ dur(op.duration_ms) }}</span> {% endif %}<span class="dashboard-status-badge dashboard-status-badge--{{ sl[0] }}">{{ sl[1] }}</span></span>
+        {% if op.reconciled %}<span class="catalog-note__ev catalog-installation__op-note">Reconciliada al retomar ({{ op.reconciled }})</span>{% endif %}
+        {% if op.sap_error or (op.code and op.state != "SUCCEEDED") %}{% set e = op.sap_error or {} %}<span class="catalog-installation__op-note" data-installation-op-error>{% if e.message %}<strong>SAP:</strong> {{ e.message }} {% endif %}<span class="catalog-note__ev">{% if e.http_status %}HTTP {{ e.http_status }} · {% endif %}{{ e.message_code or op.code }}{% if e.correlation_id %} · correlación {{ e.correlation_id }}{% endif %}</span></span>{% endif %}</li>
+    {%- endmacro %}
+    {% if stage.id == "running" %}{% set op = stage.op %}{% set L = run or {} %}
+      <div hx-get="{{ self_url }}" hx-trigger="every 2s" hx-target="#catalog-installation" hx-swap="outerHTML" data-installation-progress data-installation-running>
+        {#- Seguimiento con los primitivos del Hub: loader `.section-analysis-loading` + barra `.progress` (acento de procesamiento, tokens de tema). -#}
+        <div class="catalog-installation__running" role="status">
+          <p class="section-analysis-loading"><span class="section-analysis-spinner" id="installation-running-spinner" hx-preserve></span><span class="section-analysis-loading-copy"><strong>{{ "Instalando" if op.kind == "EXECUTE" else "Reanudando" }}</strong> · {{ L.done if L else op.progress.done }} de {{ L.total if L else op.progress.total }} operaciones{% if L.elapsed %} · {{ L.elapsed }}{% endif %}</span></p>
+          {% set p_total = (L.total if L else op.progress.total) or 1 %}{% set p_done = (L.done if L else op.progress.done) or 0 %}
+          <div class="progress" role="progressbar" aria-label="Avance de la instalación" aria-valuemin="0" aria-valuemax="{{ p_total }}" aria-valuenow="{{ p_done }}"><span style="width:{{ ((p_done * 100 / p_total)|round(1)) }}%"></span></div>
+          <p class="admin-help">Podés salir de esta pantalla: la instalación sigue y queda registrada. Al volver, ves su avance o su resultado.</p></div>
+        {% if L.recent %}<span class="admin-result-title catalog-installation__group-title">Últimas operaciones</span>
+          <ul class="catalog-installation__ops">{% for r in L.recent %}
+            {%- set sl = STATE.get(r.state, ("grey", r.state)) -%}
+            <li class="catalog-installation__op"><span class="catalog-installation__op-what"><strong>{{ r.label }}</strong> <span class="catalog-note__ev">· {% if r.object and r.object != "*" %}{{ r.object }}{% else %}Operación global{% endif %}</span></span>
+              <span class="catalog-installation__op-state"><span class="dashboard-status-badge dashboard-status-badge--{{ sl[0] }}">{{ sl[1] }}</span></span></li>{% endfor %}</ul>{% endif %}
+      </div>
+      {% if v.stop_request %}<p class="admin-help">Pausa solicitada: se completa la operación en curso y se detiene de forma segura.</p>
+      {% else %}{{ form_open() }}{{ hidden("stop") }}<div class="admin-actions catalog-installation__start"><button type="submit" class="btn-secondary">Pausar</button></div></form>{% endif %}
+    {% else %}{% set R = run %}{% set last = stage.last %}
+      {% set tone = "success" if R.done else ("punch" if R.label[0] == "red" else "warn") %}
+      <div class="callout callout--{{ tone }} callout--feedback" role="status" data-installation-result="{{ R.outcome }}"><div class="callout__body">
+        <p><strong>{{ R.label[1] }}</strong>{% if R.space %} en el espacio <strong>{{ R.space }}</strong>{% endif %}{% if R.executed_at %} · {{ R.executed_at[:16]|replace("T", " ") }} UTC{% endif %}.</p>
+        <div class="catalog-installation__summary-row"><div class="catalog-installation__summary-lead">
+        {% if R.done %}<p>Se crearon y verificaron {{ R.objects }} objetos ({{ R.ops }} operaciones){% if R.x.attempt and R.x.attempt > 1 %} en el intento {{ R.x.attempt }}{% endif %}.</p>
+        {% else %}<p>Se completaron {{ R.ok }} de {{ R.ops }} operaciones{% if R.attention %}; {{ R.attention }} objeto{{ "s requieren" if R.attention != 1 else " requiere" }} atención y se muestra{{ "n" if R.attention != 1 }} primero{% endif %}.{% if R.resumable %} Al reanudar, primero se reconcilia lo aplicado y después continúa: nada se repite ni se duplica.{% endif %}</p>{% endif %}
+        {% if R.reconciled %}<p class="admin-help">{{ R.reconciled }} operaci{{ "ones ya aplicadas se reconciliaron" if R.reconciled != 1 else "ón ya aplicada se reconcilió" }} antes de continuar; ninguna se duplicó.</p>{% endif %}
+        </div>
+        {% if R.metrics or (R.by_state|length > 1) or v.consumption %}<ul class="catalog-installation__done catalog-installation__summary" data-installation-facts>
+          {% for lbl, val in R.metrics %}<li><span>{{ "Tiempo de operaciones" if lbl == "Operaciones" else lbl }}</span><strong>{{ val }}</strong></li>{% endfor %}
+          {% if R.by_state|length > 1 %}<li><span>Objetos por estado</span><strong>{% for st_, c in R.by_state.items() %}{{ STATE.get(st_, ("", st_))[1] }} {{ c }}{{ " · " if not loop.last }}{% endfor %}</strong></li>{% endif %}
+          {% if v.consumption %}<li><span>Medición</span><strong>{{ {"CONSUMED": "Consumida", "RESERVED": "Reservada", "RELEASED": "Liberada"}.get(v.consumption.state, v.consumption.state) }}</strong></li>{% endif %}
+        </ul>{% endif %}</div>
+      </div></div>
+      {% if R.resumable and R.x.last is not sameas false %}{{ form_open() }}{{ hidden("resume") }}<input type="hidden" name="eid" value="{{ last.execution_id }}">
+        <div class="catalog-installation__plan-conn">{{ connection() }}</div>
+        <div class="admin-actions catalog-installation__start"><button type="submit" class="btn-primary tool-primary">Reanudar</button></div></form>{% endif %}
+      {% if R.not_requested %}<p class="catalog-installation__notreq" data-installation-next>No solicitado en esta instalación: {{ R.not_requested|join(", ") }}.</p>{% endif %}
+
+      {#- Resultado por artefacto lógico (el servicio agrupa cada tabla con su _Delta) · alternativa por operaciones, en orden de ejecución. -#}
+      {% set rurl = self_url ~ "&rows=" ~ R.page.page_size %}
+      <div class="dashboard-sections catalog-installation__result"><details class="dashboard-section" open data-installation-result-view="{{ R.mode }}">
+        <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Resultado por objeto</span><span class="dashboard-section__count">{{ R.objects }}</span></summary>
+        <div class="dashboard-section__body">
+        <nav class="experience-tabs" aria-label="Vista del resultado">
+          <button type="button" class="{{ 'is-active' if R.mode == 'artifacts' }}" hx-get="{{ rurl }}&view=artifacts" hx-target="#catalog-installation" hx-swap="outerHTML" aria-pressed="{{ 'true' if R.mode == 'artifacts' else 'false' }}">Artefactos <span class="catalog-note__ev">{{ R.objects }}</span></button>
+          <button type="button" class="{{ 'is-active' if R.mode == 'operations' }}" hx-get="{{ rurl }}&view=operations" hx-target="#catalog-installation" hx-swap="outerHTML" aria-pressed="{{ 'true' if R.mode == 'operations' else 'false' }}">Operaciones <span class="catalog-note__ev">{{ R.ops }}</span></button>
+        </nav>
+        {% if R.mode == "artifacts" %}
+          <div class="dashboard-sections" data-installation-artifacts>
+          {% for o in R.page["items"] %}{% set sl = STATE.get(o.state, ("grey", o.state)) %}
+            <details class="dashboard-section" data-artifact="{{ o.object }}" data-artifact-state="{{ o.state }}"{% if o.state in ATTN %} open{% endif %}>
+              <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span>
+                <span class="dashboard-section__title"><code class="catalog-installation__obj">{{ o.object }}</code> <span class="catalog-note__ev">{{ FAM.get(o.family, o.family) }}</span></span>
+                <span class="dashboard-section__count">{% if o.reconciled %}<span class="catalog-note__ev">Con reconciliación</span> {% endif %}<span class="dashboard-status-badge dashboard-status-badge--{{ sl[0] }}">{{ sl[1] }}</span></span></summary>
+              <div class="dashboard-section__body"><p class="catalog-note__ev">{{ o.operations|length }} operaciones</p><ol class="catalog-installation__ops">{% for op in o.operations %}{{ op_line(op) }}{% endfor %}</ol></div>
+            </details>
+          {% endfor %}</div>
+        {% else %}
+          <ol class="catalog-installation__ops catalog-installation__ops--flat" data-installation-operations>{% for op in R.page["items"] %}{{ op_line(op, True) }}{% endfor %}</ol>
+        {% endif %}
+        {{ render_pager(R.page, "#catalog-installation", "Paginación del resultado", ("Artefactos" if R.mode == "artifacts" else "Operaciones") ~ " por página") }}
+        </div></details></div>
+
+      {{ history_block() }}
+      {#- Detalle técnico: identificadores, etapas, ubicación y registro de custodia (trazabilidad), fuera del contenido principal. -#}
+      <div class="dashboard-sections"><details class="dashboard-section" data-installation-technical>
+        <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Detalle técnico</span><span class="dashboard-section__count">{{ R.dims|length }} etapas</span></summary>
+        <div class="dashboard-section__body">
+          <ul class="catalog-installation__done">
+            <li><strong>Instalación</strong><span><code>{{ v.installation_id }}</code></span></li>
+            <li><strong>Ejecución</strong><span><code>{{ last.execution_id }}</code> · intento {{ R.x.attempt or 1 }}{% if R.x.previous_execution_id %} · reanuda <code>{{ R.x.previous_execution_id }}</code>{% endif %}</span></li>
+            {% for lbl, val in R.metrics %}<li><strong>{{ lbl }}</strong><span>{{ val }}</span></li>{% endfor %}
+            {% if R.location %}<li><strong>Ubicación</strong><span>{{ (R.location.requested or {}).requested_path or (R.location.requested or {}).technical_name or "Raíz del espacio" }} · {{ STATE.get(R.location.state, ("", R.location.state))[1] }}</span></li>{% endif %}
+          </ul>
+          {% if R.dims %}<table class="admin-table catalog-installation__dims"><thead><tr><th>Etapa</th><th>Estado</th></tr></thead><tbody>
+            {% for lbl, s in R.dims %}{% set sl = STATE.get(s, ("grey", s)) %}<tr><td>{{ lbl }}</td><td><span class="dashboard-status-badge dashboard-status-badge--{{ sl[0] }}">{{ sl[1] }}</span></td></tr>{% endfor %}</tbody></table>{% endif %}
+          {% if R.journal %}<details class="dashboard-section"><summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Registro de custodia <span class="catalog-note__ev">· cada operación que modifica el destino se registra antes (→) y después (✓)</span></span><span class="dashboard-section__count">{{ R.journal|length }}</span></summary>
+            <div class="dashboard-section__body"><pre class="catalog-installation__journal">{% for j in R.journal %}{{ j.entry }}  {% if j.phase == "INTENT" %}→ {{ OPL.get(j.kind, j.kind) }}  {{ j.object or "" }}{% else %}✓ {{ STATE.get(j.state, ("", j.state))[1] }}{% endif %}
+{% endfor %}</pre></div></details>{% endif %}
+        </div></details></div>
+    {% endif %}
+  {% else %}
+    {% set S = steps %}{% set cur = (S.rows|selectattr("id", "equalto", S.current)|first) if S.current else none %}
+  {% if review and S.ready %}{% set plan = v.plan %}{% set ops = v.operations %}
+    {#- Revisión y aprobación: pantalla PROPIA (como el Workspace), sin los pasos. UNA aprobación explícita del plan exacto y un solo botón. -#}
+    {% if v.approval and v.approval.state == "INVALIDATED" %}<div class="callout callout--warn callout--feedback" role="status" data-approval-invalidated><div class="callout__body"><p>La aprobación anterior quedó sin efecto porque el plan cambió. Revisalo y aprobalo de nuevo.</p></div></div>{% endif %}
+    <div data-installation-review>
+      <p class="admin-result-title">Revisión y aprobación</p>
+      {{ form_open() }}{{ hidden("approve_run") }}<input type="hidden" name="plan_sha256" value="{{ plan.integrity.plan_sha256 }}">
+        <div class="callout callout--punch catalog-installation__plan" data-installation-plan><div class="callout__body">
+          <p>Estás por iniciar la instalación del modelo. Es importante que ratifiques el plan de instalación que se va a ejecutar.</p>
+          <p>Se crean {{ v.package.artifacts }} objetos con {{ ops.mutative }} operaciones que modifican el destino{% if ops.by_kind %} <span class="catalog-note__ev">({% for k, c in ops.by_kind.items() %}{{ k }} {{ c }}{{ " · " if not loop.last }}{% endfor %})</span>{% endif %} · espacio <code>{{ v.destination.space }}</code> · huella <code>{{ plan.integrity.plan_sha256[:16] }}</code></p>
+          {% if v.approval and v.approval.state == "VALID" %}<p>El plan ya está aprobado.</p>
+          {% else %}<label class="dashboard-checkbox-option"><input type="checkbox" required data-installation-consent onchange="this.form.querySelector('[data-installation-approve]').disabled = !this.checked"><span>Ratifico y apruebo el plan <code>{{ plan.integrity.plan_sha256[:12] }}</code> de instalación para el espacio <code>{{ v.destination.space }}</code>.</span></label>{% endif %}
+        </div></div>
+        <div class="catalog-installation__plan-conn">
+        {{ connection() }}
+        </div>
+        <div class="admin-actions catalog-installation__start">
+          <a class="btn-secondary" href="#" role="button" hx-get="{{ self_url }}" hx-target="#catalog-installation" hx-swap="outerHTML" @click.prevent data-installation-back-plan>Volver a la instalación</a>
+          <button type="submit" class="btn-primary" data-installation-approve{% if not (v.approval and v.approval.state == "VALID") %} disabled{% endif %}>{{ "Iniciar instalación" if v.approval and v.approval.state == "VALID" else "Aprobar e iniciar instalación" }}</button>
+        </div></form>
+    </div>
+  {% else %}
+    {% if v and v.approval and v.approval.state == "INVALIDATED" %}<div class="callout callout--warn callout--feedback" role="status" data-approval-invalidated><div class="callout__body"><p>La aprobación anterior quedó sin efecto porque el plan cambió. Revisalo y aprobalo de nuevo.</p></div></div>{% endif %}
+    {#- Guía superior: cuántos pasos faltan y por dónde seguir. -#}
+    {% if stage.id == "acquiring" %}
+      <div hx-get="{{ self_url }}" hx-trigger="every 2s" hx-target="#catalog-installation" hx-swap="outerHTML" data-installation-progress>
+        <p class="section-analysis-loading"><span class="section-analysis-spinner"></span><span class="section-analysis-loading-copy">Leyendo el destino con tu conexión: conexiones, objetos y carpetas del espacio…</span></p></div>
+    {% elif cur %}
+      <div class="callout callout--note callout--feedback" role="status" data-installation-guide><div class="callout__body"><p>{% if S.left > 1 %}Faltan {{ S.left }} pasos. Seguí por: {{ cur.title }}.{% else %}Falta un paso: {{ cur.title }}.{% endif %}
+        <a class="assistant-ref" href="#paso-{{ cur.id }}" onclick="document.getElementById('paso-{{ cur.id }}').open = true">Ir a {{ cur.title }}</a></p></div></div>
+    {% elif stage.id == "blocked" %}
+      {#- El servicio no declara el plan listo para aprobar aunque no queden decisiones: se dice por qué, con su fase y motivos, nunca en silencio. -#}
+      {% set PHASE_TEXT = {
+        "NOT_EXECUTABLE": "Las decisiones están resueltas, pero el servicio no puede derivar las operaciones de este plan en este destino, así que no se puede aprobar.",
+        "RECONSTRUCTIVE_INSUFFICIENT": "Al servicio le falta evidencia del destino para completar el plan de algunos objetos.",
+        "BLOCKED_BY_REJECTION": "Rechazaste una decisión que el plan necesita: revisala para poder continuar.",
+        "CONDITIONED": "El servicio todavía no declara el plan listo para aprobar: quedan condiciones del plan sin cumplir en este destino.",
+        "PACKAGE_REJECTED": "El servicio no pudo componer el paquete para esta selección.",
+      } %}
+      <div class="callout callout--warn callout--feedback" role="status" data-installation-guide data-installation-blocked="{{ stage.phase or '' }}"><div class="callout__body">
+        <p><strong>El plan no está listo para aprobar.</strong> {{ PHASE_TEXT.get(stage.phase, "El servicio no declara el plan listo para aprobar.") }}
+          <span class="catalog-note__ev">Fase: {{ stage.phase or "sin informar" }}{% if (v.guide or {}).code %} · Código: {{ v.guide.code }}{% endif %}</span></p>
+        {% if stage.reasons %}<ul class="catalog-installation__reasons">{% for r in stage.reasons %}<li><code>{{ r }}</code></li>{% endfor %}</ul>{% endif %}
+      </div></div>
+    {% elif S.ready %}
+      <div class="callout callout--success callout--feedback" role="status" data-installation-guide><div class="callout__body"><p>Todo resuelto. <a class="assistant-ref" href="#" role="button" hx-get="{{ review_url }}" hx-target="#catalog-installation" hx-swap="outerHTML" @click.prevent>Iniciar instalación</a> para revisar el plan exacto y aprobarlo.</p></div></div>
+    {% endif %}
+
+    <div class="dashboard-sections" data-installation-steps>
+    {% for st in S.rows %}{% set empty = st.id in ("connections", "sources", "orchestration") and st.status == "DONE" and not st.decisions %}
+    {#- Sin decisiones del servicio: no es «Resuelto» (nada se resolvió); se dice tal cual, en gris. -#}
+    {% set bd = ("grey", "Sin decisiones") if empty else BADGE[st.status] %}
+      <details class="dashboard-section" id="paso-{{ st.id }}" data-step="{{ st.id }}" data-step-state="{{ st.status }}"{% if st.id == S.current or st.id == focus_step %} open{% endif %}>
+        <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span>
+          <span class="dashboard-section__title">{{ st.n }} · {{ st.title }}{% if st.summary and not empty %} <span class="catalog-note__ev">· {{ st.summary }}</span>{% endif %}</span>
+          <span class="dashboard-section__count"><span class="dashboard-status-badge dashboard-status-badge--{{ bd[0] }}">{{ bd[1] }}{% if st.status == "PENDING" and st.pending %} · {{ st.pending }}{% endif %}</span></span></summary>
+        <div class="dashboard-section__body">
+        {% if st.status == "LATER" %}<p class="admin-help">Se completa cuando elijas el espacio de destino: se lee desde ahí.</p>
+        {% else %}{% if st.lead and not (st.id == "space" and spaces is none) %}<p class="admin-help">{{ st.lead }}{% if st.id == "scope" and v %} <span class="chart-tooltip-anchor catalog-installation__lead-tip">{{ info_parts("Paquete aprobado", ["Paquete aprobado: " ~ v.supply.label, "Suministro " ~ v.supply.supply ~ ((" · raíz " ~ v.supply.root) if v.supply.root else ""), "Es el límite de lo que se puede instalar: dentro de él elegís qué parte y el servicio valida la selección."]) }}</span>{% endif %}</p>{% endif %}{# conectar: solo su texto; la bajada de elegir espacio va con el mapeo #}
+
+        {%- if st.id == "scope" -%}
+          {% if v %}{% set sc = v.scope %}
+            {% if v.package.status and v.package.status != "BUILT" %}<div class="callout callout--warn callout--feedback" role="note" data-scope-blocked><div class="callout__body"><p>El servicio no puede componer esta selección{% if v.package.code %} <span class="catalog-note__ev">· Código: {{ v.package.code }}</span>{% endif %}. Elegí otra opción o ajustá los objetos.</p></div></div>{% endif %}
+            {#- Presets: los que el servicio declara disponibles para este paquete. -#}
+            {{ form_open(True) }}{{ hidden("scope") }}<div class="option-list catalog-installation__tiles" data-scope-presets>
+              {% for p in sc.presets if p.available %}
+                {{ tile("preset", p.id, scope_label[p.id], (scope_sub.get(p.id, "") ~ " · " ~ p.count ~ " objetos"), checked=sc.preset == p.id, disabled=v.locked) }}
+              {% endfor %}
+            </div>
+            {% if sc.preset == "ORCHESTRATION_ONLY" %}<p class="admin-help">Los objetos de datos que estos procesos cargan no se agregan solos: el paso «Fuentes de datos» te muestra su situación.</p>{% endif %}
+            {% if not v.locked %}{% endif %}</form>
+            {#- Selección propia: objeto por objeto; el cierre de dependencias lo agrega el servicio y se informa por fila. -#}
+            <div class="dashboard-sections"><details class="dashboard-section" data-scope-custom{% if sc.preset == "CUSTOM" %} open{% endif %}>
+              <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Personalizar objetos <span class="catalog-note__ev">· Elegí objeto por objeto; el plan se recompone al aplicar.</span></span><span class="dashboard-section__count">{{ sc.artifacts|selectattr("seleccionado")|list|length }} de {{ sc.artifacts|length }}</span></summary>
+              <div class="dashboard-section__body">{{ form_open() }}{{ hidden("scope") }}
+                <table class="admin-table"><thead><tr><th class="hc-select-col">Incluir</th><th>Objeto</th><th>Tipo</th><th>Nota</th></tr></thead><tbody>
+                {% for a in sc.artifacts %}<tr{% if a.seleccionado %} class="is-selected"{% endif %}>
+                  <td class="hc-select-col">{% if a.companion %}<span class="catalog-note__ev">—</span>{% else %}<input type="checkbox" name="items" value="{{ a.artefacto }}" aria-label="Incluir {{ a.artefacto }}"{% if a.seleccionado %} checked{% endif %}{% if v.locked %} disabled{% endif %}>{% endif %}</td>
+                  <td><code>{{ a.artefacto }}</code></td><td>{{ a.familia }}</td>
+                  <td class="catalog-note__ev">{% if a.companion %}Acompaña a su tabla{% elif a.incorporado_por_cierre %}Agregado porque otro objeto lo necesita{% elif v.plan and not a.en_plan %}Fuera del alcance{% endif %}</td></tr>{% endfor %}
+                </tbody></table>
+                {% if not v.locked %}<div class="admin-actions"><button type="submit" class="btn-primary">Aplicar selección</button></div>{% endif %}</form></div></details></div>
+            {#- Identidad técnica en el destino. -#}
+            {% set nm = v.destination.naming or "SUFFIX" %}
+            <span class="admin-result-title catalog-installation__group-title">Nombres técnicos en el destino</span>
+            {{ form_open(True) }}{{ hidden("naming") }}<div class="option-list catalog-installation__tiles" data-scope-naming>
+              {{ tile("naming", "ORIGINAL", "Nombres originales", "Los del modelo, sin sufijos. Una colisión se resuelve explícitamente.", checked=nm == "ORIGINAL", disabled=v.locked) }}
+              {{ tile("naming", "SUFFIX", "Con sufijo", "Cada nombre lleva el sufijo " ~ v.destination.suffix ~ ": conviven con objetos existentes.", checked=nm == "SUFFIX", disabled=v.locked) }}
+            </div>{% if not v.locked %}{% endif %}</form>
+          {% else %}<p><strong>{{ package.label }}</strong> · <code>{{ package.supply_id }}</code>{% if package.root %} · raíz <code>{{ package.root }}</code>{% endif %}</p>
+            {% if package.received is sameas false %}<p class="admin-help">El paquete todavía no figura como recibido por el servicio de instalación. Reintentá la transferencia desde el Catálogo.</p>{% endif %}{% endif %}
+
+        {%- elif st.id == "space" -%}
+          {% set origin_space = (v.destination.space_choice.origin if v and v.destination.space_choice else package.space if package else none) %}
+          {% set chosen = v.destination.space if v else none %}
+          {% if v and v.inventory and v.inventory.state == "FAILED" %}
+            {{ form_open() }}{{ hidden("inventory") }}<p class="admin-help" data-installation-space-failed>Elegiste <code>{{ chosen }}</code>, pero todavía no es un destino confirmado: no se pudo leer con tu conexión{% if v.inventory.code %} <span class="catalog-note__ev">· Código: {{ v.inventory.code }}</span>{% endif %}. Reintentá la lectura o usá «Cambiar espacio» para elegir otro: se conservan esta instalación y su conexión, y lo leído del espacio anterior deja de valer.</p>
+              {{ connection(note=False) }}<div class="admin-actions"><button type="submit" class="btn-secondary">Reintentar lectura</button></div></form>
+          {% endif %}
+          {% if not v and package and "received" in package and package.received is not sameas true %}
+            {#- Sin el paquete en el servicio no hay instalación que crear: ni conexión ni espacios (crear solo podría fallar). -#}
+            {% if package.received is none %}<p class="admin-help" data-installation-not-received="UNKNOWN">No se pudo confirmar si el servicio de instalación recibió este paquete. Volvé a intentarlo cuando el servicio responda; mientras tanto no se crea ninguna instalación.</p>
+            {% else %}<p class="admin-help" data-installation-not-received>El servicio de instalación todavía no tiene este paquete. Reintentá la transferencia desde el Catálogo; después vas a poder elegir el espacio de destino.</p>{% endif %}
+          {% elif spaces is none %}
+            {#- Sin lectura de espacios todavía: el formulario de conexión (o la conexión ya elegida) para leerlos con tus credenciales. -#}
+            <p class="admin-help">Elegí el espacio de destino de tu tenant: las conexiones, las fuentes y los objetos existentes se leen ahí con tus credenciales, y la aprobación queda ligada a ese espacio exacto.{% if chosen %} <span class="chart-tooltip-anchor catalog-installation__lead-tip">{{ info_parts("Espacio elegido", ["Espacio elegido: " ~ chosen ~ ".", "Para cambiarlo, leé los espacios de tu tenant."]) }}</span>{% endif %}</p>
+            {% set swap_conn = v and (conn.profile_id or conn.host) and request.query_params.get("conn_change") == "space" %}
+            {{ form_open() }}{{ hidden("spaces") }}<div class="catalog-installation__connect">
+              {% if swap_conn %}<input type="hidden" name="conn_change" value="1"><p class="admin-help" data-installation-change-conn>Con otra conexión se vuelven a leer los espacios; seguís en la misma instalación y lo leído con la conexión anterior deja de valer.</p>
+                <div class="catalog-installation__conn">{{ datasphere_connection_fields("dvs", {}, profiles_url, manual_label="Conexión manual") }}</div>
+              {% else %}{{ connection() }}{% endif %}
+              {#- Acciones del destino en UNA fila (mismo par secundario + primario del Hub que «Carga masiva» / «Cargar CV»); la explicación va en tooltip. -#}
+              <div class="admin-actions catalog-installation__space-actions">
+                {% if swap_conn %}<a class="btn-secondary" href="#" role="button" hx-get="{{ self_url }}" hx-target="#catalog-installation" hx-swap="outerHTML" @click.prevent>Seguir con la conexión actual</a>
+                {% elif v and (conn.profile_id or conn.host) %}<a class="btn-secondary chart-tooltip-anchor" href="#" role="button" hx-get="{{ self_url }}&conn_change=space" hx-target="#catalog-installation" hx-swap="outerHTML" @click.prevent data-installation-change-conn-link aria-describedby="installation-conn-tip">Cambiar conexión<span class="chart-tooltip" id="installation-conn-tip" role="tooltip"><p>Se vuelven a leer los espacios con la nueva conexión.</p></span></a>{% endif %}
+                <button type="submit" class="btn-primary{% if chosen %} chart-tooltip-anchor{% endif %}" data-installation-read-spaces{% if chosen %} aria-describedby="installation-space-tip"{% endif %}>{{ "Cambiar espacio" if chosen else "Conectar y leer espacios" }}{% if chosen %}<span class="chart-tooltip" id="installation-space-tip" role="tooltip"><p>Se vuelven a ofrecer los espacios disponibles con la conexión seleccionada.</p></span>{% endif %}</button>
+              </div>
+            </div></form>
+          {% else %}
+            {{ form_open(True) }}{{ hidden("space" if v else "create") }}{% if not v %}<input type="hidden" name="supply_id" value="{{ package.supply_id }}">{% endif %}
+              <div class="catalog-installation__map">
+                <div><span class="admin-result-title">Espacio de origen</span>
+                  <div class="option-list"><div class="catalog-installation__tile" data-map-origin><div class="option-card"><span><strong>{{ origin_space or "—" }}</strong>{% if chosen %}<small>→ {{ chosen }}</small>{% endif %}</span></div></div></div></div>
+                <svg class="catalog-installation__link" aria-hidden="true" data-map-link><defs><marker id="ci-arrow-{{ loop.index if loop is defined else 0 }}-135" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" class="ln-arrowhead"/></marker></defs><path class="ln-edge" marker-end="url(#ci-arrow-{{ loop.index if loop is defined else 0 }}-135)"/></svg>
+                <div><span class="admin-result-title">Espacios de tu tenant</span>
+                  <div class="option-list">
+                  {% for sp in spaces.spaces %}
+                    {{ tile("space_pick", sp.space, sp.space,
+                            ("Acceso verificado con tu conexión" if sp.access == "VERIFIED" else "Elegido · no pudimos verificar el acceso con tu conexión") if sp.access else (sp.business_name or ""),
+                            checked=(sp.space == chosen), preselected=(not chosen and spaces.spaces|length == 1),
+                            tip=("Sugerencia por afinidad origen/destino (tipo de conexión, etc.)" if loop.first and spaces.state == "LISTED" else "")) }}
+                  {% endfor %}
+                  {% if spaces.state == "REFUSED" %}<p class="admin-help">No pudimos consultar la lista completa de espacios. Podés usar un espacio verificado o indicar otro por su nombre técnico.</p>{% endif %}
+                  {% set other_fields %}{{ ds_field("dvi", "space_other", "Nombre", "text", "Nombre", first=True, field_name="space_other") }}{% endset %}
+                  {{ tile("space_pick", "__OTHER__", "Otro espacio", "Indicá su nombre técnico", fields=other_fields) }}
+                  </div></div>
+              </div>
+              {{ connection() }}
+              </form>
+          {% endif %}
+
+        {%- elif st.id == "location" -%}{% set loc = v.location %}{% set ch = loc.choice %}
+          {{ form_open(True) }}{{ hidden("location") }}<div class="option-list catalog-installation__tiles">
+            {{ tile("mode", "ROOT", "Raíz del espacio", "Predeterminada: los objetos quedan en la raíz del espacio.", checked=ch.mode == "ROOT") }}
+            {% set ex_fields %}<label class="tool-label" for="dvi-folder">Carpeta del espacio</label><div class="tree-picker-row"><select id="dvi-folder" name="folder">{% for f in loc.folders %}<option value="{{ f.technical_name }}"{% if ch.folder == f.technical_name %} selected{% endif %}>{{ f.folder_path or f.business_name }} · {{ f.technical_name }}</option>{% endfor %}</select></div>{% endset %}
+            {{ tile("mode", "EXISTING", "Carpeta existente", "Se muestra la ruta jerárquica y el identificador técnico: dos carpetas pueden tener el mismo nombre visible." if loc.folders else "El espacio no tiene carpetas.", checked=ch.mode == "EXISTING", disabled=not loc.folders, fields=ex_fields if loc.folders else "") }}
+            {% set new_fields %}{{ ds_field("dvi", "name", "Nombre", "text", "", first=True, value=ch.name or "") }}{% if loc.folders %}<label class="tool-label" for="dvi-parent">Carpeta padre</label><div class="tree-picker-row"><select id="dvi-parent" name="parent"><option value="">Raíz del espacio</option>{% for f in loc.folders %}<option value="{{ f.technical_name }}">{{ f.folder_path or f.business_name }} · {{ f.technical_name }}</option>{% endfor %}</select></div>{% endif %}<p class="admin-help">Solo se crea esta carpeta; no se crean padres intermedios. Los objetos se asignan a ella al crearse, sin moverlos después.</p>{% endset %}
+            {{ tile("mode", "NEW", "Carpeta nueva", "Se crea al instalar.", checked=ch.mode == "NEW", fields=new_fields) }}
+          </div></form>
+
+        {%- elif st.id == "names" -%}
+          <p class="admin-help">{{ st.summary }}. Las sugerencias combinan hechos del paquete y del Catálogo; no afirman equivalencia semántica.</p>
+          {#- Cada nombre observado por el servicio (decisión opcional `business_name`): conservar el original, aceptar la sugerencia o personalizarlo. -#}
+          {% for it in st.decisions %}{% set cur = it.current or {} %}
+            {{ form_open(True) }}{{ hidden("decide") }}<input type="hidden" name="key" value="{{ it.id }}">
+              <div class="catalog-installation__map" data-decision="{{ it.id }}">
+                <div><span class="admin-result-title">Objeto del paquete</span>
+                  <div class="option-list"><div class="catalog-installation__tile" data-map-origin><div class="option-card"><span><strong>{{ it.subject }}</strong><small>{{ it.original }}{% if it.final and it.final != it.original %}<br>→ {{ it.final }}{% endif %}</small></span></div></div></div></div>
+                <svg class="catalog-installation__link" aria-hidden="true" data-map-link><defs><marker id="ci-arrow-bn-{{ loop.index }}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" class="ln-arrowhead"/></marker></defs><path class="ln-edge" marker-end="url(#ci-arrow-bn-{{ loop.index }})"/></svg>
+                <div><span class="admin-result-title">Nombre de negocio</span>
+                  <div class="option-list">
+                  {% for o in it.options|select|list %}{% set i = loop.index0 %}
+                    {% if o.action == "KEEP" %}
+                      {{ tile("choice", i, "Conservar «" ~ it.original ~ "»", checked=cur.action == "KEEP" or (not it.resolved and it.final_origin == "ORIGINAL"), disabled=v.locked) }}
+                    {% elif o.action == "ACCEPT" and it.proposal %}
+                      {{ tile("choice", i, "Usar «" ~ it.proposal.valor ~ "»", "Sugerencia metodológica", checked=cur.action == "ACCEPT", disabled=v.locked,
+                              tip="Compone hechos del paquete y del Catálogo; no acredita " ~ (it.proposal.no_acredita or "equivalencia semántica") ~ ".") }}
+                    {% elif o.action == "EDIT" %}
+                      {% set edit_fields %}{{ ds_field("dvi", "value-" ~ loop.index, "Nombre", "text", "", first=True, field_name="value", value=(cur.value or "")) }}{% endset %}
+                      {{ tile("choice", i, "Personalizar", ("«" ~ cur.value ~ "»") if cur.action == "EDIT" and cur.value else "Indicá el nombre de negocio", checked=cur.action == "EDIT", fields=edit_fields, disabled=v.locked) }}
+                    {% endif %}
+                  {% endfor %}
+                  </div></div>
+              </div></form>
+          {% endfor %}
+
+        {%- else -%}
+          {% set di = v.destination_inventory or {} %}
+          <p class="catalog-note__ev" data-inventory-source="{{ 'SIMULATED' if sim_dest else (di.source or '') }}">Procedencia del lado destino: {% if sim_dest %}inventario de SAP simulado (sintético){% else %}lectura del espacio <code>{{ v.destination.space }}</code> de tu tenant con tu conexión{% endif %} · {{ (di.connections or [])|length }} conexión{{ "es" if (di.connections or [])|length != 1 }} y {{ di.objects or 0 }} objetos leídos.</p>
+          {% if st.id == "connections" and not di.connections %}<p class="admin-help">El inventario del destino no devolvió conexiones para este espacio.</p>{% endif %}
+          {% if not st.decisions and st.id not in ("connections", "sources", "orchestration") %}<p class="admin-help">No hay decisiones en este paso.</p>{% endif %}
+          {% for it in st.decisions %}
+            {{ form_open(True) }}{{ hidden("decide") }}<input type="hidden" name="key" value="{{ it.id }}">
+              <div class="catalog-installation__map" data-decision="{{ it.id }}">
+                <div><span class="admin-result-title">Requisito del paquete</span>
+                  <div class="option-list"><div class="catalog-installation__tile" data-map-origin><div class="option-card"><span><strong>{{ it.subject }}</strong><small>{{ it.origin_type or it.state_detail or "" }}{% if it.affects %} · usado por {{ it.affects|length }} objeto{{ "s" if it.affects|length != 1 }}{% endif %}{% if it.current and it.current.target %}<br>→ {{ it.current.target }}{% endif %}</small></span></div></div></div></div>
+                <svg class="catalog-installation__link" aria-hidden="true" data-map-link><defs><marker id="ci-arrow-{{ loop.index if loop is defined else 0 }}-172" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" class="ln-arrowhead"/></marker></defs><path class="ln-edge" marker-end="url(#ci-arrow-{{ loop.index if loop is defined else 0 }}-172)"/></svg>
+                <div><span class="admin-result-title">{{ ("Inventario simulado del destino" if sim_dest else "Leídas del destino") if st.id == "connections" else "Cómo continuar" }}</span>
+                  <div class="option-list">
+                  {% if it.kind == "source" %}
+                    {#- Fuentes: MISMOS textos que el Workspace; el detalle de cada opción, en su ⓘ. -#}
+                    {% set cur = it.current or {} %}
+                    {% for o in it.options|select|list %}{% set i = loop.index0 %}
+                      {% if o.action == "DECLARE_AVAILABLE" %}
+                        {{ tile("choice", i, "Está disponible en el destino", checked=it.resolved and cur.action == "DECLARE_AVAILABLE",
+                                tip="Lo declarás vos: queda registrado como declaración, no como verificación técnica.") }}
+                      {% elif o.action == "SUBSTITUTE" %}
+                        {% for alt in it.alternatives or [] %}
+                          {% set alt_fields %}<input type="hidden" name="target" value="{{ alt.objeto }}"><p class="admin-help">Al confirmar autorizás la sustitución (construcción adaptada) y declarás que la estructura de la nueva fuente corresponde (campos y claves).</p>{% endset %}
+                          {{ tile("choice", i, "Usar " ~ alt.objeto, checked=it.resolved and cur.action == "SUBSTITUTE" and cur.target == alt.objeto, fields=alt_fields,
+                                  tip="Sugerida por el suministro · construcción adaptada que requiere tu autorización. Un nombre parecido no acredita equivalencia.") }}
+                        {% endfor %}
+                        {% set other = cur.action == "SUBSTITUTE" and cur.target and cur.target not in ((it.alternatives or [])|map(attribute="objeto")|list) %}
+                        {% set sub_fields %}{{ ds_field("dsrc" ~ i, "target", "Fuente en el destino", "text", "", first=True, value=(cur.target if other else "")) }}<div class="catalog-picker--secondary"><label class="tool-label" for="dsrc{{ i }}-rationale">Motivo (opcional)</label><div class="tree-picker-row"><input id="dsrc{{ i }}-rationale" name="rationale" type="text" maxlength="300" autocomplete="off"></div></div><p class="admin-help">Al confirmar: autorizás la sustitución, que convierte la instalación en una construcción adaptada, y declarás que la estructura de la nueva fuente corresponde (campos y claves). Ambas quedan registradas como declaraciones tuyas.</p>{% endset %}
+                        {{ tile("choice", i, ("Usar " ~ cur.target) if other else "Usar otra fuente…", checked=it.resolved and other, fields=sub_fields,
+                                tip="Indicás el nombre; construcción adaptada que requiere tu autorización.") }}
+                      {% elif o.action == "REJECT" %}
+                        {{ tile("choice", i, "No autorizo", checked=cur.action == "REJECT",
+                                tip="La ingesta que depende de esta fuente no podrá instalarse.") }}
+                      {% endif %}
+                    {% endfor %}
+                  {% else %}
+                  {% for o in it.options if o %}
+                    {% set incompatible = o.selectable is defined and not o.selectable %}
+                    {{ tile("choice", loop.index0, (o.target or ACT.get(o.action, o.action)),
+                            ("Otro tipo (" ~ o.type ~ "): no compatible con " ~ it.origin_type ~ ", no se puede seleccionar") if incompatible and o.type else (ACT.get(o.action, o.action) if o.target else ""),
+                            checked=it.resolved and it.current and it.current.action == o.action and (it.current.target or "") == (o.target or ""), disabled=incompatible,
+                            preselected=not it.resolved and not incompatible and (it.options|select|rejectattr("selectable", "sameas", false)|list|length) == 1,
+                            tip=("Sugerencia por afinidad origen/destino (tipo de conexión, etc.)" if it.current and it.current.origin == "ENGINE_SUGGESTED" and it.current.target == o.target and o.target else "")) }}
+                  {% endfor %}
+                  {% endif %}
+                  </div></div>
+              </div>
+              </form>
+          {% endfor %}
+        {%- endif %}
+        {% endif %}
+        </div>
+      </details>
+    {% endfor %}
+    </div>
+
+    {#- Cierre: nota y acción principal. Nada se instala hasta revisar y aprobar el plan exacto. -#}
+    {{ history_block() }}
+    <div class="admin-actions catalog-installation__start"><a class="btn-primary{% if not S.ready %} is-disabled{% endif %}" href="#" role="button" {% if S.ready %}hx-get="{{ review_url }}" hx-target="#catalog-installation" hx-swap="outerHTML" @click.prevent{% else %}aria-disabled="true" onclick="return false"{% endif %} data-installation-start>Iniciar instalación</a></div>
+  {% endif %}
+  {% endif %}
+  {% endif %}
+</section>
+</article>
+{% if not full_page %}{% with oob = true %}{% include "partials/catalog_installation_actions.html" %}{% endwith %}{% endif %}

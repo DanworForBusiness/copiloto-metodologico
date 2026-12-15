@@ -89,7 +89,12 @@ def auth_me(request: Request):
 
 
 @router.post("/api/auth/logout", include_in_schema=False)
-def auth_logout():
+def auth_logout(request: Request):
+    try:
+        from webapp.services import installation_flow
+        installation_flow.drop_secret(request)                     # cerrar sesión invalida la conexión manual en custodia temporal
+    except Exception:                                              # noqa: BLE001
+        pass
     response = JSONResponse({"ok": True})
     response.delete_cookie(
         auth_service.COOKIE_NAME, path="/",

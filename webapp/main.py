@@ -75,6 +75,7 @@ from webapp.routers import human_capital as human_capital_router
 from webapp.routers import cartelera as cartelera_router
 from webapp.routers import cartelera_comunidad as cartelera_comunidad_router
 from webapp.routers import catalog_assessment as catalog_assessment_router
+from webapp.routers import catalog_installation as catalog_installation_router
 from webapp.routers import datasphere_assessment as datasphere_assessment_router
 from webapp.routers import governed_updates as governed_updates_router
 from webapp.routers import datasphere_publication as datasphere_publication_router
@@ -377,6 +378,7 @@ app.include_router(cartelera_comunidad_router.router)
 app.include_router(commercial_strategy_router.router)
 app.include_router(commercial_presentations_router.router)
 app.include_router(catalog_assessment_router.router)
+app.include_router(catalog_installation_router.router)
 app.include_router(datasphere_assessment_router.router)
 app.include_router(governed_updates_router.router)
 app.include_router(datasphere_publication_router.router)
@@ -3309,6 +3311,8 @@ def _catalog_flow_page(request: Request, cliente: str = "", dominio: str = "", f
             "updated_label": catalog_governance.published_label(catalog_governance.provenance(entry.entry_id)),   # HCA-4/6D C5: misma fecha que el tile
             "assessment_header": ah_view,
             "regenerate_url": catalog_assessment_router.regenerate_url(request, entry, selected),
+            "installation_url": catalog_installation_router.panel_url(request, entry, selected),
+            "install_action": catalog_installation_router.install_action(request, entry, selected),   # acción por estado registrado (Instalar · Ver instalación · …)   # acceso directo «Instalar» (APP_OWNER, vínculo vigente)   # Installation inc. 1 (None = no se ofrece)
             "lob_label": ((ah_view or {}).get("line_of_business") or assessment_presenter.lob_display(None))["label"],
             "evaluation": asset_evaluation.asset_evaluation(
                 entry, findings=(ah_view or {}).get("governance_findings"), assessed=bool((ah_view or {}).get("has_profile"))),
