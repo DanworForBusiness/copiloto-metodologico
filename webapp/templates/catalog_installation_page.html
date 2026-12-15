@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/workspace_shell.html" import sidebar_resize_handle %}
 {% from "partials/platform_topbar.html" import platform_topbar %}
 {% block title %}{{ model }} · Instalación{% endblock %}
 {% block body %}
@@ -9,6 +10,7 @@
   {% set _identity_html %}<iframe src="/brand/dancing/{{ pack }}?title={{ config.APP_TITLE | urlencode }}&subtitle={{ config.APP_SUBTITLE | urlencode }}" title="Danwor" tabindex="-1" aria-hidden="true"></iframe>{% endset %}
   {% call platform_topbar(current_workspace, available_workspaces, "/?pack=" ~ pack, _identity_html, "Módulos") %}{% endcall %}
   {% include "partials/copilot_nav.html" %}
+  {{ sidebar_resize_handle() }}
   <main id="content" class="module-content" data-installation-page>
     <div class="catalog-actionbar">
       {#- Vuelve a la pantalla del Catálogo de origen (módulo con su panel derecho); sin origen conocido, al detalle del flujo. -#}

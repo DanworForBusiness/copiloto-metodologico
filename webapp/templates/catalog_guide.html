@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/workspace_shell.html" import sidebar_resize_handle %}
 {% from "partials/platform_topbar.html" import platform_topbar %}
 {% block title %}Cómo publicar un catálogo · Copiloto Danwor{% endblock %}
 {% block body %}
@@ -24,6 +25,7 @@
   {% endcall %}
 
   {% include "partials/copilot_nav.html" %}
+  {{ sidebar_resize_handle() }}
 
   <main id="content" class="academy-stage">
     <iframe class="content-embed academy-embed" src="{{ iframe_src }}" title="Cómo publicar un catálogo" loading="lazy"></iframe>
