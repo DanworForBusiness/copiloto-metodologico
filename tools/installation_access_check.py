@@ -2,7 +2,7 @@
 
     python tools/installation_access_check.py
 
-Lee ``VANHAUS_INSTALLATION_API_KEY`` y ``VANHAUS_API_BASE_URL`` (la misma configuración del servidor) y hace DOS lecturas:
+Lee ``VANHAUS_API_KEY`` (la credencial única de la organización) y ``VANHAUS_API_BASE_URL`` (la misma configuración del servidor) y hace DOS lecturas:
 ``GET …/supplies`` (acceso de la organización, paquetes recibidos y ``rights``) y ``GET …/installations`` (instalaciones existentes).
 No crea, aprueba, ejecuta ni transfiere nada; no reserva ni consume unidades. Nunca imprime la clave. El saldo informado no garantiza la
 admisión de una ejecución: eso lo decide el servicio al ejecutar. Salida: una línea JSON; código 0 si ambas lecturas respondieron.

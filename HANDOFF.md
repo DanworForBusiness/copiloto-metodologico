@@ -8,6 +8,29 @@
 
 ---
 
+# INSTRUCCIÓN PERMANENTE — Publicaciones del Hub (owner, 2026-12-16)
+
+- No publicar marcas de proveedores, nombres de clientes, rutas locales ni evidencia interna. Usar nombres de rama funcionales y neutrales.
+- Alcanza a ramas, commits, títulos, cuerpos y comentarios de PR, y notas de publicación. El texto retirado no se copia en comentarios.
+- Antes de cada push o publicación, revisar todo lo que se hará visible.
+- Si un archivo técnico necesita conservar un identificador existente, señalar la excepción antes de publicar. No renombrar código por cuenta propia. Toda excepción requiere el GO explícito del owner.
+- El detalle específico y la trazabilidad técnica quedan en el relevo externo.
+
+---
+
+# FRENTE ACTIVO — Credencial única de servicio y procedencia del Catálogo (2026-12-16)
+
+> Rama `feat/unified-service-credential`. Sin merge ni despliegue. El estado completo está en el relevo externo.
+
+- **Credencial única:** Assessment, Catálogo e Instalación usan la misma credencial de servicio.
+- **Recuperación sin doble consumo:** un resultado pendiente se recupera. Si ya no puede recuperarse, el proceso se detiene y el responsable del Hub decide.
+- **«Regenerar catálogo»:** usa solo capturas por CLI acreditadas (`webapp/services/catalog_cli_pool.py`). Si no cubren el Catálogo vigente, lo conserva, informa qué falta y no consume.
+- **«Publicar modelo»:** aplica la misma regla al Catálogo y a todo Assessment que dispara. Un modelo dependiente sin evidencia acreditada queda pendiente y conserva el anterior.
+- **Límite abierto:** el Assessment manual, en lote y por actualización gobernada todavía puede mezclar fuentes. La procedencia no está resuelta globalmente.
+- **Antes del merge:** confirmar la credencial y la persistencia de operaciones en producción, la revisión final del alcance y la homologación visual del aviso «Assessment pendiente».
+
+---
+
 # PARTE I — ESTADO VIGENTE (actualizado 2026-11-08)
 
 ## I.0 Por dónde empezar (lectura obligatoria, en este orden)

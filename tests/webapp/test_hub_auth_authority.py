@@ -182,12 +182,12 @@ def test_the_authority_is_not_a_graph_client():
 
 
 def test_every_graph_consumer_goes_through_the_authority():
-    """Cobertura, no muestreo: los 20 sitios de JS (17 Reporting + 3 app.js)
+    """Cobertura, no muestreo: los 19 sitios de JS (17 Reporting + 2 app.js; regenerar el Catálogo ya no lee Graph)
     piden el token a la autoridad, y ninguno se quedó con la lectura vieja."""
     reporting = _js_code((_STATIC / "reporting.js").read_text(encoding="utf-8"))
     app = _js_code((_STATIC / "app.js").read_text(encoding="utf-8"))
     assert reporting.count("await dwGraphToken()") == 17
-    assert app.count("await dwGraphToken()") == 3
+    assert app.count("await dwGraphToken()") == 2
     # Y todo sitio que manda `graph_token` en un body lo obtuvo de la autoridad.
     for name, code in (("reporting.js", reporting), ("app.js", app)):
         for m in re.finditer(r"graph_token", code):
@@ -273,7 +273,7 @@ def test_the_marker_is_declarative_and_carries_no_credential():
         token en el cuerpo del POST, nunca en la URL ni en el markup (el envío real de recordatorios usa el token de APLICACIÓN en el backend, no este marcador delegado)
       - human_capital/diagnostico_sharepoint.html -> inventario histórico de CVs, SOLO LECTURA (1): usa el token base de lectura (`Sites.Read.All`) que inyecta el MISMO hook;
         no obtiene ni guarda credenciales
-      - partials/admin_panel.html   -> diagnóstico/refresh (3) + «Sincronizar solo APIs/CDS» (1)
+      - partials/admin_panel.html   -> diagnóstico/refresh (2) + «Sincronizar solo APIs/CDS» (1); «Regenerar catálogo» usa la captura CLI y ya no pide Graph
       - partials/admin_apis_sync.html -> aplicar sincronización (1) y reintentar rollback (1) del modo APIS_ONLY (formularios que devuelve el
         preflight: el token Graph delegado lo inyecta el MISMO hook en cada POST; nada se guarda ni viaja en el markup)
       - partials/human_capital_catalog_refresh_topbar.html -> "Actualizar
@@ -314,7 +314,7 @@ def test_the_marker_is_declarative_and_carries_no_credential():
         # Shared recovery: «Autorizar con Microsoft» re-issues the same loader with the token the same hook injects after reauthentication.
         "partials/graph_auth_recovery.html": 1,
         "partials/admin_apis_sync.html": 2,
-        "partials/admin_panel.html": 4,
+        "partials/admin_panel.html": 3,
         "partials/human_capital_catalog_refresh_topbar.html": 1,
         "human_capital/profile_import.html": 1,
         "partials/cv_inbox_panel.html": 8,

@@ -1,10 +1,12 @@
 """Resolución del EJECUTOR metodológico del Hub (CIS-01, Consumer Integration Simplification). Sin I/O de red salvo ``preflight``.
 
-Configuración de integración: SOLO ``VANHAUS_API_BASE_URL``, ``VANHAUS_CLIENT_ID`` y ``VANHAUS_CLIENT_SECRET``.
-  * las tres ausentes                      ⇒ ``LOCAL``: el motor institucional del Hub (íntegro), sin contacto con el servicio externo;
-  * las tres presentes y válidas            ⇒ ``REMOTE``: el servicio ejecuta Assessment AD_HOC, GOVERNED y Catálogo para TODOS los clientes que el Hub ya
-                                              gobierna (autorización institucional existente; sin allowlists, wildcards ni registros adicionales);
-  * parcial o inválida (destino no autorizado, credenciales no representables) ⇒ ``INVALID``: error EXPLÍCITO en cada operación (nunca LOCAL ni REMOTE
+Configuración de integración: SOLO ``VANHAUS_API_BASE_URL`` y ``VANHAUS_API_KEY`` (API Key de aplicación ``vhk_`` de la organización: la MISMA para
+Assessment, Catalog e Installation).
+  * ambas ausentes                         ⇒ ``LOCAL``: el motor institucional del Hub (íntegro), sin contacto con el servicio externo;
+  * ambas presentes y válidas              ⇒ ``REMOTE``: el servicio ejecuta Assessment AD_HOC, GOVERNED y Catálogo para TODOS los clientes que el Hub ya
+                                              gobierna, por la modalidad GOBERNADA del servicio (cada ejecución se autoriza y consume créditos de la
+                                              organización según el Control Plane; sin exenciones ni fallback);
+  * parcial o inválida (destino no autorizado, clave sin forma ``vhk_``) ⇒ ``INVALID``: error EXPLÍCITO en cada operación (nunca LOCAL ni REMOTE
     implícito).
 Ningún fallo REMOTE cae en LOCAL: el servicio configurado pero indisponible es un error explícito que conserva el resultado vigente.
 
@@ -12,9 +14,9 @@ Autoridad por operación: ``operation_scope()`` fija la resolución (y el plan d
 (AD_HOC, publicación, regeneración administrativa, actualización gobernada, ``generate``): un cambio de configuración a mitad de camino no mezcla motores
 ni repite la consulta de capacidades. Los ámbitos anidados reutilizan el exterior.
 
-``preflight()`` (validación temprana): con REMOTE, valida configuración, autenticación y disponibilidad (``GET /api/v1/capabilities``, autenticado) ANTES
-de una adquisición costosa de evidencia SAP, y deja el plan de transporte negociado en el ámbito para que la ejecución no vuelva a consultarlo. No garantiza
-la disponibilidad durante toda la ejecución: un fallo posterior sigue siendo un fallo técnico explícito.
+``preflight()`` (validación temprana): con REMOTE valida la configuración y fija el plan de transporte de la modalidad gobernada (gzip; límites los
+aplica el servicio) SIN contactar al servicio: no hay lectura de capacidades para la API Key y no se hace ninguna autorización de prueba. La
+autenticación, el alcance y los créditos los decide el Control Plane en la autorización de la operación: un rechazo es un fallo técnico explícito.
 
 Variables de la transición (``VANHAUS_ASSESSMENT_MODE``, ``…_PATHS``, ``VANHAUS_CATALOG_MODE``, ``VANHAUS_REMOTE_CLIENTS``, ``VANHAUS_REMOTE_FALLBACK``,
 ``VANHAUS_SHADOW_CLIENTS``, ``VANHAUS_TRANSPORT_ENCODING``): NO se leen; si siguen definidas en el entorno solo se informa una vez (``INFO``) que se ignoran.
@@ -91,8 +93,8 @@ def _obsolete_present() -> list[str]:
 
 
 def _resolve_config() -> Executor:
-    url, cid, secret = (getattr(config, n, "") or "" for n in ("VANHAUS_API_BASE_URL", "VANHAUS_CLIENT_ID", "VANHAUS_CLIENT_SECRET"))
-    present = [bool(v.strip()) for v in (url, cid, secret)]
+    url, key = (getattr(config, n, "") or "" for n in ("VANHAUS_API_BASE_URL", "VANHAUS_API_KEY"))
+    present = [bool(v.strip()) for v in (url, key)]
     obsolete = _obsolete_present()
     if obsolete:
         _log_once("obsolete:" + ",".join(obsolete), logging.INFO,
@@ -100,7 +102,7 @@ def _resolve_config() -> Executor:
     if not any(present):
         return Executor(LOCAL)
     if not all(present):
-        missing = [n for n, ok in zip(("VANHAUS_API_BASE_URL", "VANHAUS_CLIENT_ID", "VANHAUS_CLIENT_SECRET"), present) if not ok]
+        missing = [n for n, ok in zip(("VANHAUS_API_BASE_URL", "VANHAUS_API_KEY"), present) if not ok]
         _log_once("incomplete:" + ",".join(missing), logging.ERROR,
                   "vanhaus_adoption: configuración PARCIAL (faltan %s): las operaciones metodológicas fallan con error explícito", ", ".join(missing))
         return Executor(INVALID, CONFIG_INCOMPLETE)
@@ -143,8 +145,8 @@ class PreflightError(Exception):
 
 
 def preflight(*, transport: Any = None) -> Executor:
-    """Validación temprana. LOCAL ⇒ no hace nada. INVALID ⇒ ``PreflightError(CONFIG_INVALID:<motivo>)``. REMOTE ⇒ una consulta autenticada de capacidades
-    (sin reintentos); su plan queda en el ámbito para la ejecución (sin consulta redundante). Fallo ⇒ ``PreflightError(CAPABILITIES:<código>)``."""
+    """Validación temprana. LOCAL ⇒ no hace nada. INVALID ⇒ ``PreflightError(CONFIG_INVALID:<motivo>)``. REMOTE ⇒ fija el plan de transporte de la
+    modalidad gobernada en el ámbito (sin red)."""
     ex = resolve()
     if ex.kind == INVALID:
         raise PreflightError(ex.error_code)

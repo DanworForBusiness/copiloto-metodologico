@@ -14,6 +14,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .facts_field_lineage import _GOVERNED_APPLICATION_CONNECTION_TYPES
+
 _CONEXIONES_DIR = "Conexiones"
 _FICHA_GLOB = "conn_space_*.json"
 _AMBIGUOUS = object()   # centinela interno: un mismo nombre resolvio a mas de un typeId dentro del cliente -> se descarta (abstencion)
@@ -27,6 +29,11 @@ def _safe_json(path: Path) -> Any:
 
 
 _INDEX_PREFIX = "conn_space_"
+
+
+def accredits_contract(type_id: str | None) -> bool:
+    """True si el ``typeId`` acredita un contrato de fuente gobernado (la misma allow-list que usa el clasificador)."""
+    return type_id in _GOVERNED_APPLICATION_CONNECTION_TYPES
 
 
 def spaces_of(inbound: Path, client_dir: str) -> list[str]:

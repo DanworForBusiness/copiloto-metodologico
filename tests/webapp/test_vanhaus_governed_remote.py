@@ -21,6 +21,7 @@ from webapp.services import assessment_remote as RM
 from webapp.services import assessment_service as svc
 from webapp.services import judgment_decisions as jd
 from webapp.services import vanhaus_adoption as AD
+from webapp.services import vanhaus_client as vh
 
 
 @pytest.fixture(autouse=True)
@@ -74,18 +75,21 @@ def test_remote_applies_to_every_governed_client_and_ignores_transition_variable
     seen = _transport(monkeypatch, lambda r: _ok(_remote_operation(r.content)))
     _forbid_local_engine(monkeypatch)
     st = svc.generate(entry("Acme", ACME))
-    assert st.state == svc.CURRENT and len(seen) == 1 and len(seen.caps) == 1
+    assert st.state == svc.CURRENT and len(seen) == 1 and not seen.caps
     assert svc._load_envelope("Acme", st.terminal_am)["execution_provenance"]["executor"] == "VANHAUS_REMOTE"
 
 
-@pytest.mark.parametrize("url,cid,secret,why", [("https://engine.vanhaus.co", "", "s", "CONFIG_INCOMPLETE"), ("", "id", "s", "CONFIG_INCOMPLETE"),
-                                                ("https://engine.vanhaus.co", "id", "", "CONFIG_INCOMPLETE"),
-                                                ("https://evil.example.com", "id", "s", "DESTINATION_NOT_AUTHORIZED"),
-                                                ("https://engine.vanhaus.co", "a:b", "s", "CREDENTIALS_NOT_REPRESENTABLE")])
-def test_partial_or_invalid_configuration_is_an_explicit_error_that_keeps_the_current_result(env, monkeypatch, url, cid, secret, why):
+KEY = "vhk_SYNTHETIC0000000000000000secret"
+
+
+@pytest.mark.parametrize("url,key,why", [("https://engine.vanhaus.co", "", "CONFIG_INCOMPLETE"), ("", KEY, "CONFIG_INCOMPLETE"),
+                                         ("https://evil.example.com", KEY, "DESTINATION_NOT_AUTHORIZED"),
+                                         ("https://engine.vanhaus.co", "id:secret", "CREDENTIALS_NOT_REPRESENTABLE"),   # Basic: nunca aceptado
+                                         ("https://engine.vanhaus.co", "vhn_" + "x" * 30, "CREDENTIALS_NOT_REPRESENTABLE")])
+def test_partial_or_invalid_configuration_is_an_explicit_error_that_keeps_the_current_result(env, monkeypatch, url, key, why):
     e, ref = _local_reference(monkeypatch)
     before = _path(e).read_bytes()
-    set_integration(monkeypatch, url, cid, secret)
+    set_integration(monkeypatch, url, key)
     seen = _transport(monkeypatch, lambda r: pytest.fail("sin tráfico"))
     calls = _forbid_local_engine(monkeypatch)
     st = svc.generate(e, force=True)
@@ -93,17 +97,25 @@ def test_partial_or_invalid_configuration_is_an_explicit_error_that_keeps_the_cu
     assert st.state == ref.state and st.judgment == ref.judgment and _path(e).read_bytes() == before
 
 
-@pytest.mark.parametrize("caps,code", [(httpx.Response(401, json={"contract": "service-error/v1", "error": {"code": "UNAUTHORIZED"}}), "UNAUTHORIZED:401"),
-                                       (httpx.Response(503, text="down"), "HTTP_ERROR:503")])
-def test_unavailable_or_unauthenticated_service_is_an_explicit_error_without_sending(env, monkeypatch, caps, code):
+@pytest.mark.parametrize("refusal,code", [((403, "NO_ENTITLEMENT"), "GOVERNED_REFUSED:NO_ENTITLEMENT"),
+                                          ((403, "SCOPE_DENIED"), "GOVERNED_REFUSED:SCOPE_DENIED"),
+                                          ((409, "ENTITLEMENT_BUSY"), "GOVERNED_REFUSED:ENTITLEMENT_BUSY"),
+                                          ((401, "UNAUTHORIZED"), "UNAUTHORIZED:401")])
+def test_a_refused_authorization_is_an_explicit_error_without_execution_or_consumption(env, monkeypatch, refusal, code):
+    # Créditos, alcance y credencial los decide el Control Plane al autorizar: un rechazo no ejecuta, no consume y conserva el resultado vigente.
     e, ref = _local_reference(monkeypatch)
     before = _path(e).read_bytes()
     _remote_cfg(monkeypatch)
-    seen = _transport(monkeypatch, lambda r: pytest.fail("la operación no se envía"), caps=caps)
+    status, gov = refusal
+    seen = _transport(monkeypatch, lambda r: pytest.fail("no se ejecuta"),
+                      governed=lambda kind, r: httpx.Response(status, json={"contract": "service-error/v1", "error": {"code": gov}}) if kind == "post" else None)
     calls = _forbid_local_engine(monkeypatch)
     st = svc.generate(e, force=True)
-    assert st.error_code == f"REMOTE_CAPABILITIES:{code}" and not seen and len(seen.caps) == 1 and calls == []
+    assert st.error_code == f"REMOTE_{code}" and not seen and not seen.caps and calls == [] and seen.events("consumed") == []
     assert st.judgment == ref.judgment and _path(e).read_bytes() == before
+    assert "VanHaus" not in (st.reason or "") and vh.GovernedLedger.for_config().pending() == []
+    if code.startswith("GOVERNED_REFUSED"):
+        assert "No se consumieron créditos" in st.reason
 
 
 # ─────────────────────────── camino satisfactorio ───────────────────────────
@@ -128,6 +140,23 @@ def test_remote_is_the_executor_and_the_local_engine_never_runs(env, monkeypatch
     [rec] = _records()
     assert rec["executor"] == "VANHAUS_REMOTE" and rec["error_code"] is None and rec["execution_id"] == "exec-gov-1"
     assert rec["signatures"]["output_signature"] == st.judgment["output_signature"]
+
+
+def test_a_retry_after_an_uncertain_result_resumes_the_same_execution_without_consuming_again(env, monkeypatch):
+    # Recorrido REAL del Hub: se pierde la lectura de estado y se vuelve a pedir el Assessment ⇒ mismo cuerpo, misma identidad, un solo consumo.
+    e, _ref = _local_reference(monkeypatch)
+    _remote_cfg(monkeypatch)
+    lost = ["status"]
+
+    def governed(kind, request):
+        if lost and kind == lost[0]:
+            lost.pop()
+            raise httpx.ReadTimeout("lectura perdida", request=request)
+    seen = _transport(monkeypatch, lambda r: _ok(_remote_operation(r.content)), governed=governed)
+    assert svc.generate(e, force=True).error_code and len(vh.GovernedLedger.for_config().pending()) == 1
+    st = svc.generate(e, force=True)
+    assert st.state == svc.CURRENT and not st.error_code
+    assert len(seen) == 1 and len(seen.events("consumed")) == 1 and vh.GovernedLedger.for_config().pending() == []
 
 
 def test_first_creation_runs_remote_without_any_local_engine_call(env, monkeypatch):
@@ -169,9 +198,9 @@ def _sidecar_mutation(op):
 FAILURES = [
     ("engine_busy", lambda r: httpx.Response(503, json={"contract": "service-error/v1", "error": {"code": "ENGINE_BUSY"}}, headers={"Retry-After": "5"}),
      "REMOTE_ENGINE_BUSY:503"),
-    ("504_retry_after", lambda r: httpx.Response(504, text="gateway timeout", headers={"Retry-After": "5"}), "REMOTE_HTTP_ERROR:504"),
+    ("504_retry_after", lambda r: httpx.Response(504, text="gateway timeout", headers={"Retry-After": "5"}), "REMOTE_HTTP_ERROR:504:EXECUTION_PENDING"),
     ("401", lambda r: httpx.Response(401, json={"contract": "service-error/v1", "error": {"code": "UNAUTHORIZED"}}), "REMOTE_UNAUTHORIZED:401"),
-    ("timeout", lambda r: (_ for _ in ()).throw(httpx.ReadTimeout("t")), "REMOTE_TIMEOUT"),
+    ("timeout", lambda r: (_ for _ in ()).throw(httpx.ReadTimeout("t")), "REMOTE_TIMEOUT:EXECUTION_PENDING"),
     ("not_json", lambda r: httpx.Response(200, text="<html>"), "REMOTE_RESPONSE_INVALID:200"),
     ("contract", lambda r: httpx.Response(200, json={"contract": "otro"}), "REMOTE_RESPONSE_INVALID:200"),
     ("failed", lambda r: _ok(_remote_operation(r.content, mutate=lambda op: op.update(
@@ -197,7 +226,8 @@ def test_remote_failures_preserve_the_previous_valid_result_without_retries_and_
     local_calls = _forbid_local_engine(monkeypatch)
     st = svc.generate(e, force=True)
     assert len(seen) == 1 and local_calls == []                                                   # una solicitud, sin reintentos, sin LOCAL
-    assert st.error_code.startswith(code) and "El motor metodológico no ejecutó" in (st.reason or "") and "VanHaus" not in (st.reason or "")
+    expected = ("al reintentar se retoma la MISMA ejecución" if code.endswith(":EXECUTION_PENDING") else "El motor metodológico no ejecutó")
+    assert st.error_code.startswith(code) and expected in (st.reason or "") and "VanHaus" not in (st.reason or "")
     assert st.state == ref.state and st.judgment == ref.judgment                                  # resultado vigente intacto: nunca ND
     assert _path(e).read_bytes() == before                                                        # ningún reemplazo del sobre válido
     [rec] = _records()
@@ -209,7 +239,7 @@ def test_remote_failure_without_previous_result_writes_nothing(env, monkeypatch)
     _transport(monkeypatch, lambda r: httpx.Response(504, text="x", headers={"Retry-After": "5"}))
     _forbid_local_engine(monkeypatch)
     st = svc.generate(entry("Acme", ACME))
-    assert st.error_code == "REMOTE_HTTP_ERROR:504" and not _path(None).exists() and st.judgment is None
+    assert st.error_code == "REMOTE_HTTP_ERROR:504:EXECUTION_PENDING" and not _path(None).exists() and st.judgment is None
 
 
 # ─────────────────────────── gobernanza del Hub (antes y después de transmitir) ───────────────────────────

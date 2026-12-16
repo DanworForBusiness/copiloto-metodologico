@@ -443,7 +443,10 @@ _CATALOG_COMPLETION_MARKERS = (".catalog_manifest.json",)
 def _catalog_persistence_line(incidents: list[str], hold=None) -> str:
     """Persistencia EXPLÍCITA al completarse «Generar catálogo» (sin depender del ciclo de ``mirror_up``): sube a Spaces solo lo que cambió y deja el manifest al final.
     Una regeneración incompleta (algún generador falló) NO se publica. Devuelve la línea de estado para el panel ('' si la persistencia remota no está autorizada)."""
+    from webapp.services import catalog_remote
     if not remote_store.write_enabled():
+        if not incidents:
+            catalog_remote.release_results()                    # persistencia local: el Catálogo completo ya está firme
         return ""
     if incidents:
         if hold is not None:
@@ -460,6 +463,7 @@ def _catalog_persistence_line(incidents: list[str], hold=None) -> str:
         hold.fail()                                             # estado incompleto en Spaces: el ciclo periódico no debe completarlo por su cuenta
     status = out["status"]
     if status == "remote":
+        catalog_remote.release_results()                        # Catálogo completo confirmado: ya no hace falta recuperar resultados
         return (f"\n[persistencia] Spaces: {out['uploaded']} archivo(s) modificado(s) confirmado(s) (manifest al final)." if out["uploaded"]
                 else "\n[persistencia] Spaces: sin archivos modificados por confirmar.")
     if status == "blocked":
@@ -481,25 +485,16 @@ def run_catalog_generation(graph_token: str = "") -> str:
 
 
 def _run_catalog_generation(graph_token: str = "") -> tuple[str, list[str]]:
-    """PILOTO (no productivo): regenera el catálogo CDS desde los JSON crudos.
-    Dispara el botón del panel diagnóstico. Devuelve (texto, incidentes): un incidente es un fallo que deja la regeneración incompleta. Fuente de los JSON crudos:
-    - Si hay token de sesión + SHAREPOINT_CATALOG_CSN_URL → lee la carpeta CSN
-      de SharePoint (Graph, token delegado) a un temp y genera desde ahí.
-    - Si no → carpeta local catalog_inbound (stand-in de desarrollo).
+    """PILOTO (no productivo): regenera el Catálogo desde la captura por Datasphere CLI acreditada de cada cliente (``catalog_cli_pool``).
+    Dispara el botón del panel diagnóstico. Devuelve (texto, incidentes): un incidente es un fallo que deja la regeneración incompleta.
+    NO lee SharePoint: ni descarga, ni mezcla, ni poda definiciones (``graph_token`` se conserva por compatibilidad y se ignora). Las APIs/CDS tienen
+    su propio recorrido (``catalog_apis_sync``). Espacios, conexiones, seguridad y Data Products se regeneran con lo que ya está en el Hub.
     Escribe en catalog_local (DANWOR_CATALOG_DIR) y preserva el bloque `manual:`."""
     import os
-    import shutil
-    import tempfile
     import traceback
-    from config import (
-        BASE_DIR,
-        SHAREPOINT_CATALOG_CSN_URL,
-        SHAREPOINT_SECURITY_ROLE_MATRIX_CLIENT,
-        SHAREPOINT_SECURITY_ROLE_MATRIX_URL,
-    )
+    from config import BASE_DIR
     out = os.getenv("DANWOR_CATALOG_DIR", "").strip() or str(BASE_DIR / "catalog_local")
     incidents: list[str] = []
-    csn_url = (SHAREPOINT_CATALOG_CSN_URL or "").strip()
     svc_dir = str(BASE_DIR / "tools" / "catalog")
     if svc_dir not in sys.path:
         sys.path.insert(0, svc_dir)
@@ -515,18 +510,21 @@ def _run_catalog_generation(graph_token: str = "") -> tuple[str, list[str]]:
         data_products_gen = importlib.reload(data_products_gen)
 
         def _run_generators(src_dir: str) -> str:
+            from webapp.services import catalog_cli_pool
             from webapp.services import catalog_remote      # CIS-01: ejecutor REMOTE ⇒ el servicio construye el Catálogo; LOCAL ⇒ el generador de siempre
             from webapp.services import vanhaus_adoption as adoption
-            if catalog_remote.applies(Path(src_dir), None):
+
+            def models(stage: Path, clients: set[str]) -> str:
+                if not catalog_remote.applies(stage, clients):
+                    return gen.generate_all(stage, out, only_clients=clients)
                 from webapp.services import vanhaus_observability as OBS
                 with adoption.operation_scope(), OBS.collecting():   # un único ejecutor y plan para toda la regeneración; OBS-01 B3
                     try:
-                        parts = [catalog_remote.regenerate(src_dir, out)]
+                        text = catalog_remote.regenerate(stage, out, only_clients=clients)
                     finally:
                         stats = OBS.drain()
-                parts += [chr(10).join(stats)] if stats else []
-            else:
-                parts = [gen.generate_all(src_dir, out)]
+                return chr(10).join([text, *stats])
+            parts = [catalog_cli_pool.rebuild(Path(src_dir), Path(out), models)]
             try:
                 parts.append(space_gen.generate_all(src_dir, out))
             except Exception as space_exc:  # noqa: BLE001 — no debe bloquear los demás catálogos
@@ -549,35 +547,12 @@ def _run_catalog_generation(graph_token: str = "") -> tuple[str, list[str]]:
             parts.append(_portability_line(out))
             return "\n".join(parts)
 
-        if graph_token and csn_url:
-            # Caché PERSISTENTE de crudos (no un temp efímero): así la descarga es
-            # incremental (solo baja lo que cambió por cTag/eTag). Vive dentro de
-            # catalog_local (runtime, no se commitea).
-            cache = os.getenv("DANWOR_CATALOG_CSN_CACHE", "").strip() or str(Path(out) / ".csn_cache")
-            Path(cache).mkdir(parents=True, exist_ok=True)
-            # Conexiones aprobadas desde el «+» del Catálogo de conexiones: SharePoint no las sobrescribe ni las poda (`skip_rels`, mecanismo existente).
-            from webapp.services import connectivity_catalog_update as _cup
-            protected = _cup.protected_rels(cache)
-            messages = [gen.fetch_csn_folder(csn_url, graph_token, cache, skip_rels=protected)]
-            if protected:
-                messages.append(f"[conexiones] {len(protected)} archivo(s) publicados desde el «+» protegidos: SharePoint no los reemplaza ni los elimina.")
-            role_matrix_url = (SHAREPOINT_SECURITY_ROLE_MATRIX_URL or "").strip()
-            role_matrix_client = (SHAREPOINT_SECURITY_ROLE_MATRIX_CLIENT or "Danone").strip() or "Danone"
-            if role_matrix_url:
-                role_dest = os.path.join(cache, role_matrix_client, "Seguridad")
-                messages.append(gen.fetch_shared_file(
-                    role_matrix_url,
-                    graph_token,
-                    role_dest,
-                    fallback_name="DSP_Matriz_Seguridad_Template.xlsx",
-                    cache_root=cache,
-                ))
-            messages.append(_run_generators(cache))
-            return "\n".join(messages), incidents
-        inbound = os.getenv("DANWOR_CATALOG_INBOUND_DIR", "").strip() or str(BASE_DIR / "catalog_inbound")
-        return _run_generators(inbound), incidents
+        pool = os.getenv("DANWOR_CATALOG_CSN_CACHE", "").strip() or str(Path(out) / ".csn_cache")
+        return _run_generators(pool), incidents
     except Exception as exc:  # noqa: BLE001 — se reporta al panel
         incidents.append(type(exc).__name__)
+        if str(getattr(exc, "code", "")).startswith("RESULT_UNAVAILABLE"):
+            return f"[DETENIDO] {exc}", incidents                # no es un fallo técnico: exige una decisión (sin traza)
         return f"[ERROR] {type(exc).__name__}: {exc}\n" + traceback.format_exc(limit=8), incidents
 
 

@@ -52,6 +52,8 @@ En produccion (DigitalOcean) el arranque lo define el `Procfile`:
 
 ## Mantenimiento
 
+**Antes de cada push, PR, commit o nota de publicación:** aplicar la «Instrucción permanente — Publicaciones del Hub» de `HANDOFF.md`.
+
 No versionar `.env`, claves (`*.key` / `*.pem`), `feedback_log/`, `activity_log/`, archivos `.zip` / `.bak` ni `__pycache__/`. Los directorios de datos runtime (`case_library/`, `reports/`, `catalog_local/`, `catalog_inbound/`) son locales y no se deployan: la memoria persistente vive en DO Spaces (`core/remote_store.py`), no en git.
 
 ## Flujo de decisión del asistente

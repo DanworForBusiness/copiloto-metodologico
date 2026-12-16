@@ -88,8 +88,9 @@ def _ok(op: dict, *, status=200) -> httpx.Response:
                           headers={"X-VanHaus-Execution-Id": "exec-gov-1"})
 
 
-def _transport(monkeypatch, handler, *, caps=None):
-    mock, seen = transport_for(handler, caps=caps)
+def _transport(monkeypatch, handler, *, caps=None, governed=None):
+    mock, seen = transport_for(handler, caps=caps, governed=governed)
+    monkeypatch.setattr(vh, "_sleep", lambda s: None)
     monkeypatch.setattr(vh, "VanHausClient", lambda s, transport=None: _REAL_CLIENT(s, transport=mock))
     return seen
 

@@ -22,7 +22,7 @@ from webapp.services import vanhaus_adoption as AD
 from webapp.services import vanhaus_client as vh
 from webapp.services import vanhaus_telemetry as TL
 
-SETTINGS = vh.Settings("https://engine.vanhaus.co", "danwor-hub-test", VH_SECRET)
+SETTINGS = vh.Settings("https://engine.vanhaus.co", VH_SECRET)
 EID = "0123456789abcdef0123456789abcdef"
 
 
@@ -33,13 +33,10 @@ def _fresh_warnings():
     AD.reset_warnings()
 
 
-def _client(handler):
-    seen: list[httpx.Request] = []
-
-    def h(request):
-        seen.append(request)
-        return handler(request)
-    return vh.VanHausClient(SETTINGS, transport=httpx.MockTransport(h)), seen
+def _client(handler, *, governed=None):
+    """Cliente real sobre la modalidad GOBERNADA emulada: ``seen`` son las OPERACIONES que llegan al motor (una por ejecución)."""
+    mock, seen = transport_for(handler, governed=governed)
+    return vh.VanHausClient(SETTINGS, transport=mock), seen
 
 
 def _catalog_request(**extra) -> bytes:
@@ -86,9 +83,9 @@ def test_assessment_facade_is_compatible_and_uses_the_shared_transport():
     resp = c.assess(b'{"contract":"assessment-request/v1"}')
     assert resp.status == 200 and resp.execution_id == EID and resp.body["operation"]["operation_version"] == "assessment-operation/v1"
     (req,) = seen
-    assert str(req.url) == "https://engine.vanhaus.co/api/v1/assessment" and req.method == "POST"
-    assert req.headers["authorization"] == "Basic " + base64.b64encode(f"danwor-hub-test:{VH_SECRET}".encode()).decode()
-    assert req.headers["content-type"] == "application/json"
+    assert str(req.url) == "https://engine.vanhaus.co/api/v1/assessment" and req.method == "POST"     # operación que ejecuta el servicio
+    assert req.headers["authorization"] == f"Bearer {VH_SECRET}"                                    # credencial ÚNICA, sin Basic
+    assert req.headers["content-type"] == "application/json" and req.headers["content-encoding"] == "gzip"
     assert vh.ENDPOINT == vh.ASSESSMENT_ENDPOINT                                   # constante API-3.1 preservada
 
 
@@ -153,7 +150,6 @@ def test_context_null_and_minimal_request_are_valid():
     (_catalog_ok(op={k: v for k, v in _catalog_operation().items() if k != "admissibility"}), vh.OPERATION_CONTRACT_MISMATCH),
     (_catalog_ok(op={**_catalog_operation(), "execution": {"status": "DONE"}}), vh.EXECUTION_STATUS_INVALID),
     (lambda r: httpx.Response(200, json={"contract": "catalog-response/v1", "operation": None}), vh.OPERATION_MISSING),
-    (_catalog_ok(header=EID, body_id="f" * 32), vh.EXECUTION_ID_MISMATCH),
     (lambda r: httpx.Response(200, content=b"<html>ok</html>"), vh.NOT_JSON),
     (lambda r: httpx.Response(200, content=b""), vh.NOT_JSON),
     (lambda r: httpx.Response(200, json=[1, 2]), vh.CONTRACT_MISMATCH),
@@ -163,6 +159,21 @@ def test_invalid_catalog_responses_are_response_invalid_with_stable_reason(handl
     with pytest.raises(vh.VanHausError) as e:
         c.build_catalog(_catalog_request())
     assert (e.value.code, e.value.http_status, e.value.reason, len(seen)) == (vh.RESPONSE_INVALID, 200, reason, 1)
+
+
+def test_a_status_for_another_execution_or_a_damaged_result_is_invalid_and_keeps_the_identity_to_read_again():
+    other = lambda kind, r: httpx.Response(200, json={"contract": "governed-execution/v1", "execution": {"execution_id": "exe_otra", "state": "CONSUMED"}}) \
+        if kind == "status" else None
+    damaged = lambda kind, r: httpx.Response(200, content=b'{"contract":"catalog-response/v1"}', headers={"Content-Digest": "sha-256=:AAAA:"}) \
+        if kind == "result" else None
+    for inject, reason in ((other, vh.EXECUTION_ID_MISMATCH), (damaged, vh.RESULT_DIGEST_MISMATCH)):
+        c, seen = _client(_catalog_ok(), governed=inject)
+        with pytest.raises(vh.VanHausError) as e:
+            c.build_catalog(_catalog_request())
+        assert (e.value.code, e.value.reason, len(seen)) == (vh.RESPONSE_INVALID, reason, 1)
+        [pending] = vh.GovernedLedger.for_config().pending()
+        assert pending["execution_id"] == "exe_synth_1"                                      # se vuelve a LEER la misma ejecución, nunca a reejecutar
+        vh.GovernedLedger.for_config().close(pending)
 
 
 def test_assessment_response_with_foreign_operation_contract_is_invalid():
@@ -273,14 +284,15 @@ def test_error_record_metadata_is_non_sensitive():
 
 
 # ─────────────────────────── resolución del ejecutor (CIS-01 A/B) ───────────────────────────
-INTEGRATION = ("VANHAUS_API_BASE_URL", "VANHAUS_CLIENT_ID", "VANHAUS_CLIENT_SECRET")
+INTEGRATION = ("VANHAUS_API_BASE_URL", "VANHAUS_API_KEY")
+RETIRED = ("VANHAUS_CLIENT_ID", "VANHAUS_CLIENT_SECRET", "VANHAUS_INSTALLATION_API_KEY")
 TRANSITION = {"VANHAUS_ASSESSMENT_MODE": "SHADOW", "VANHAUS_ASSESSMENT_PATHS": "GOVERNED", "VANHAUS_CATALOG_MODE": "LOCAL",
               "VANHAUS_REMOTE_CLIENTS": "OtroCliente", "VANHAUS_REMOTE_FALLBACK": "LOCAL", "VANHAUS_SHADOW_CLIENTS": "Acme",
               "VANHAUS_TRANSPORT_ENCODING": "br"}
 
 
-def test_only_the_three_integration_variables_exist_in_configuration():
-    assert all(hasattr(config, n) for n in INTEGRATION)
+def test_only_the_two_integration_variables_exist_in_configuration():
+    assert all(hasattr(config, n) for n in INTEGRATION) and all(not hasattr(config, n) for n in RETIRED)
     assert all(not hasattr(config, n) for n in TRANSITION) and set(AD.OBSOLETE_VARIABLES) == set(TRANSITION)
 
 
@@ -298,10 +310,10 @@ def test_complete_configuration_is_remote_for_every_capability(monkeypatch):
     assert AD.describe()["capabilities"] == ["assessment:AD_HOC", "assessment:GOVERNED", "catalog"]
 
 
-@pytest.mark.parametrize("present", [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (1, 0, 1), (0, 1, 1)])
+@pytest.mark.parametrize("present", [(1, 0), (0, 1)])
 def test_partial_configuration_is_invalid_with_a_single_error_log(monkeypatch, caplog, present):
-    url, cid, secret = (v if on else "" for v, on in zip((VH_URL, "danwor-hub-test", VH_SECRET), present))
-    set_integration(monkeypatch, url, cid, secret)
+    url, key = (v if on else "" for v, on in zip((VH_URL, VH_SECRET), present))
+    set_integration(monkeypatch, url, key)
     caplog.set_level(logging.INFO, logger="webapp.services.vanhaus_adoption")
     for _ in range(4):
         ex = AD.resolve()
@@ -310,11 +322,11 @@ def test_partial_configuration_is_invalid_with_a_single_error_log(monkeypatch, c
     assert len(errors) == 1 and VH_SECRET not in caplog.text
 
 
-@pytest.mark.parametrize("url,cid,problem", [("https://evil.example.com", "danwor-hub-test", "DESTINATION_NOT_AUTHORIZED"),
-                                             ("http://engine.vanhaus.co", "danwor-hub-test", "DESTINATION_NOT_AUTHORIZED"),
-                                             (VH_URL, "a:b", "CREDENTIALS_NOT_REPRESENTABLE")])
-def test_invalid_configuration_is_an_explicit_error_never_local_or_remote(monkeypatch, url, cid, problem):
-    set_integration(monkeypatch, url, cid, VH_SECRET)
+@pytest.mark.parametrize("url,key,problem", [("https://evil.example.com", VH_SECRET, "DESTINATION_NOT_AUTHORIZED"),
+                                             ("http://engine.vanhaus.co", VH_SECRET, "DESTINATION_NOT_AUTHORIZED"),
+                                             (VH_URL, "danwor-hub-test:secret", "CREDENTIALS_NOT_REPRESENTABLE")])
+def test_invalid_configuration_is_an_explicit_error_never_local_or_remote(monkeypatch, url, key, problem):
+    set_integration(monkeypatch, url, key)
     ex = AD.resolve()
     assert (ex.kind, ex.problem, ex.error_code) == (AD.INVALID, problem, f"CONFIG_INVALID:{problem}")
     seen = _transport(monkeypatch, lambda r: pytest.fail("sin tráfico"))
@@ -363,35 +375,17 @@ def test_preflight_is_a_no_op_for_local(monkeypatch):
     assert AD.preflight().local and not seen and not seen.caps
 
 
-def test_preflight_negotiates_once_and_the_operation_reuses_the_plan(monkeypatch):
+def test_preflight_validates_configuration_without_traffic_and_the_operation_uses_the_governed_plan(monkeypatch):
+    # La API Key no admite la consulta de capacidades: la validación temprana es de configuración y el plan es el fijo de la modalidad gobernada
+    # (gzip, límites NO determinables por el consumidor: los aplica el servicio antes de autorizar).
     set_integration(monkeypatch)
-    seen = _transport(monkeypatch, lambda r: pytest.fail("sin operación"), caps=caps_doc(max_body=1000, max_decoded=5000))
+    seen = _transport(monkeypatch, lambda r: pytest.fail("sin operación"))
     with AD.operation_scope():
         assert AD.preflight().remote
         plan = AD.transport_plan()
-        assert AD.transport_plan() is plan and len(seen.caps) == 1
-        assert (plan.encoding, plan.max_wire_bytes, plan.max_decoded_bytes) == ("gzip", 1000, 5000)       # límites ANUNCIADOS, sin techos propios
-    AD.transport_plan()
-    assert len(seen.caps) == 2                                                                  # fuera del ámbito no hay plan heredado
-
-
-@pytest.mark.parametrize("caps,code", [
-    (httpx.Response(401, json={"contract": "service-error/v1", "error": {"code": "UNAUTHORIZED"}}), "CAPABILITIES:UNAUTHORIZED:401"),
-    (httpx.Response(503, text="down"), "CAPABILITIES:HTTP_ERROR:503"),
-    (httpx.Response(200, json={"contract": "otro"}), "CAPABILITIES:RESPONSE_INVALID:200"),
-])
-def test_preflight_failures_are_explicit_and_stable(monkeypatch, caps, code):
-    set_integration(monkeypatch)
-    seen = _transport(monkeypatch, lambda r: pytest.fail("sin operación"), caps=caps)
-    with pytest.raises(AD.PreflightError) as e:
-        AD.preflight()
-    assert e.value.code == code and len(seen.caps) == 1 and VH_SECRET not in json.dumps(e.value.error or {})
-
-
-def test_absent_capabilities_endpoint_is_identity_without_local_limits(monkeypatch):
-    set_integration(monkeypatch)
-    _transport(monkeypatch, lambda r: pytest.fail("sin operación"), caps=httpx.Response(404, json={"detail": "Not Found"}))
-    assert AD.transport_plan() == vh.ABSENT_PLAN
+        assert AD.transport_plan() is plan and plan == vh.GOVERNED_PLAN
+        assert (plan.encoding, plan.max_wire_bytes, plan.max_decoded_bytes) == ("gzip", None, None)
+    assert not seen and not seen.caps and seen.governed == []
 
 
 # ─────────────────────────── AD_HOC end to end: validación ANTES de la extracción SAP ───────────────────────────
@@ -403,11 +397,9 @@ def test_adhoc_without_integration_has_no_remote_traffic(monkeypatch, remote_env
 
 
 @pytest.mark.parametrize("setup,caps,code", [
-    (lambda mp: set_integration(mp, cid=""), None, "REMOTE_CONFIG_INVALID:CONFIG_INCOMPLETE"),
+    (lambda mp: set_integration(mp, key=""), None, "REMOTE_CONFIG_INVALID:CONFIG_INCOMPLETE"),
     (lambda mp: set_integration(mp, url="https://evil.example.com"), None, "REMOTE_CONFIG_INVALID:DESTINATION_NOT_AUTHORIZED"),
-    (set_integration, httpx.Response(401, json={"contract": "service-error/v1", "error": {"code": "UNAUTHORIZED"}}),
-     "REMOTE_CAPABILITIES:UNAUTHORIZED:401"),
-    (set_integration, httpx.Response(503, text="down"), "REMOTE_CAPABILITIES:HTTP_ERROR:503"),
+    (lambda mp: set_integration(mp, key="id:secret"), None, "REMOTE_CONFIG_INVALID:CREDENTIALS_NOT_REPRESENTABLE"),
 ])
 def test_adhoc_fails_before_the_sap_extraction_when_the_executor_cannot_run(monkeypatch, remote_env, setup, caps, code):
     setup(monkeypatch)
@@ -423,7 +415,7 @@ def test_adhoc_504_during_the_operation_is_a_failure_without_local_fallback(monk
     seen = _transport(monkeypatch, lambda r: httpx.Response(504, content=b"<html>Gateway Timeout</html>", headers={"Retry-After": "5"}))
     out = svc.run(_vals(), SECRET)
     assert out.state == "FAILED" and out.error_code.startswith("REMOTE_") and "504" in out.error_code and len(seen) == 1
-    assert remote_env["exports"] == 1 and len(seen.caps) == 1 and not out.result_id
+    assert remote_env["exports"] == 1 and not seen.caps and not out.result_id
 
 
 # ─────────────────────────── telemetría ───────────────────────────

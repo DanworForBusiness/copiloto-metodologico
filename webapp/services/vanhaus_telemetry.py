@@ -27,7 +27,9 @@ V2_KEYS = V1_KEYS | {"capability", "client_ref", "error", "levels", "executor", 
                      "transport",   # CAP-01.B: plan y tamaños de transporte (encoding, wire/decoded bytes, compresión); nunca contenido
                      "resources", "diagnostic"}   # OBS-01: execution-resources/v1 reducido + diagnóstico saneado (hub-execution-stats/v1)
 TRANSPORT_KEYS = frozenset({"encoding", "capability", "max_wire_bytes", "max_decoded_bytes", "decoded_bytes", "wire_bytes", "compress_s",
-                            "rejected"})
+                            "rejected",
+                            # modalidad gobernada (credencial única): metadatos del ciclo, nunca la clave ni la Idempotency-Key
+                            "mode", "replay", "recovered", "governed_execution_id", "governed_state", "governed_outcome"})
 ERROR_KEYS = frozenset({"code", "http_status", "service_code", "reason", "body_shape", "retry_after_present"})
 DIAGNOSTIC_KEYS = frozenset({"cause_class", "code", "stage", "engine_code", "engine_status", "execution_id"})
 RESOURCE_KEYS = frozenset({"contract", "scope", "rss_bytes", "process_peak_rss_bytes", "peak_exact", "samples", "sample_interval_ms", "rss_source",

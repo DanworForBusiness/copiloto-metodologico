@@ -99,7 +99,7 @@ def test_t5_a_collision_only_a_legacy_bundle_reveals_is_rolled_back_locally_and_
     pre, remote_pre = ctx.digest(), dict(remote.objects)
     _qa_changes_the_shared_dimension(ctx)
     res, _ = ctx.publish(space="QA")
-    assert (res.status, res.error_code) == (txn.ROLLED_BACK, "CATALOG_GENERATION_FAILED")
+    assert (res.status, res.error_code) == (txn.ROLLED_BACK, "SOURCE_NOT_CAPTURED")
     assert ctx.digest() == pre and "SOLO_QA" not in _dim(ctx)                                                  # local: la versión previa, sin evidencia parcial
     assert remote.objects == remote_pre                                                                        # Spaces: intacto
     remote_store.mirror_up()

@@ -3578,26 +3578,19 @@ def catalog_guide_legacy(request: Request, pack: str = Query(DEFAULT_PACK)):
 
 @app.post("/catalog/regenerate", include_in_schema=False)
 def catalog_regenerate(request: Request, graph_token: str = Form("")):
-    """Self-service: regenera el catálogo desde la guía (botón del paso 4), sin
-    pasar por el panel de gestión (owner-only). Gate = estar logueado; la lectura
-    de SharePoint usa el token DELEGADO del propio colaborador (Graph), así que la
-    frontera de seguridad es SharePoint (solo ve el CSN al que ya tiene acceso).
-    Serializado por lock (no corre dos veces en paralelo) y auditado."""
+    """Self-service: regenera el catálogo desde la captura por Datasphere CLI ya
+    publicada en el Hub, sin pasar por el panel de gestión (owner-only). Gate =
+    estar logueado. No lee SharePoint (``graph_token`` se ignora). Serializado por
+    lock (no corre dos veces en paralelo) y auditado."""
     user = auth_service.session_user(request)
     if not user:
         raise HTTPException(401, "Sin sesión")
     started = time.monotonic()
     ran, message = admin_tools.run_catalog_generation_locked(graph_token=graph_token)
     duration_s = round(time.monotonic() - started, 1)
-    ok = ran
+    ok = ran and not message.startswith(("[BLOQUEADO]", "[DETENIDO]"))     # sin captura CLI, o una ejecución anterior sin resultado: nada se regeneró
     if ran:
         _invalidate_catalog_cache()
-    # Token de Graph vencido → SharePoint responde 401. Lo traducimos a una acción
-    # clara para el colaborador (el token no se puede refrescar sin re-login).
-    if ran and "401" in message and "unauthorized" in message.lower():
-        ok = False
-        message = ("Tu token SharePoint expiró, necesitamos que reinicies tu sesión al "
-                   "copiloto (logout/login) y vuelvas a repetir esta acción con un token nuevo.")
     # outcome (Métricas de Uso v2): no corrió (lock ocupado) → rejected; corrió y falló → failed.
     log_activity("catalog_regenerate", user=user, scope=SCOPE_COPILOT, area=AREA_CATALOG, ran=ran, ok=ok, duration_s=duration_s,
                  outcome=(OUTCOME_SUCCESS if ok else OUTCOME_FAILED if ran else OUTCOME_REJECTED))
@@ -3633,12 +3626,35 @@ def _admin_apis_only(request: Request, graph_token: str, step: str, plan_id: str
     return templates.TemplateResponse(request=request, name="partials/admin_apis_sync.html", context=context)
 
 
+def _admin_vanhaus_executions(request: Request, step: str, held_id: str, confirm: str):
+    """Solicitudes a VanHaus sin cerrar o sin resultado recuperable (solo lectura) y, con confirmación explícita, habilitar una ejecución NUEVA para una.
+    No llama a VanHaus ni regenera nada: solo levanta el bloqueo del registro gobernado."""
+    from datetime import datetime as _dt
+
+    from webapp.services import vanhaus_client as vh
+    ledger, notice, error = vh.GovernedLedger.for_config(), "", ""
+    if step == "release":
+        done = confirm == "nueva-ejecucion" and ledger.discard(held_id)
+        if done:
+            notice = ("Ejecución nueva habilitada. Todavía no se pidió ni se consumió nada: la próxima vez que repitas la operación será una ejecución "
+                      "nueva y puede consumir otro crédito.")
+        else:
+            error = "No se habilitó nada: falta la confirmación o la solicitud ya no está registrada."
+        who = auth_service.session_user(request) or {}
+        logging.getLogger("danwor.vanhaus").warning("vanhaus-governed: habilitar ejecución nueva id=%s user=%s ok=%s", held_id[:40], who.get("sub") or "?", done)
+    items = [{**h, "when": _dt.fromtimestamp(h["created_at"]).strftime("%d/%m/%Y %H:%M") if h.get("created_at") else "—"} for h in ledger.held()]
+    return templates.TemplateResponse(request=request, name="partials/admin_vanhaus_executions.html",
+                                      context={"items": items, "notice": notice, "error": error})
+
+
 @app.post("/admin/catalog/generate", response_class=HTMLResponse)
 def admin_catalog_generate(request: Request, graph_token: str = Form(""), scope: str = Form(""), step: str = Form(""), plan: str = Form(""),
                            confirm: str = Form(""), journal: str = Form("")):
     _require_diagnostic(request)
     if scope == "apis_only":
         return _admin_apis_only(request, graph_token, step, plan, confirm, journal)
+    if scope == "vanhaus_executions":
+        return _admin_vanhaus_executions(request, step, plan, confirm)
     # Generación/regeneración COMPLETA del Catálogo (panel owner). Serializada por el MISMO lock que el self-service `/catalog/regenerate` y auditada en Métricas de Uso
     # (misma taxonomía `catalog_regenerate`): operación multi-modelo, sin cliente único. outcome: corrió → success; no corrió (lock/otra operación en curso) → rejected.
     user = auth_service.session_user(request) or {}

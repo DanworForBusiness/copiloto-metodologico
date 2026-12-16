@@ -108,10 +108,13 @@ def test_client_bearer_closed_endpoint_and_redacted(monkeypatch):
     assert KEY not in repr(vh.InstallationSettings("https://engine.vanhaus.co", KEY))
     with pytest.raises(vh.VanHausError):
         _vh(_transport())._get("/api/v1/governed/installation/installations")   # ninguna otra ruta (mucho menos mutativa)
-    monkeypatch.setattr(config, "VANHAUS_INSTALLATION_API_KEY", KEY)
+    monkeypatch.setattr(config, "VANHAUS_API_KEY", KEY)                        # la MISMA credencial que Assessment y Catalog
     monkeypatch.setattr(config, "VANHAUS_API_BASE_URL", "https://evil.example")
     assert vh.installation_settings_from_config() == (None, "DESTINATION_NOT_AUTHORIZED")
-    monkeypatch.setattr(config, "VANHAUS_INSTALLATION_API_KEY", "")
+    monkeypatch.setattr(config, "VANHAUS_API_BASE_URL", "https://engine.vanhaus.co")
+    s, why = vh.installation_settings_from_config()
+    assert why is None and s.api_key == KEY and not hasattr(config, "VANHAUS_INSTALLATION_API_KEY")
+    monkeypatch.setattr(config, "VANHAUS_API_KEY", "")
     assert vh.installation_settings_from_config() == (None, "NOT_CONFIGURED")
 
 
@@ -528,6 +531,8 @@ def test_guided_flow_end_to_end_against_local_engine(wired, monkeypatch, tmp_pat
     if not (h / "engine_8211.py").exists() or not py.exists() or not src.exists():
         pytest.skip("arnés local de Installation no disponible")
     hkey = "vhk_HomologacionLocalSoloStub0001"
+    # ``VANHAUS_INSTALLATION_API_KEY`` es aquí la variable del Engine SIMULADO del arnés (credencial que el stub ESPERA, lado servidor), no del
+    # Hub: el Hub usa la credencial única ``VANHAUS_API_KEY`` (el cliente se construye abajo con ``InstallationSettings`` explícitos).
     proc = subprocess.Popen([str(py), str(h / "engine_8211.py"), str(src), str(tmp_path / "engine"), "8213"],
                             env={**os.environ, "VANHAUS_INSTALLATION_API_KEY": hkey, "PYTHONDONTWRITEBYTECODE": "1"})
     try:

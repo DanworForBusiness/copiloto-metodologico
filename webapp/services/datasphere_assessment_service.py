@@ -877,6 +877,8 @@ def _run(values: FormValues, client_secret: str, *, user_email: str = "", on_lin
             result_id = save_result(rr.profile, client_display=values.client, client_dir=client_dir, terminal_am=values.root_object, owner=user_email,
                                     execution_log=trace, space=values.space, evidence_extensions=rr.extensions or None, judgment=rr.judgment,
                                     execution_provenance=rr.provenance)
+            from webapp.services import assessment_remote as RM
+            RM.release(rr.provenance)                                           # resultado ad hoc ya guardado en el Hub
             if on_phase is not None:
                 on_phase(PHASE_DONE)
             log.info("datasphere_assessment op=%s user=%s client=%s space=%s model=%s status=SUCCESS executor=VANHAUS_REMOTE exec=%s duration=%.1fs",
@@ -915,7 +917,7 @@ _REFRESH_LOCK = threading.Lock()
 
 
 def refresh_catalog(*, user_email: str = "") -> Outcome:
-    """Regenera el catálogo desde el pool CSN con el MISMO paso que usa el CLI (``regenerate_catalog_from_pool``). Es explícito:
+    """Regenera el catálogo desde la captura CLI acreditada (``catalog_cli_pool``) con el MISMO paso que usa el CLI (``regenerate_catalog_from_pool``). Es explícito:
     la exportación nunca lo dispara sola. Sirve para que el flujo exportado exista como entrada del Catálogo (y por tanto del
     informe de assessment)."""
     op_id = uuid.uuid4().hex[:10]
@@ -927,7 +929,9 @@ def refresh_catalog(*, user_email: str = "") -> Outcome:
         csn_cache = Path(os.getenv("DANWOR_CATALOG_CSN_CACHE", "").strip() or str(catalog_root / ".csn_cache")).resolve()
         roots = {str(catalog_root): "<catalog_local>", str(config.BASE_DIR): "<app>"}
         started = datetime.now(timezone.utc)
-        summary = dsp.regenerate_catalog_from_pool(csn_cache, catalog_root)
+        from webapp.services import catalog_cli_pool
+        summary = catalog_cli_pool.rebuild(csn_cache, catalog_root,
+                                           lambda stage, clients: dsp.regenerate_catalog_from_pool(stage, catalog_root, only_clients=clients))
         try:
             from webapp import main as hub_main
             hub_main._invalidate_catalog_cache()

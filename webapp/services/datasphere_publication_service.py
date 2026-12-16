@@ -329,6 +329,8 @@ PUBLICATION_MESSAGES = {
     "CATALOG_BUSY": "Hay otra operación sobre el Catálogo en curso. No se modificó nada; reintentá en unos minutos.",
     "RECOVERY_REQUIRED": "Hay una operación anterior a medias que no pudo recuperarse. No se publica hasta resolverla; avisá al equipo técnico.",
     "CATALOG_GENERATION_FAILED": "La extracción terminó, pero falló la regeneración del catálogo. Se restauró el estado anterior del Catálogo.",
+    "RESULT_UNAVAILABLE": "Ya se había enviado una solicitud a VanHaus para esta publicación y su resultado no puede recuperarse. La publicación se detuvo: no se pidió otra ejecución, no se consumió otro crédito y se conserva la última versión válida. Una ejecución nueva puede consumir otro crédito: el responsable del Hub tiene que habilitarla en Herramientas de gestión → Ejecuciones de VanHaus.",
+    "SOURCE_NOT_CAPTURED": "El modelo usaría definiciones que no vienen de una captura por Datasphere CLI. La publicación se detuvo sin solicitar ni consumir nada y se restauró el estado anterior. El detalle está en el registro.",
     "VERIFY_FAILED": "La publicación no pasó la verificación posterior. Se restauró el estado anterior del Catálogo.",
     "APPLY_FAILED": "La publicación falló al aplicarse. Se restauró el estado anterior del Catálogo.",
     "PERSISTENCE_UNCONFIRMED": "Publicado en el Catálogo local, pero la persistencia en Spaces NO está confirmada. Reintentá la publicación (es idempotente) para confirmarla.",
@@ -341,10 +343,19 @@ PUBLICATION_MESSAGES = {
 }
 
 
+def pending_note(summary: dict) -> str:
+    """Modelos que comparten algo con lo publicado y no pudieron reevaluarse solo con capturas CLI. Vacío si no hay."""
+    names = list(summary.get("pending") or [])
+    return (f"Assessment pendiente: {', '.join(names)}. Comparte objetos con lo publicado, pero usa definiciones o conexiones sin captura CLI. No se envió a evaluar y se "
+            "conserva el anterior. Para actualizarlo, publicá ese modelo desde «Publicar modelo».") if names else ""
+
+
 def _safe_outcome(values: asd.FormValues, result, trace: list, secrets: tuple, roots: dict, started: datetime, user_email: str, on_line, on_phase) -> "PublicationOutcome":
     """Traduce el ``ExportResult`` de la publicación segura al ``Outcome`` de la UI. SUCCESS ⇔ ``status == COMPLETED``."""
     from tools.catalog import publication_txn as txn
     code = result.error_code or ""
+    if any("RESULT_UNAVAILABLE" in str((f or {}).get("code")) for f in (result.failures or [])):
+        code = "RESULT_UNAVAILABLE"                           # exige una decisión: nunca se confunde con una falla genérica del assessment
     common = dict(trace=trace, operation_id=result.operation_id, duration_s=result.duration_s, status=result.status, durability=result.durability,
                   stages=dict(result.stages), deferred_reasons=list(result.deferred_reasons), failures=list(result.failures),
                   replacement=(dict(result.replacement) if getattr(result, "replacement", None) else None))
@@ -363,10 +374,10 @@ def _safe_outcome(values: asd.FormValues, result, trace: list, secrets: tuple, r
         if result.status in txn.SUCCESS_STATUSES:
             log.info("datasphere_publication op=%s user=%s client=%s space=%s model=%s status=COMPLETED change=%s durability=%s duration=%.1fs files=%s",
                      result.operation_id, user_email, values.client, values.space, values.root_object, result.outcome, result.durability, duration, result.exported_files)
-            return PublicationOutcome("SUCCESS", stage="publish", terminal_am=values.root_object, **common)
+            return PublicationOutcome("SUCCESS", message=pending_note(summary), stage="publish", terminal_am=values.root_object, **common)
         log.warning("datasphere_publication op=%s user=%s client=%s space=%s model=%s status=%s code=%s", result.operation_id, user_email, values.client, values.space,
                     values.root_object, result.status, code)
-        return PublicationOutcome(STATE_PARTIAL, code, PUBLICATION_MESSAGES.get(code, "Publicación parcial."), stage="publish", title=TITLE_PARTIAL,
+        return PublicationOutcome(STATE_PARTIAL, code, " ".join(filter(None, (PUBLICATION_MESSAGES.get(code, "Publicación parcial."), pending_note(summary)))), stage="publish", title=TITLE_PARTIAL,
                                   terminal_am=values.root_object, **common)
     log.warning("datasphere_publication op=%s user=%s client=%s space=%s model=%s status=%s code=%s", result.operation_id, user_email, values.client, values.space,
                 values.root_object, result.status, code)

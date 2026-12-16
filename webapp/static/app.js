@@ -686,18 +686,16 @@ function dwShowLightbox(src) {
   ov.classList.add("is-open");
 }
 // Regeneración self-service pedida desde un iframe embebido (la guía "Cómo
-// publicar"). El token de Graph vive en el sessionStorage del copiloto (este
-// contexto), no en el del iframe; por eso el POST lo hace el PADRE y devuelve el
-// resultado al iframe que lo pidió.
-async function dwRunRegenerate(source) {
-  const token = await dwGraphToken();
+// publicar"): el POST lo hace el PADRE y devuelve el resultado al iframe que lo
+// pidió. Usa la captura por Datasphere CLI ya publicada: no lee SharePoint.
+function dwRunRegenerate(source) {
   const reply = (ok, message) => {
     if (source) { try { source.postMessage({ type: "dw-regenerate-result", ok: ok, message: message }, window.location.origin); } catch (e) {} }
   };
   fetch("/catalog/regenerate", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ graph_token: token }),
+    body: new URLSearchParams(),
   })
     .then(r => r.ok ? r.json() : Promise.reject(r.status))
     .then(d => reply(!!d.ok, String(d.message || "")))
