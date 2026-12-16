@@ -208,10 +208,7 @@ def _generate(pool: Path, catalog_root: Path, files: dict[str, list[Path]], gene
     before = gc._load_catalog_manifest(catalog_root)
     stage = Path(tempfile.mkdtemp(prefix="catalog-cli-"))
     try:
-        for src in (f for group in files.values() for f in group):
-            target = stage / src.relative_to(pool)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, target)
+        _copy(pool, [f for group in files.values() for f in group], stage)
         text = generate(stage, set(files))
     finally:
         shutil.rmtree(stage, ignore_errors=True)
@@ -224,33 +221,72 @@ def _generate(pool: Path, catalog_root: Path, files: dict[str, list[Path]], gene
 
 
 # ── «Publicar modelo» ──
-def _guard_sources(pool: Path, catalog_root: Path, client: str, root: str, files: list[Path]) -> None:
-    """El Assessment lee el pool completo del cliente: si el modelo publicado alcanzara ahí definiciones que su captura no trae, mezclaría fuentes."""
-    from tools.catalog.modeling_assessment import shadow
-    try:
-        _key, group = shadow.select_pool(pool, client)
-        entities, universe, _shadows = shadow.semantic_universe(shadow.load_pool(group, shadow.governed_names(catalog_root, client)), group)
-    except (shadow.AssessmentPoolLoadError, shadow.ClientNotFoundError, shadow.AmbiguousClientDomainError) as exc:
-        raise SourceMixError(f"El conjunto de definiciones del cliente no puede leerse sin mezclar fuentes: {exc}") from exc
-    if root not in entities or not universe.graph.has_node(root):
-        return
-    names, derived = _captured(files)
-    foreign = sorted(n for n in universe.graph.semantic_closure(root) if n in entities and n not in names and n not in derived)
-    if foreign:
-        raise SourceMixError(f"{root} depende de definiciones que no están en ninguna captura CLI y solo existen en otra fuente: {', '.join(foreign)}")
+class Accredited:
+    """Evidencia acreditada de un cliente para evaluar modelos. El pool completo solo se lee para detectar qué usa cada modelo que la captura NO trae."""
+
+    def __init__(self, pool: Path, catalog_root: Path, client: str):
+        from tools.catalog import generate_catalog as gc
+        from tools.catalog.modeling_assessment import connection_catalog, shadow
+        self.pool, self.client = Path(pool), client
+        downloaded = gc._load_download_manifest(self.pool).get("folder") or {}
+        manifests = sorted((Path(catalog_root) / ".lineage_runs" / client).rglob("lineage-manifest.json"))
+        _all, _why, self.files = _capture(self.pool, client, manifests, downloaded)
+        try:
+            _key, group = shadow.select_pool(self.pool, client)
+            self.entities, universe, _shadows = shadow.semantic_universe(shadow.load_pool(group, shadow.governed_names(Path(catalog_root), client)), group)
+        except (shadow.AssessmentPoolLoadError, shadow.ClientNotFoundError, shadow.AmbiguousClientDomainError) as exc:
+            raise SourceMixError(f"El conjunto de definiciones del cliente no puede leerse sin mezclar fuentes: {exc}") from exc
+        self.graph = universe.graph
+        self.names, self.derived = _captured(self.files)
+        # fichas de conexión: valen las leídas del tenant (bitácora del Catálogo de conexiones) y las que no figuran como descargadas de SharePoint
+        from webapp.services import connectivity_catalog_update as ccu
+        own, sp = {r.lower() for r in ccu.protected_rels(self.pool)}, {str(k).lower() for k in downloaded}
+        fichas = sorted((self.pool / client / "Conexiones").glob("conn_space_*.json"))
+        self.connections = [p for p in fichas if (rel := p.relative_to(self.pool).as_posix().lower()) in own or rel not in sp]
+        self._types = connection_catalog.connection_types(self.pool, client)
+        self._own_types = self._types
+        if len(self.connections) != len(fichas):
+            with tempfile.TemporaryDirectory(prefix="conn-cli-") as tmp:
+                _copy(self.pool, self.connections, Path(tmp))
+                self._own_types = connection_catalog.connection_types(Path(tmp), client)
+
+    def problem(self, model: str) -> str | None:
+        """Por qué ``model`` NO puede evaluarse solo con evidencia acreditada, o ``None``."""
+        from tools.catalog.modeling_assessment.facts_field_lineage import _GOVERNED_APPLICATION_CONNECTION_TYPES as governed
+        if model not in self.entities or not self.graph.has_node(model):
+            return None if model in self.names else f"{model} no está en ninguna captura CLI"
+        closure = [n for n in self.graph.semantic_closure(model) if n in self.entities]
+        foreign = sorted(n for n in closure if n not in self.names and n not in self.derived)
+        if foreign:
+            return f"{model} depende de definiciones que no están en ninguna captura CLI y solo existen en otra fuente: {', '.join(foreign)}"
+        used = {str(getattr(self.entities[n], "remote_connection", None) or "") for n in closure}
+        loose = sorted(c for c in used if self._types.get(c) != self._own_types.get(c) and {self._types.get(c), self._own_types.get(c)} & set(governed))
+        return f"{model} usa conexiones cuya ficha solo viene de otra fuente: {', '.join(loose)}" if loose else None
+
+    def stage(self, target: Path) -> Path:
+        """Copia en ``target`` SOLO la evidencia acreditada, con las mismas rutas relativas."""
+        _copy(self.pool, [*self.files, *self.connections], Path(target))
+        return Path(target)
+
+
+def _copy(pool: Path, files: list[Path], target: Path) -> None:
+    for src in files:
+        dst = target / src.relative_to(pool)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
 
 
 def publish(pool: Path, catalog_root: Path, client: str, root: str, generate: Callable[[Path, set[str]], str], *,
             changed: set[str] = frozenset(), released: set[str] = frozenset()) -> str:
     """Catálogo del cliente tras publicar ``root``, SOLO desde capturas acreditadas. ``changed``: objetos que esta publicación escribió o quitó; ``released``:
     los que el modelo dejó de usar. Si la captura no cubre el Catálogo vigente, los dominios ajenos quedan byte a byte como estaban y lo no capturado se conserva."""
-    from tools.catalog import generate_catalog as gc
     pool, catalog_root = Path(pool), Path(catalog_root)
-    manifests = sorted((catalog_root / ".lineage_runs" / client).rglob("lineage-manifest.json"))
-    _all, _why, files = _capture(pool, client, manifests, gc._load_download_manifest(pool).get("folder") or {})
+    evidence = Accredited(pool, catalog_root, client)
+    files = evidence.files
     if not files:
         raise SourceMixError(f"La captura CLI de {root} no pudo acreditarse")
-    _guard_sources(pool, catalog_root, client, root, files)
+    if why := evidence.problem(root):                                             # su Assessment es requisito de la publicación: se detiene acá, antes de solicitar nada
+        raise SourceMixError(why)
     cov = coverage(pool, catalog_root, client, files, released=released)
     before = _snapshot(catalog_root / client) if cov.missing else {}
     text = _generate(pool, catalog_root, {client: files}, generate)

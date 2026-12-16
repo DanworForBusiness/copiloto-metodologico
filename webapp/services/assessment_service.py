@@ -279,12 +279,36 @@ def dependency_verdict(env: dict | None, res: "Resolution") -> str:
     return dependency_verdict_from(stored, (env or {}).get("dependency_rule_version"), ma_dependencies.DEPENDENCY_RULE_VERSION, closure_signature(res))
 
 
+# Copia temporal con SOLO la evidencia CLI acreditada del Catálogo (publicación): conserva la autoridad de sus manifiestos.
+_CAPTURE_ROOT: contextvars.ContextVar[Path | None] = contextvars.ContextVar("assessment_capture_root", default=None)
+
+
+@contextlib.contextmanager
+def capture_evidence(root: Path, client: str, terminal_am: str):
+    """``Resolution`` del AM sobre la evidencia acreditada ya copiada en ``root`` (mismas rutas relativas que el pool)."""
+    token = _CAPTURE_ROOT.set(Path(root))
+    try:
+        tag, payload = _select(Path(root), client, "")
+        if tag != "OK":
+            raise PrepareError(tag, terminal_am)
+        (client_dir, domain_dir), group = payload
+        idx = _index_for(Path(root), payload[0], group)
+        if idx.error or terminal_am not in idx.terminal_ams:
+            raise PrepareError(idx.error or "AM_NOT_TERMINAL", terminal_am)
+        yield Resolution("OK", client, terminal_am, client_dir, domain_dir, idx.signature, Path(root))
+    finally:
+        with _index_lock:
+            for key in [k for k in _index_memo if k[0] == str(root)]:
+                del _index_memo[key]
+        _CAPTURE_ROOT.reset(token)
+
+
 def _governed_for(root: Path | None, client_dir: str) -> dict:
     """Autoridad del reemplazo de Space confirmado para el pool del CATÁLOGO (mismo contrato que su generador). Otro pool (p. ej. el temporal de un
     Assessment ad hoc) no la usa: sus archivos no son los que acreditan los manifiestos del Catálogo."""
     try:
         cache = Path(os.getenv("DANWOR_CATALOG_CSN_CACHE", "").strip() or str(catalog_dir() / ".csn_cache"))
-        if root is None or Path(root).resolve() != cache.resolve():
+        if root is None or (Path(root).resolve() != cache.resolve() and Path(root) != _CAPTURE_ROOT.get()):
             return {}
         return ma_shadow.governed_names(catalog_dir(), client_dir)
     except Exception:                                   # noqa: BLE001 — sin manifiestos legibles no hay autoridad: carga de siempre
@@ -1081,7 +1105,7 @@ def _status_from(entry: Any, res: Resolution, versions: dict) -> AssessmentStatu
         return AssessmentStatus(INCOMPATIBLE_SCHEMA, eid, client, am, reason=INCOMPATIBLE_MESSAGE, error_code="INCOMPATIBLE_SCHEMA",
                                 generated_at=env.get("generated_at"), business_classification=bcl)
     # El pool completo del cliente cambió → solo invalida este assessment si cambió algo que ÉL puede leer (firma de dependencias del AM): regla pura compartida.
-    cur, drift, dependency = resolve_currentness(env.get("input_pool_signature"), env.get("assessment_versions"), res.pool_signature, versions,
+    cur, drift, dependency = resolve_currentness(env.get("published_pool_signature") or env.get("input_pool_signature"), env.get("assessment_versions"), res.pool_signature, versions,
                                                  lambda: dependency_verdict(env, res))
     if cur.state == CURRENT:
         return AssessmentStatus(CURRENT, eid, client, am, generated_at=env.get("generated_at"), profile=prof, judgment=jdg, domain_classification=dcl, business_classification=bcl, review_evidence=rev_ev,
@@ -1515,10 +1539,12 @@ def governed_update_opportunity(client: str | None, terminal_am: str | None, can
             "provenance_validated": provenance_validated, "gov_space": gov_space, "candidate_space": cand_space}
 
 
-def prepare_regeneration(entry: Any, res: Resolution | None = None) -> PreparedAssessment | None:
+def prepare_regeneration(entry: Any, res: Resolution | None = None, evidence: Resolution | None = None) -> PreparedAssessment | None:
     """Corre el motor canónico en MEMORIA contra el pool actual y devuelve el sobre candidato (``status=OK``), o None si el AM no es aplicable. NO escribe nada y NO deja un sobre FAILED:
-    cualquier falla lanza ``PrepareError`` (la publicación se deshace y conserva la última versión válida)."""
+    cualquier falla lanza ``PrepareError`` (la publicación se deshace y conserva la última versión válida).
+    ``evidence``: lo ÚNICO que se evalúa y se envía (captura CLI acreditada); ``res`` es el pool publicado, contra el que se mide la vigencia."""
     res = res or resolve_entry(entry)
+    ev = evidence or res
     if res.kind in ("NO_TERMINAL_AM", "MULTIPLE_TERMINAL_AMS"):
         return None
     if res.kind != "OK":
@@ -1528,7 +1554,7 @@ def prepare_regeneration(entry: Any, res: Resolution | None = None) -> PreparedA
     # se conserva la última versión válida. La ejecución metodológica satisfactoria NO autoriza la publicación: la unidad sigue decidiendo.
     from webapp.services import assessment_remote as RM
     try:
-        rout = _remote_regeneration(res, _load_envelope(client, am))
+        rout = _remote_regeneration(ev, _load_envelope(client, am))
     except ReplacementAbstained as exc:
         log.warning("assessment: reemplazo REMOTE abstenido (publicación) para %s/%s: %s", client, am, exc.code)
         raise PrepareError(exc.code, am) from None
@@ -1536,9 +1562,9 @@ def prepare_regeneration(entry: Any, res: Resolution | None = None) -> PreparedA
         log.warning("assessment: REMOTE no ejecutado (publicación) para %s/%s: %s", client, am, exc.code)
         raise PrepareError(f"REMOTE_{exc.code}", am) from None
     if rout is not None:
-        return _prepared_from_remote(entry, res, rout)
+        return _prepared_from_remote(entry, res, rout, ev)
     try:
-        doc, meta = _engine_assess(res.pool_root, res.client_dir, am, res.domain_dir)
+        doc, meta = _engine_assess(ev.pool_root, ev.client_dir, am, ev.domain_dir)
         state = doc.get("assessment_state")
         if state == "NOT_APPLICABLE":
             return None
@@ -1559,7 +1585,7 @@ def prepare_regeneration(entry: Any, res: Resolution | None = None) -> PreparedA
         log.exception("assessment: fallo de generación (publicación) para %s/%s", client, am)
         raise PrepareError("GENERATION_ERROR", am) from None
     sig = (doc.get("scope") or {}).get("pool_signature") or (meta or {}).get("pool_signature")
-    if sig != res.pool_signature:
+    if sig != ev.pool_signature:
         raise PrepareError("POOL_SIGNATURE_MISMATCH", am)
     se_sidecar, se_in = _structural_for(meta, doc, am, sig)
     try:                                                # P0.1: validado ANTES de escribir nada (la etapa corre antes del commit local y de la confirmación remota)
@@ -1573,12 +1599,19 @@ def prepare_regeneration(entry: Any, res: Resolution | None = None) -> PreparedA
                     structural_evidence=se_sidecar,
                     closure_signature=closure_signature(res))
     env.update(carried)
+    _note_published_pool(env, res)
     if not (env.get("assessment_versions") == current_assessment_versions() and _valid_profile(env)):
         raise PrepareError("WOULD_NOT_BE_CURRENT", am)
     return PreparedAssessment(client, am, "REGENERATE", env, getattr(entry, "entry_id", ""))
 
 
-def _prepared_from_remote(entry: Any, res: Resolution, rout: Any) -> PreparedAssessment | None:
+def _note_published_pool(env: dict, res: Resolution) -> None:
+    """La evidencia evaluada es un subconjunto del pool (cliente mixto): se registra contra qué pool se publicó, para medir la vigencia sin declararlo cambiado."""
+    if env.get("input_pool_signature") != res.pool_signature:
+        env["published_pool_signature"] = res.pool_signature
+
+
+def _prepared_from_remote(entry: Any, res: Resolution, rout: Any, ev: Resolution) -> PreparedAssessment | None:
     """Sobre candidato de publicación con el resultado REMOTE ya validado (mismas comprobaciones que el camino LOCAL; sin escribir nada)."""
     from webapp.services import assessment_remote as RM
     client, am = res.client, res.terminal_am
@@ -1589,13 +1622,14 @@ def _prepared_from_remote(entry: Any, res: Resolution, rout: Any) -> PreparedAss
     if rout.state != "ASSESSED":
         raise PrepareError("POOL_LOAD_ERROR", am)
     doc, meta, sig = rout.profile, rout.meta, rout.pool_signature
-    if sig != res.pool_signature:
+    if sig != ev.pool_signature:
         raise PrepareError("POOL_SIGNATURE_MISMATCH", am)
     env = _envelope(client, am, status="OK", profile=doc, pool_signature=sig, versions=dict(doc["versions"]), judgment=rout.judgment,
                     domain_classification=_derive_domain_classification(entry, am), business_classification=_derive_business_classification(entry, am),
                     review_evidence=(meta or {}).get("review_evidence"), structural_evidence=rout.sidecar, closure_signature=closure_signature(res))
     env.update(rout.carried)
     env["execution_provenance"] = rout.provenance
+    _note_published_pool(env, res)
     if not (env.get("assessment_versions") == current_assessment_versions() and _valid_profile(env)):
         raise PrepareError("WOULD_NOT_BE_CURRENT", am)
     return PreparedAssessment(client, am, "REGENERATE", env, getattr(entry, "entry_id", ""))

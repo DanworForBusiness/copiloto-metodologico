@@ -122,6 +122,7 @@
     form.querySelectorAll("[data-dsp-error]").forEach((p) => { p.textContent = ""; p.hidden = true; });
     setHidden(el(panel, "[data-dsp-failed]"), true);
     setHidden(el(panel, "[data-dsp-done]"), true);
+    setHidden(el(panel, "[data-dsp-pending]"), true);
     setHidden(el(panel, "[data-dsp-bg]"), true);
     log.textContent = "";
     detail.open = true;
@@ -189,6 +190,11 @@
     if (done && done.state === "SUCCESS" && done.result_url && doneBox) {
       el(doneBox, "[data-dsp-done-link]").href = done.result_url;
       setHidden(doneBox, false);
+    }
+    const pending = el(panel, "[data-dsp-pending]");            // Assessment de otros modelos que no pudo reevaluarse: el éxito no lo oculta
+    if (pending && done && done.state === "SUCCESS" && done.message) {
+      pending.textContent = done.message;
+      setHidden(pending, false);
     }
 
     setHidden(el(panel, "[data-dsp-bg]"), true);                // terminó: el resultado lo informa el panel

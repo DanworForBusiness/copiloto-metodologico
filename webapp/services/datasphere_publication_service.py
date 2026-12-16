@@ -343,6 +343,13 @@ PUBLICATION_MESSAGES = {
 }
 
 
+def pending_note(summary: dict) -> str:
+    """Modelos que comparten algo con lo publicado y no pudieron reevaluarse solo con capturas CLI. Vacío si no hay."""
+    names = list(summary.get("pending") or [])
+    return (f"Assessment pendiente: {', '.join(names)}. Comparte objetos con lo publicado, pero usa definiciones o conexiones sin captura CLI. No se envió a evaluar y se "
+            "conserva el anterior. Para actualizarlo, publicá ese modelo desde «Publicar modelo».") if names else ""
+
+
 def _safe_outcome(values: asd.FormValues, result, trace: list, secrets: tuple, roots: dict, started: datetime, user_email: str, on_line, on_phase) -> "PublicationOutcome":
     """Traduce el ``ExportResult`` de la publicación segura al ``Outcome`` de la UI. SUCCESS ⇔ ``status == COMPLETED``."""
     from tools.catalog import publication_txn as txn
@@ -367,10 +374,10 @@ def _safe_outcome(values: asd.FormValues, result, trace: list, secrets: tuple, r
         if result.status in txn.SUCCESS_STATUSES:
             log.info("datasphere_publication op=%s user=%s client=%s space=%s model=%s status=COMPLETED change=%s durability=%s duration=%.1fs files=%s",
                      result.operation_id, user_email, values.client, values.space, values.root_object, result.outcome, result.durability, duration, result.exported_files)
-            return PublicationOutcome("SUCCESS", stage="publish", terminal_am=values.root_object, **common)
+            return PublicationOutcome("SUCCESS", message=pending_note(summary), stage="publish", terminal_am=values.root_object, **common)
         log.warning("datasphere_publication op=%s user=%s client=%s space=%s model=%s status=%s code=%s", result.operation_id, user_email, values.client, values.space,
                     values.root_object, result.status, code)
-        return PublicationOutcome(STATE_PARTIAL, code, PUBLICATION_MESSAGES.get(code, "Publicación parcial."), stage="publish", title=TITLE_PARTIAL,
+        return PublicationOutcome(STATE_PARTIAL, code, " ".join(filter(None, (PUBLICATION_MESSAGES.get(code, "Publicación parcial."), pending_note(summary)))), stage="publish", title=TITLE_PARTIAL,
                                   terminal_am=values.root_object, **common)
     log.warning("datasphere_publication op=%s user=%s client=%s space=%s model=%s status=%s code=%s", result.operation_id, user_email, values.client, values.space,
                 values.root_object, result.status, code)
