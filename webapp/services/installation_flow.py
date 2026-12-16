@@ -8,7 +8,9 @@ Un rechazo del servicio (saldo, servicio no operativo, plan cambiado…) se mues
 """
 from __future__ import annotations
 
+import functools
 import re
+import threading as _threading
 
 from webapp.services import installation_availability as ia
 from webapp.services import installation_binding as ib
@@ -83,14 +85,15 @@ def allowed_supplies(client: str, model: str) -> dict[str, dict]:
     if cur["state"] != ib.BOUND:
         return {}
     ref = cur["binding"].get("package_ref") or {}
+    gone = deleted(client, model)                                   # las eliminadas del Hub no cuentan como instalaciones de este alcance
     if ref.get("supply_id"):
-        return {ref["supply_id"]: {"supply_id": ref["supply_id"], "label": ref.get("label") or ref["supply_id"], "entry_id": None}}
+        return {ref["supply_id"]: {"supply_id": ref["supply_id"], "label": ref.get("label") or ref["supply_id"], "entry_id": None, "deleted": gone}}
     t = ipk.latest_transfer(client, model)
     if not t or t.get("binding_event_id") != cur["head"] or t.get("grouping_id") != ref.get("grouping_id"):
         return {}                                                   # sin transferencia de ESTE alcance vigente no hay nada que instalar
     pkgs = t.get("packages") or []
     return {p["supply_id"]: {"supply_id": p["supply_id"], "label": p.get("label") or p.get("root") or p["supply_id"], "entry_id": p.get("entry_id"),
-                             "root": p.get("root"), "since": t.get("decided_at")} for p in pkgs}
+                             "root": p.get("root"), "since": t.get("decided_at"), "deleted": gone} for p in pkgs}
 
 
 def package_for(allowed: dict[str, dict], entry_id: str) -> dict | None:
@@ -269,6 +272,9 @@ def installations(client: vh.InstallationClient, allowed: dict[str, dict], limit
 
 def _installations(client: vh.InstallationClient, allowed: dict[str, dict], limit: int) -> list[dict]:
     rows = _call(client, "GET", "/installations").get("installations") or []
+    # Las eliminadas del Hub siguen en el listado del servicio: se descartan ANTES de leerlas (no agotan el tope ni vuelven incierto el listado).
+    gone = set().union(*(p.get("deleted") or () for p in allowed.values()))
+    rows = [r for r in rows if r.get("installation_id") not in gone]
     # Una instalación creada ANTES de la transferencia autorizada de los paquetes vigentes no puede ser de ellos: el listado solo trae el rótulo
     # (todas las versiones de un modelo comparten «Sales Document Item»), y sin este corte las de paquetes anteriores agotan el tope y el
     # listado queda incierto para siempre. Sin fecha en alguna de las dos puntas no se descarta nada.
@@ -774,16 +780,29 @@ def _refs_path(client: str, model: str) -> Path:
     return Path(config.BASE_DIR) / config.CATALOG_INSTALLATION_NAME / "refs" / f"{key}.json"
 
 
+_REFS_LOCK = _threading.RLock()                                      # leer-modificar-escribir: un polling no puede pisar una eliminación
+
+
 def remembered(client: str, model: str) -> list[str]:
-    """iids conocidos para este modelo, del más reciente al más antiguo."""
+    """iids conocidos para este modelo, del más reciente al más antiguo (sin las eliminadas del Hub)."""
     import json
     try:
         rows = json.loads(_refs_path(client, model).read_text(encoding="utf-8")).get("installations") or []
-        return [r["iid"] for r in sorted(rows, key=lambda r: r.get("at") or "", reverse=True) if re.fullmatch(r"ins_[0-9a-z]{1,28}", r.get("iid") or "")]
+        return [r["iid"] for r in sorted(rows, key=lambda r: r.get("at") or "", reverse=True)
+                if re.fullmatch(r"ins_[0-9a-z]{1,28}", r.get("iid") or "") and not r.get("deleted_at")]
     except Exception:                                                   # noqa: BLE001 — sin referencia se recurre al listado del servicio
         return []
 
 
+def _locked(fn):
+    @functools.wraps(fn)
+    def inner(*args, **kw):
+        with _REFS_LOCK:
+            return fn(*args, **kw)
+    return inner
+
+
+@_locked
 def remember(client: str, model: str, iid: str, at: str | None = None, destination: str | None = None,
              created_by: str | None = None, installed_by: str | None = None) -> None:
     """Referencia del Hub a una instalación de este modelo. ``destination`` = etiqueta NO secreta del cliente de destino (la registra la
@@ -798,6 +817,8 @@ def remember(client: str, model: str, iid: str, at: str | None = None, destinati
         path = _refs_path(client, model)
         rows = json.loads(path.read_text(encoding="utf-8")).get("installations") if path.is_file() else []
         hit = next((r for r in rows or [] if r.get("iid") == iid), None)
+        if hit is not None and hit.get("deleted_at"):                   # eliminada del Hub: nunca reaparece
+            return
         if hit is not None:
             # quién la creó queda fijo (el primero); quién la instaló es quien inició su ejecución más reciente
             upd = {**({"destination": label} if label else {}), **({"created_by": people["created_by"]} if people.get("created_by") and not hit.get("created_by") else {}),
@@ -937,7 +958,7 @@ def catalog_state(client: vh.InstallationClient | None, client_name: str, model:
     conocida y queda «no disponible»: nunca vuelve a ofrecer crear."""
     if client is None or not allowed:
         return {"state": "none", "label": CATALOG_ACTIONS["none"], "iid": None}
-    gone = abandoned(client_name, model)
+    gone = abandoned(client_name, model) | deleted(client_name, model)
     known = [k for k in remembered(client_name, model) if k not in gone]   # abandonadas: solo historial, nunca se retoman solas
     v = None
     try:
@@ -965,10 +986,10 @@ def history(client: vh.InstallationClient, client_name: str, model: str, allowed
             memo: dict | None = None, limit: int = 12) -> list[dict]:
     """Instalaciones de este modelo (referencia del Hub ∪ listado del servicio, identidad por iid y supply_id), la más reciente primero.
     Incluye las de alcances anteriores ya referenciadas: nunca se pierde el acceso porque cambie el alcance aprobado."""
-    ids, gone = remembered(client_name, model), abandoned(client_name, model)
+    ids, gone, out_of_hub = remembered(client_name, model), abandoned(client_name, model), deleted(client_name, model)
     try:
         for r in installations(client, allowed, memo=memo):
-            if r["installation_id"] not in ids:
+            if r["installation_id"] not in ids and r["installation_id"] not in out_of_hub:
                 remember(client_name, model, r["installation_id"], r.get("created_at"))
                 ids.append(r["installation_id"])
     except FlowError:
@@ -993,7 +1014,6 @@ def history(client: vh.InstallationClient, client_name: str, model: str, allowed
 # Solo en memoria de ESTE proceso, aislada por usuario + sesión (cookie vigente) + instalación + conexión (host/token/client id). Vence con la
 # sesión (claim `exp` del token, fijo: el polling no la renueva). Nunca se escribe en disco, cookies, HTML, URL ni logs. Tras un reinicio, en otro
 # worker o con otra sesión no está: el recorrido vuelve a pedir el secret y conserva el mismo iid.
-import threading as _threading
 _SECRET_LOCK = _threading.Lock()
 _SECRETS: dict[tuple[str, str], tuple[str, float, str]] = {}
 
@@ -1075,6 +1095,7 @@ def drop_secret(request, iid: str | None = None) -> None:
                 _SPACES.pop(k, None)
 
 
+@_locked
 def abandon(client: str, model: str, iid: str) -> None:
     """Marca en la referencia DURABLE del Hub que el dueño abandonó esta instalación: deja de retomarse sola, sigue en el historial y su custodia
     del servicio no se toca (no elimina objetos SAP ni revierte operaciones)."""
@@ -1099,3 +1120,63 @@ def abandoned(client: str, model: str) -> set[str]:
     except Exception:                                                   # noqa: BLE001
         return set()
 
+
+# ── Eliminar del Hub (ciclo de vida de la referencia) ──────────────────────────────────────────────────────────────────────────────────────
+# Eliminar una instalación es una decisión del Catálogo sobre SU referencia: deja de listarse, de retomarse y de contar como existente. Los objetos
+# creados en el destino y la custodia del servicio son ajenos y no se tocan. Se borra lo que el Hub materializó por ella (la referencia de conexión
+# de cada usuario), en disco y en el almacén durable. Solo queda la marca mínima —iid, quién y cuándo— para que el listado del servicio no la
+# vuelva a traer.
+
+def deleted(client: str, model: str) -> set[str]:
+    import json
+    try:
+        rows = json.loads(_refs_path(client, model).read_text(encoding="utf-8")).get("installations") or []
+        return {r["iid"] for r in rows if r.get("iid") and r.get("deleted_at")}
+    except Exception:                                                   # noqa: BLE001
+        return set()
+
+
+def _purge_files(iids: list[str]) -> None:
+    """Borra las referencias de conexión de estas instalaciones (de TODOS los usuarios). Primero el almacén durable: si falla, el archivo local se
+    conserva y la eliminación se rechaza, para que un reinicio no restaure un residuo que se dio por borrado."""
+    import config
+    from core import remote_store
+    base = Path(config.BASE_DIR) / config.CATALOG_INSTALLATION_NAME / "connections"
+    for iid in iids:
+        for path in base.glob(f"*-{iid}.json"):
+            if remote_store.write_enabled() and not remote_store.delete_path(path):
+                raise OSError("REMOTE_DELETE_FAILED")
+            path.unlink(missing_ok=True)
+
+
+def delete(client: vh.InstallationClient, client_name: str, model: str, iids: list[str], actor: str | None) -> list[str]:
+    """Elimina del Hub instalaciones de ESTE modelo, todas o ninguna. Rechaza las ajenas y cualquiera en ejecución; una que el servicio no
+    devuelve se puede eliminar (es el residuo que se quiere depurar). Idempotente: las ya eliminadas se ignoran. Devuelve las eliminadas ahora."""
+    import json
+    from datetime import datetime, timezone
+    from core import remote_store
+    iids = list(dict.fromkeys(iids))
+    known, gone = set(remembered(client_name, model)), deleted(client_name, model)
+    if not iids or any(i not in known and i not in gone for i in iids):
+        raise FlowError("INSTALLATION_NOT_FOUND", "La instalación ya no figura en este modelo. Volvé a cargar la página.")
+    todo = [i for i in iids if i not in gone]
+    for iid in todo:
+        v = _soft(client, f"/installations/{iid}")
+        if v is not None and stage(v)["id"] == "running":
+            raise FlowError("INSTALLATION_RUNNING", "Hay una instalación en ejecución. Detenela o esperá a que termine antes de eliminarla.")
+    if not todo:
+        return []
+    with _REFS_LOCK:
+        try:
+            path = _refs_path(client_name, model)
+            rows = json.loads(path.read_text(encoding="utf-8")).get("installations") or []
+            mark = {"deleted_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **({"deleted_by": _clean_label(actor)} if _clean_label(actor) else {})}
+            kept = [{"iid": r["iid"], **mark} if r.get("iid") in todo and not r.get("deleted_at") else r for r in rows]
+            doc = lambda installations: json.dumps({"client": client_name, "model": model, "installations": installations})   # noqa: E731
+            _purge_files(todo)
+            if remote_store.write_through(path, doc(kept)) != "remote" and remote_store.write_enabled():
+                remote_store.write_through(path, doc(rows))             # sin confirmación del almacén, un reinicio la haría reaparecer: se deshace
+                raise OSError("REMOTE_WRITE_FAILED")
+        except (OSError, ValueError) as exc:
+            raise FlowError("DELETE_NOT_SAVED", "No se pudo completar la eliminación: la instalación sigue en el Catálogo. Volvé a intentarlo.") from exc
+    return todo

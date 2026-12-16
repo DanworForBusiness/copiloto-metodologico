@@ -1214,3 +1214,172 @@ def test_running_controls_live_in_the_context_bar_and_leave_note_is_a_centered_p
     assert '<aside class="callout callout--punch catalog-installation__leave" data-installation-leave>' in tpl
     css = (root / "webapp" / "static" / "tools.css").read_text(encoding="utf-8")
     assert ".catalog-installation__leave { max-width: 640px; margin: 18px auto 0; text-align: center; }" in css
+
+
+# ── Eliminar instalaciones del Hub ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+@pytest.fixture()
+def fleet(wired, monkeypatch, tmp_path):
+    """Servicio con cuatro instalaciones: dos de un destino, una de otro y un residuo que el servicio no puede devolver."""
+    import config
+    from webapp.services import installation_flow as fs
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(config, "PERSIST_ENABLED", False)
+    from webapp.routers import catalog_installation as ci
+    monkeypatch.setattr(ci.svc, "status_for_entry", lambda entry: SimpleNamespace(client="Cliente Demo", terminal_am="AM_X"))
+    ib.bind(client="Cliente Demo", model="AM_X", package_ref={"supply_id": SUP_A}, rationale="r", actor="o", base_event_id=None)
+    done = [{"execution_id": "e1", "outcome": "COMPLETED"}]
+    views = {i: {"installation_id": i, "supply": {"supply": SUP_A, "label": "A"}, "history": [], "executions": list(done), "guide": {},
+                 "created_at": at, "destination": {"space": "FDSDEV"}}
+             for i, at in (("ins_a1", "2026-12-10T10:00:00+00:00"), ("ins_a2", "2026-12-11T10:00:00+00:00"), ("ins_b1", "2026-12-12T10:00:00+00:00"))}
+    calls = []
+
+    def call(c, method, path, body=None):
+        calls.append((method, path))
+        if path == "/installations" and method == "GET":
+            return {"installations": [{"installation_id": i, "supply": "A", "created_at": v["created_at"]} for i, v in views.items()]
+                    + [{"installation_id": "ins_res", "supply": "A", "created_at": "2026-12-09T10:00:00+00:00"}]}
+        if path == "/installations":
+            return {"installation_id": "ins_new"}
+        iid = path.split("/")[2]
+        if iid not in views:
+            raise fs.FlowError("RESPONSE_INVALID", "x")
+        return views[iid]
+    monkeypatch.setattr(fs, "_call", call)
+    for i, d in (("ins_a1", "Cliente A"), ("ins_a2", "Cliente A"), ("ins_b1", "Cliente B"), ("ins_res", None)):
+        fs.remember("Cliente Demo", "AM_X", i, (views.get(i) or {}).get("created_at") or "2026-12-09T10:00:00+00:00", destination=d)
+    return wired, fs, views, calls
+
+
+def _delete(c, iids, **kw):
+    return c.post("/catalog/flow/installation/delete", data={"flow": "f1", "pack": "p", "iids": ",".join(iids), **kw},
+                  headers={"origin": "http://testserver", "hx-request": "true"}, follow_redirects=False)
+
+
+def test_delete_is_app_owner_only_and_same_origin(fleet):
+    app, fs, _views, _calls = fleet
+    assert _delete(_as(app, "consultor@danwor.com"), ["ins_res"]).status_code == 403
+    assert _delete(TestClient(app), ["ins_res"]).status_code == 401
+    r = _as(app, "owner@danwor.com").post("/catalog/flow/installation/delete", data={"flow": "f1", "iids": "ins_res"}, headers={"origin": "https://otro.example"})
+    assert r.status_code == 403 and not fs.deleted("Cliente Demo", "AM_X")
+
+
+def test_deleted_installation_never_comes_back_and_the_service_is_not_touched(fleet):
+    """El servicio la sigue listando: no reaparece en «Destinos», el historial ni la acción del Catálogo, y no bloquea crear otra."""
+    app, fs, _views, calls = fleet
+    c = _as(app, "owner@danwor.com")
+    page = c.get("/catalog/flow/installation/page?flow=f1&pack=p&destinos=1").text
+    assert 'data-installation-delete="ins_a2,ins_a1"' in page and 'data-installation-delete="ins_res"' in page and "Destino sin identificar" in page
+    r = _delete(c, ["ins_res"])
+    assert r.status_code == 200 and "destinos=1" in r.headers["hx-redirect"]
+    assert all(m == "GET" for m, _p in calls)                                          # solo lecturas: nada se elimina en el servicio ni en el destino
+    page = c.get("/catalog/flow/installation/page?flow=f1&pack=p&destinos=1").text
+    assert "ins_res" not in page and "Destino sin identificar" not in page and "Cliente A" in page and "Cliente B" in page
+    assert _delete(c, ["ins_res"]).headers.get("hx-redirect")                          # idempotente
+    ref = json.loads(fs._refs_path("Cliente Demo", "AM_X").read_text(encoding="utf-8"))["installations"]
+    row = next(x for x in ref if x["iid"] == "ins_res")
+    assert row["deleted_at"] and row["deleted_by"] == "owner@danwor.com"
+    fs.remember("Cliente Demo", "AM_X", "ins_res", destination="Cliente Z")                 # un polling tardío no la revive
+    assert "ins_res" not in fs.remembered("Cliente Demo", "AM_X")
+
+    assert _delete(c, ["ins_a2", "ins_a1"]).headers.get("hx-redirect")                 # queda un solo destino: va directo a su instalación
+    r = c.get("/catalog/flow/installation/page?flow=f1&pack=p&destinos=1", follow_redirects=False)
+    assert r.status_code == 303 and "iid=ins_b1" in r.headers["location"]
+    assert 'data-installation-delete="ins_b1"' in c.get(r.headers["location"]).text    # y también se puede eliminar desde ahí
+    r = c.get("/catalog/flow/installation/page?flow=f1&pack=p&iid=ins_a1", follow_redirects=False)
+    assert r.status_code == 303 and "destinos=1" in r.headers["location"]              # enlace viejo
+    _delete(c, ["ins_b1"])
+    r = c.get("/catalog/flow/installation/page?flow=f1&pack=p&destinos=1", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/catalog/flow?")  # sin instalaciones: vuelve al Catálogo
+    allowed = fs.allowed_supplies("Cliente Demo", "AM_X")
+    assert fs.catalog_state(object(), "Cliente Demo", "AM_X", allowed)["state"] == "none"
+    assert fs.installations(object(), allowed) == []
+
+
+def test_creating_again_is_not_blocked_by_deleted_installations(fleet, monkeypatch):
+    app, fs, _views, calls = fleet
+    monkeypatch.setattr(fs, "received", lambda *a, **k: None)
+    monkeypatch.setattr(fs, "read_only", lambda: False)
+    form = {"supply_id": SUP_A, "host": "https://h", "token_url": "https://h/t", "datasphere_client_id": "c", "datasphere_client_secret": "s"}
+    with pytest.raises(fs.FlowError) as exc:
+        fs.act(object(), fs.allowed_supplies("Cliente Demo", "AM_X"), "create", dict(form))
+    assert exc.value.code == "INSTALLATION_EXISTS"
+    _delete(_as(app, "owner@danwor.com"), ["ins_a1", "ins_a2", "ins_b1", "ins_res"])
+    assert fs.act(object(), fs.allowed_supplies("Cliente Demo", "AM_X"), "create", dict(form))["installation_id"] == "ins_new"
+    assert ("POST", "/installations") in calls
+
+
+def test_delete_rejects_running_foreign_and_unsaved_without_partial_changes(fleet, monkeypatch):
+    app, fs, views, _calls = fleet
+    c = _as(app, "owner@danwor.com")
+    views["ins_a1"]["operation"] = {"kind": "EXECUTE"}
+    r = _delete(c, ["ins_a2", "ins_a1"])                                               # una en ejecución: no se elimina ninguna
+    assert "hx-redirect" not in r.headers and r.headers["hx-reswap"] == "none" and "en ejecuci" in json.loads(r.headers["hx-trigger"])["dw-busy-result"]["text"]
+    page = c.get("/catalog/flow/installation/page?flow=f1&pack=p&destinos=1").text
+    assert re.search(r'data-installation-delete="ins_a2,ins_a1" disabled', page)
+    for bad in (["ins_ajena"], ["../x"], []):
+        assert "hx-redirect" not in _delete(c, bad).headers
+    from core import remote_store
+
+    def fail(*_a, **_k):
+        raise OSError("disco")
+    monkeypatch.setattr(remote_store, "write_through", fail)
+    r = _delete(c, ["ins_res"])
+    assert "hx-redirect" not in r.headers and "sigue en el Cat" in json.loads(r.headers["hx-trigger"])["dw-busy-result"]["text"]
+    assert fs.deleted("Cliente Demo", "AM_X") == set() and len(fs.remembered("Cliente Demo", "AM_X")) == 4
+
+
+def test_delete_from_history_keeps_the_open_installation_and_residue_page_offers_it(fleet):
+    app, fs, _views, _calls = fleet
+    c = _as(app, "owner@danwor.com")
+    page = c.get("/catalog/flow/installation/page?flow=f1&pack=p&iid=ins_a2").text
+    assert 'data-installation-delete="ins_a1"' in page and 'data-installation-delete="ins_a2"' in page   # historial y barra
+    r = _delete(c, ["ins_a1"], current="ins_a2", back="https://otro.example/x")
+    assert "iid=ins_a2" in r.headers["hx-redirect"] and "otro.example" not in r.headers["hx-redirect"]
+    residue = c.get("/catalog/flow/installation/page?flow=f1&pack=p&iid=ins_res").text
+    assert 'data-installation-delete="ins_res"' in residue and "No pudimos leer su estado" in residue
+
+
+def test_catalog_installation_button_matches_its_neighbours_in_every_state():
+    tpl = (Path(__file__).resolve().parents[2] / "webapp/templates/partials/catalog_flow_content.html").read_text(encoding="utf-8")
+    line = next(x for x in tpl.splitlines() if "data-installation-quick" in x)
+    assert '<a class="support-link"' in line and "<span>↗</span></a>" in line and "btn-" not in line
+
+
+def test_delete_purges_materialized_files_on_disk_and_in_the_durable_store(fleet, monkeypatch, tmp_path):
+    """Las referencias de conexión de TODOS los usuarios se borran en disco y en el almacén; solo queda la marca mínima. Si el almacén no
+    confirma, la instalación sigue (un reinicio no puede restaurar algo que se dio por eliminado)."""
+    from types import SimpleNamespace as NS
+    from core import remote_store
+    app, fs, _views, _calls = fleet
+    remote, down = {}, set()
+    rel = lambda p: Path(p).resolve().relative_to(tmp_path.resolve()).as_posix()          # noqa: E731
+
+    def push(path):
+        if "push" in down:
+            return False
+        remote[rel(path)] = Path(path).read_text(encoding="utf-8")
+        return True
+
+    def drop(path):
+        return "delete" not in down and (remote.pop(rel(path), None), True)[1]
+    monkeypatch.setattr(remote_store, "write_enabled", lambda: True)
+    monkeypatch.setattr(remote_store, "_is_persisted_path", lambda p: True)
+    monkeypatch.setattr(remote_store, "push_path", push)
+    monkeypatch.setattr(remote_store, "delete_path", drop)
+    for who in ("owner@danwor.com", "otro@danwor.com"):
+        tok = auth_service.create_session({"email": who, "name": who, "first_name": "T", "family_name": "U"})
+        for iid in ("ins_a1", "ins_res"):
+            fs.save_connection(NS(cookies={auth_service.COOKIE_NAME: tok}, state=NS()), iid, {"host": "https://tenant.example", "client_id": "c"})
+    files = lambda iid: [k for k in remote if iid in k] + list((tmp_path / "catalog-installation").rglob(f"*{iid}*"))   # noqa: E731
+    assert len(files("ins_res")) == 4 and len(files("ins_a1")) == 4
+    c = _as(app, "owner@danwor.com")
+    for failure in ("delete", "push"):
+        down.add(failure)
+        assert "hx-redirect" not in _delete(c, ["ins_res"]).headers and "ins_res" in fs.remembered("Cliente Demo", "AM_X")
+        down.clear()
+    assert _delete(c, ["ins_res"]).headers.get("hx-redirect")
+    assert files("ins_res") == [] and len(files("ins_a1")) == 4                            # las demás instalaciones no se tocan
+    ref = fs._refs_path("Cliente Demo", "AM_X")
+    row = next(x for x in json.loads(remote[rel(ref)])["installations"] if x["iid"] == "ins_res")
+    assert set(row) == {"iid", "deleted_at", "deleted_by"} and remote[rel(ref)] == ref.read_text(encoding="utf-8")

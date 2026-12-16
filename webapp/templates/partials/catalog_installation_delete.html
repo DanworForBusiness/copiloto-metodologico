@@ -1,0 +1,12 @@
+{#- Eliminar instalaciones del Hub (solo APP_OWNER: toda la sección lo es). MISMO primitivo de fila del Hub (`.table-action-btn--danger` + tooltip +
+    diálogo compartido `data-dw-confirm`). Solo quita la referencia del Catálogo: el destino y el servicio no se tocan. `iids` = lo que se tiene a la
+    vista; `what` nombra el objeto; una en ejecución no se elimina. -#}
+{% from "partials/table_action_macros.html" import table_action_icon %}
+{% macro installation_delete(flow, pack, iids, what, running=False, unavailable=False, current="", back="") %}{% set many = iids|length > 1 %}
+{% set name = "Eliminar " ~ (iids|length ~ " instalaciones" if many else "instalación") %}
+<button type="button" class="table-action-btn table-action-btn--danger chart-tooltip-anchor" aria-label="{{ name }} {{ what }}" data-installation-delete="{{ iids|join(',') }}"
+  {%- if running %} disabled{% else %} hx-post="/catalog/flow/installation/delete" hx-trigger="confirmed" hx-swap="none" hx-disabled-elt="this"
+  hx-vals='{{ {"flow": flow, "pack": pack, "iids": iids|join(","), "current": current, "back": back}|tojson }}'
+  data-dw-confirm data-dw-confirm-title="{{ name }}" data-dw-confirm-ok="Eliminar"
+  data-dw-confirm-message="{% if unavailable %}No pudimos leer su estado en el servicio. {% endif %}{{ ("Se eliminan del Catálogo las " ~ iids|length ~ " instalaciones ") if many else "Se elimina del Catálogo la instalación " }}{{ what }}. Los objetos creados en el destino no se modifican. Esta acción no se puede deshacer."
+  data-dw-busy="Eliminando…" data-dw-busy-error="No se pudo eliminar. No hubo cambios; volvé a intentarlo."{% endif %}>{{ table_action_icon("delete") }}<span class="chart-tooltip" aria-hidden="true"><p>{{ "En ejecución: detenela antes de eliminarla" if running else name }}</p></span></button>{% endmacro %}

@@ -3,6 +3,7 @@
     anteriores de cada cliente se ven en el historial de su detalle. Sin consultas propias: usa la misma lectura del historial. -#}
 {% from "partials/assessment_report_macros.html" import info_parts %}
 {% from "partials/table_action_macros.html" import table_action_link %}
+{% from "partials/catalog_installation_delete.html" import installation_delete %}
 {% set TONE = {"completed": "green", "running": "amber", "paused": "amber", "preparing": "grey", "attention": "red"} %}
 {% set LABEL = {"completed": "Completada", "running": "En ejecución", "paused": "Pausada", "preparing": "En preparación", "attention": "Requiere revisión", "unavailable": "No disponible"} %}
 <article class="methodology catalog-detail" id="catalog-installation" data-catalog-installation data-installation-destinations>
@@ -11,7 +12,7 @@
     <div class="callout__body"><p>{% if block.service %}<strong>Bloqueo del servicio de instalación</strong> · {% endif %}{{ block.text }} <span class="catalog-note__ev">Código: {{ block.code }}</span></p></div></div>{% endif %}
   {% if destinations %}
   <div class="dashboard-sections"><details class="dashboard-section" open data-installation-destination-list>
-    <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Destinos</span><span class="chart-tooltip-anchor catalog-installation__lead-tip">{{ info_parts("Destinos", ["Cada cliente de destino muestra su instalación más reciente. Las anteriores están en el historial de su detalle."]) }}</span><span class="dashboard-section__count">{{ destinations|length }} {{ "instalación" if destinations|length == 1 else "instalaciones" }}</span></summary>
+    <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Destinos</span><span class="chart-tooltip-anchor catalog-installation__lead-tip">{{ info_parts("Destinos", ["Cada cliente de destino muestra su instalación más reciente. Las anteriores están en el historial de su detalle."]) }}</span><span class="dashboard-section__count">{{ destinations|length }} {{ "destino" if destinations|length == 1 else "destinos" }}</span></summary>
     <div class="dashboard-section__body">
       <div class="matrix-scroll"><table class="dashboard-table catalog-installation__history-table catalog-installation__destinations-table">
         <thead><tr><th class="left">Cliente de destino</th><th class="left">Espacio</th><th class="left">Creada por</th><th class="left">Instalada por</th><th class="left">Última instalación</th><th class="left">Estado</th><th class="center">Acciones</th></tr></thead>
@@ -24,7 +25,8 @@
             <td class="left">{{ h.installed_by or "—" }}</td>
             <td class="left">{{ h.created_label or "—" }}</td>
             <td class="left"><span class="dashboard-status-badge dashboard-status-badge--{{ 'grey' if ab else TONE.get(h.state, 'grey') }}">{{ "Abandonada" if ab else LABEL.get(h.state, "—") }}</span></td>
-            <td class="center" data-installation-destination-open>{{ table_action_link(page_url_base ~ "&iid=" ~ h.iid, "Ver instalación", "Ver instalación en " ~ g.destination) }}</td>
+            <td class="center" data-installation-destination-open><span class="dw-row-actions">{{ table_action_link(page_url_base ~ "&iid=" ~ h.iid, "Ver instalación", "Ver instalación en " ~ g.destination) }}
+              {{- installation_delete(flow, pack, g.rows|map(attribute="iid")|list, "de «" ~ g.destination ~ "»", running=g.rows|selectattr("state", "equalto", "running")|list|length > 0, unavailable=g.rows|selectattr("state", "equalto", "unavailable")|list|length > 0, back=origin_url) }}</span></td>
           </tr>{% endfor %}</tbody>
       </table></div>
     </div></details></div>
