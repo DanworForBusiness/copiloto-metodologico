@@ -19,7 +19,7 @@
 {% macro hidden(action) %}<input type="hidden" name="flow" value="{{ flow }}"><input type="hidden" name="pack" value="{{ pack }}"><input type="hidden" name="n" value="{{ n }}"><input type="hidden" name="action" value="{{ action }}">{% if v %}<input type="hidden" name="iid" value="{{ v.installation_id }}">{% elif new_base %}<input type="hidden" name="new_base" value="{{ new_base }}">{% endif %}{% endmacro %}
 {#- `busy`: la acción LEE el destino con la conexión (Spaces, Space, inventario). Ciclo transversal `data-dw-busy` (app.js): aviso superior «en curso»
     y los pasos ATENUADOS e INERTES hasta el fin efectivo del request; falla → `data-dw-busy-error`. Volver, navegación y abandono no se tocan. -#}
-{% macro form_open(pick=False, busy=None) %}<form{% if pick %} data-pick-apply autocomplete="off"{% endif %}{% if busy %} data-dw-busy="{{ busy }}" data-dw-busy-surface="#catalog-installation [data-installation-steps]" data-dw-busy-error="No pudimos confirmar la lectura del destino. Revisá el estado de la instalación y reintentá."{% endif %} hx-post="{{ base }}/run" hx-target="#catalog-installation" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]" class="catalog-installation__form tool-tab-panel dsa-panel" data-installation-run-form>{% endmacro %}
+{% macro form_open(pick=False, busy=None, id=None) %}<form{% if id %} id="{{ id }}"{% endif %}{% if pick %} data-pick-apply autocomplete="off"{% endif %}{% if busy %} data-dw-busy="{{ busy }}" data-dw-busy-surface="#catalog-installation [data-installation-steps]" data-dw-busy-error="No pudimos confirmar la lectura del destino. Revisá el estado de la instalación y reintentá."{% endif %} hx-post="{{ base }}/run" hx-target="#catalog-installation" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]" class="catalog-installation__form tool-tab-panel dsa-panel" data-installation-run-form>{% endmacro %}
 {#- Historial del modelo: MISMO formato que el Historial de Solicitudes (sección plegable + `dashboard-table`), una fila por instalación. -#}
 {% macro history_block() %}{% if past and past|length > 1 %}
   <div class="dashboard-sections"><details class="dashboard-section" data-installation-history>
@@ -91,6 +91,8 @@
       {% set psha = ((v.plan or {}).inputs or {}).package_sha256 %}{% if psha %}<span title="Huella del paquete con el que se armó esta instalación"><span class="catalog-installation__context-k">Paquete</span> <strong><code>{{ psha[:12] }}</code></strong></span>{% endif %}
       {#- Pausa segura: acción del momento «Instalando», en la propia barra de contexto (ícono, sin ocupar una fila propia). -#}
       {% if stage.id == "running" and not v.stop_request %}{{ form_open() }}{{ hidden("stop") }}<button type="submit" class="catalog-installation__context-action" title="Pausar instalación" aria-label="Pausar instalación" data-installation-pause><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="3.2" height="14" rx="1"/><rect x="13.8" y="5" width="3.2" height="14" rx="1"/></svg></button></form>{% endif %}
+      {#- Reanudar: misma barra, mismo control; envía el formulario de reanudación del resultado (que lleva la conexión). -#}
+      {% if stage.id == "result" and run and run.resumable and run.x.last is not sameas false %}<button type="submit" form="installation-resume-form" class="catalog-installation__context-action" title="Reanudar instalación" aria-label="Reanudar instalación" data-installation-resume><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.6v12.8a1 1 0 0 0 1.5.86l10.2-6.4a1 1 0 0 0 0-1.72L9.5 4.74A1 1 0 0 0 8 5.6z"/></svg></button>{% endif %}
     </div>
     {% set can_abandon = not foreign and not (stage.id == "result" and (stage.last or {}).outcome == "COMPLETED") %}
     {% if can_abandon %}{% set running = stage.id == "running" %}
@@ -149,7 +151,7 @@
       </div>
       {% if v.stop_request %}<p class="admin-help">Pausa solicitada: se completa la operación en curso y se detiene de forma segura.</p>{% endif %}
       {#- Cierre del momento «Instalando»: mismo callout «punch» que `{{callout: tone="punch"}}` del contenido markdown. -#}
-      <aside class="callout callout--punch" data-installation-leave><div class="callout__head"><span class="callout__icon">💡</span><strong class="callout__title">Podés salir de esta pantalla</strong></div>
+      <aside class="callout callout--punch catalog-installation__leave" data-installation-leave><div class="callout__head"><span class="callout__icon">💡</span><strong class="callout__title">Podés salir de esta pantalla</strong></div>
         <div class="callout__body"><p>La instalación sigue y queda registrada. Al volver, ves su avance o su resultado.</p></div></aside>
     {% else %}{% set R = run %}{% set last = stage.last %}
       {% set tone = "success" if R.done else ("punch" if R.label[0] == "red" else "warn") %}
@@ -166,9 +168,8 @@
           {% if v.consumption %}<li><span>Medición</span><strong>{{ {"CONSUMED": "Consumida", "RESERVED": "Reservada", "RELEASED": "Liberada"}.get(v.consumption.state, v.consumption.state) }}</strong></li>{% endif %}
         </ul>{% endif %}</div>
       </div></div>
-      {% if R.resumable and R.x.last is not sameas false %}{{ form_open() }}{{ hidden("resume") }}<input type="hidden" name="eid" value="{{ last.execution_id }}">
-        <div class="catalog-installation__plan-conn">{{ connection() }}</div>
-        <div class="admin-actions catalog-installation__start"><button type="submit" class="btn-primary tool-primary">Reanudar</button></div></form>{% endif %}
+      {% if R.resumable and R.x.last is not sameas false %}{{ form_open(id="installation-resume-form") }}{{ hidden("resume") }}<input type="hidden" name="eid" value="{{ last.execution_id }}">
+        <div class="catalog-installation__plan-conn">{{ connection() }}</div></form>{% endif %}
       {% if R.not_requested %}<p class="catalog-installation__notreq" data-installation-next>No solicitado en esta instalación: {{ R.not_requested|join(", ") }}.</p>{% endif %}
 
       {#- Resultado por artefacto lógico (el servicio agrupa cada tabla con su _Delta) · alternativa por operaciones, en orden de ejecución. -#}
