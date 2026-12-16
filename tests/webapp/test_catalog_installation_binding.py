@@ -647,7 +647,9 @@ def test_guided_flow_end_to_end_against_local_engine(wired, monkeypatch, tmp_pat
         assert 'name="profile_id" value="kensing"' in ready and "Client Secret" not in ready                # no se vuelve a pedir la conexión
         post("approve_run", plan_sha256=v["plan"]["integrity"]["plan_sha256"])                          # conexión recuperada de la sesión
         v = settle()
-        assert v["executions"][-1]["outcome"] == "INTERRUPTED" and "Reanudar" in owner.get(f"/catalog/flow/installation/run?flow=f1&iid={iid}").text
+        paused = owner.get(f"/catalog/flow/installation/run?flow=f1&iid={iid}").text
+        assert v["executions"][-1]["outcome"] == "INTERRUPTED" and "data-installation-resume" in paused       # «Reanudar»: ícono de la barra de contexto
+        assert 'form="installation-resume-form"' in paused and 'id="installation-resume-form"' in paused     # envía el formulario con la conexión
         post("resume", eid=v["executions"][-1]["execution_id"], **conn)
         v = settle()
         assert v["executions"][-1]["outcome"] == "COMPLETED" and v["rights"]["consumed"] == 1 and v["rights"]["committed"] == 0
@@ -1189,3 +1191,21 @@ def test_installations_before_the_current_transfer_do_not_exhaust_the_listing_ca
     assert fs.installations(C(), allowed) == [] and read == []
     with pytest.raises(fs.FlowError, match="No se pudo confirmar"):                 # sin fecha de transferencia: comportamiento anterior
         fs.installations(C(), {"sup_new": {"supply_id": "sup_new", "label": "Sales Document Item"}})
+
+
+def test_running_controls_live_in_the_context_bar_and_leave_note_is_a_centered_punch_callout():
+    """«Instalando»: Pausar y Reanudar son íconos (SVG) de la barra de contexto superior; «Podés salir de esta pantalla» es un callout punch
+    centrado (mismo componente que ``{{callout: tone="punch"}}``). Reanudar envía el formulario de reanudación, que lleva la conexión."""
+    import re as _re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    tpl = (root / "webapp" / "templates" / "partials" / "catalog_installation_run.html").read_text(encoding="utf-8")
+    bar = _re.search(r'<div class="catalog-installation__context" data-installation-context>(.*?)\n    </div>', tpl, _re.S).group(1)
+    for marker in ("data-installation-pause", "data-installation-resume"):
+        btn = _re.search(r"<button[^>]*" + marker + r"[^>]*>(.*?)</button>", bar, _re.S)
+        assert btn and "<svg" in btn.group(1) and "catalog-installation__context-action" in btn.group(0)
+    assert 'form="installation-resume-form"' in bar and 'form_open(id="installation-resume-form")' in tpl
+    assert ">Reanudar</button>" not in tpl and ">Pausar</button>" not in tpl.replace('{{ "Pausar" if running else "Abandonar" }}</button>', "")
+    assert '<aside class="callout callout--punch catalog-installation__leave" data-installation-leave>' in tpl
+    css = (root / "webapp" / "static" / "tools.css").read_text(encoding="utf-8")
+    assert ".catalog-installation__leave { max-width: 640px; margin: 18px auto 0; text-align: center; }" in css
