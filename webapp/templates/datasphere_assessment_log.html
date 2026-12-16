@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/workspace_shell.html" import sidebar_resize_handle %}
 {% from "partials/platform_topbar.html" import platform_topbar %}
 {% block title %}{{ terminal_am }} · Detalle de ejecución{% endblock %}
 {% block body %}
@@ -11,6 +12,7 @@
   {% call platform_topbar(current_workspace, available_workspaces, "/?pack=" ~ pack, _identity_html, "Módulos") %}{% endcall %}
 
   {% include "partials/copilot_nav.html" %}
+  {{ sidebar_resize_handle() }}
 
   <main id="content" class="module-content execution-log-view">
     {# Detalle de ejecución del assessment ad-hoc: reusa el primitivo de "Detalle técnico" (`details.admin-tool` + `.admin-result-output`).

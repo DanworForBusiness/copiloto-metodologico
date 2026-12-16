@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/workspace_shell.html" import sidebar_resize_handle %}
 {% from "partials/platform_topbar.html" import platform_topbar %}
 {% block title %}{{ g.rec.terminal_am }} · Solicitud de actualización{% endblock %}
 {% block body %}
@@ -11,6 +12,7 @@
   {% call platform_topbar(current_workspace, available_workspaces, "/?pack=" ~ pack, _identity_html, "Módulos") %}{% endcall %}
 
   {% include "partials/copilot_nav.html" %}
+  {{ sidebar_resize_handle() }}
 
   {# Revisión de una solicitud de actualización del Assessment gobernado. SOLO LECTURA: la decisión necesita ver SIEMPRE la comparación de niveles,
      el rol de quien mira, el origen autorizado pendiente y el próximo paso; los detalles técnicos secundarios van plegados. Las etapas están
