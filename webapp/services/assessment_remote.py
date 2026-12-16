@@ -21,7 +21,6 @@ import hashlib
 import json
 import logging
 import time
-import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -115,19 +114,42 @@ def _transport_plan(rec: dict, transport: Any = None) -> Any:
 
 
 def _send(client: Any, body: bytes, plan: Any, rec: dict) -> Any:
-    """UNA solicitud con el plan fijado (sin reintentos). Registra encoding y tamaños también si falla (rechazo local por capacidad incluido)."""
+    """UNA solicitud con el plan fijado (sin reintentos). Registra encoding y tamaños también si falla (rechazo local por capacidad incluido).
+    Un resultado CONSUMIDO queda guardado hasta que el Hub lo persiste (``release``): si el proceso se corta en el medio, el próximo intento por la
+    misma solicitud lo aplica sin volver a pedirlo."""
     from webapp.services import vanhaus_client as vh
+    ledger, ref, operation = vh.GovernedLedger.for_config(), rec["client_ref"], hashlib.sha256(body).hexdigest()
+    case = rec.get("case") or {}
+    label = " · ".join(str(v) for v in (case.get("client_dir"), case.get("terminal_am") or case.get("root_object")) if v)
     try:
-        resp = client.assess(body, plan=plan)
+        kept = ledger.kept_result("assessment", ref, operation)
+        if kept:
+            doc, entry = vh._json(kept["data"]), kept["entry"]
+            rec["transport"] = {**(rec.get("transport") or {}), "mode": "GOVERNED", "recovered": True, "governed_execution_id": entry.get("execution_id")}
+            return vh.Response(status=200, body=doc, execution_id=doc.get("execution_id") or entry.get("execution_id"),
+                               response_bytes=len(kept["data"]), rtt_s=0.0)
+        resp = client.assess(body, plan=plan, client_ref=ref, label=label, keep=lambda entry, data: ledger.keep_result(entry, ref, operation, data))
     except vh.VanHausError as exc:
         rec["transport"] = {**(rec.get("transport") or {}), **(client.last_transport or {})}
-        code = exc.code if exc.http_status is None else f"{exc.code}:{exc.http_status}"
+        code = vh.failure_code(exc)
         if exc.code == vh.LIMIT_EXCEEDED:
             code = f"{LIMIT_EXCEEDED}:{exc.reason}"                    # mismo código que los pre-chequeos del constructor
         rec["execution_id"] = getattr(exc, "execution_id", None)
         raise _fail(rec, code, error=exc.as_record(), execution_id=rec["execution_id"]) from None
     rec["transport"] = {**(rec.get("transport") or {}), **(resp.transport or {})}
     return resp
+
+
+def release(provenance: dict | None) -> None:
+    """El Assessment de ESA solicitud quedó persistido en el Hub: su resultado guardado ya no hace falta. Nunca lanza."""
+    p = provenance or {}
+    if p.get("executor") != EXECUTOR_REMOTE or not p.get("client_ref") or not p.get("request_digest"):
+        return
+    from webapp.services import vanhaus_client as vh
+    try:
+        vh.GovernedLedger.for_config().release_results("assessment", [p["client_ref"]], operation=p["request_digest"])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("vanhaus_remote assessment: no se pudo descartar el resultado guardado: %s", type(exc).__name__)
 
 
 def _resources(body: Any) -> dict | None:
@@ -167,9 +189,9 @@ def execute(res: Any, am: str, previous: dict | None, *, probe_info: dict, trans
 
     t0 = time.perf_counter()
     rec: dict[str, Any] = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "path": PATH_GOVERNED, "executor": EXECUTOR_REMOTE,
-                           "client_ref": uuid.uuid4().hex, "case": {"client_dir": res.client_dir, "terminal_am": am}, "ruleset": None,
-                           "execution_id": None, "comparison": None, "error_code": None, "error": None, "signatures": {}, "diff_paths": [],
-                           "durations_s": {}, "sizes": {}}
+                           "client_ref": vh.operation_ref("assessment", PATH_GOVERNED, res.client_dir, am),
+                           "case": {"client_dir": res.client_dir, "terminal_am": am}, "ruleset": None, "execution_id": None, "comparison": None,
+                           "error_code": None, "error": None, "signatures": {}, "diff_paths": [], "durations_s": {}, "sizes": {}}
     op: Any = None                                                       # OBS-01: operación del motor (diagnóstico de un fallo)
     try:
         if probe_info.get("excluded"):
@@ -296,8 +318,27 @@ def _provenance(eid, resp, op, ruleset, request_digest, local_sig, consumed, rec
             "executed_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
+# Desenlaces de la modalidad GOBERNADA con mensaje propio (sin datos sensibles).
+GOVERNED_MESSAGES = {
+    "GOVERNED_REFUSED": ("El servicio metodológico no autorizó la ejecución ({detail}): la organización no tiene créditos disponibles o la credencial "
+                         "no tiene alcance para este servicio. No se consumieron créditos y se conserva el resultado vigente. Avisá al equipo."),
+    "NOT_STARTED": ("El servicio metodológico rechazó la solicitud antes de ejecutarla ({detail}). No se consumieron créditos y se conserva el "
+                    "resultado vigente. Avisá al equipo."),
+    "EXECUTION_PENDING": ("La ejecución en el servicio metodológico sigue en curso o su estado no pudo confirmarse ({detail}). Se conserva el "
+                          "resultado vigente; al reintentar se retoma la MISMA ejecución, sin duplicarla ni consumir de nuevo."),
+    "RESULT_UNAVAILABLE": ("Ya se había enviado una solicitud para esta operación y su resultado no puede recuperarse ({detail}). El proceso se detuvo: "
+                           "no se pidió otra ejecución, no se consumió otro crédito y se conserva el resultado vigente. Una ejecución nueva puede "
+                           "consumir otro crédito: el responsable del Hub tiene que habilitarla en Herramientas de gestión → Ejecuciones de VanHaus."),
+}
+
+
 def failure_message(code: str) -> str:
-    return FAILURE_MESSAGE.format(code=code.split(":", 1)[0])
+    head, _, rest = code.partition(":")
+    if code.endswith(":EXECUTION_PENDING"):
+        return GOVERNED_MESSAGES["EXECUTION_PENDING"].format(detail=code.rsplit(":", 1)[0])
+    if head in GOVERNED_MESSAGES:
+        return GOVERNED_MESSAGES[head].format(detail=rest or head)
+    return FAILURE_MESSAGE.format(code=head)
 
 
 PREFLIGHT_MESSAGES = {
@@ -356,7 +397,7 @@ def execute_adhoc(pool: Path, client_dir: str, *, root_object: str, root_type: s
     from webapp.services import vanhaus_request as VR
 
     t0 = time.perf_counter()
-    ref = operation_id if operation_id and len(operation_id) <= 64 and operation_id.isalnum() else uuid.uuid4().hex
+    ref = vh.operation_ref("assessment", PATH_AD_HOC, client_dir, root_object)    # estable entre reintentos (identidad gobernada)
     rec: dict[str, Any] = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "path": PATH_AD_HOC, "executor": EXECUTOR_REMOTE,
                            "client_ref": ref, "case": {"client_dir": client_dir, "root_object": root_object}, "ruleset": None, "execution_id": None,
                            "comparison": None, "error_code": None, "error": None, "signatures": {}, "diff_paths": [], "durations_s": {}, "sizes": {}}

@@ -143,8 +143,8 @@ def test_publication_preparation_runs_remote_under_the_writer_lock_and_writes_no
 
 
 @pytest.mark.parametrize("handler,code", [
-    (lambda r: httpx.Response(504, text="x", headers={"Retry-After": "5"}), "REMOTE_HTTP_ERROR:504"),
-    (lambda r: (_ for _ in ()).throw(httpx.ReadTimeout("t")), "REMOTE_TIMEOUT"),
+    (lambda r: httpx.Response(504, text="x", headers={"Retry-After": "5"}), "REMOTE_HTTP_ERROR:504:EXECUTION_PENDING"),
+    (lambda r: (_ for _ in ()).throw(httpx.ReadTimeout("t")), "REMOTE_TIMEOUT:EXECUTION_PENDING"),
 ])
 def test_publication_preparation_failure_rolls_back_without_writing(env, monkeypatch, handler, code):
     _remote_cfg(monkeypatch)

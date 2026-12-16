@@ -2589,6 +2589,8 @@ def _apply_unit(req, exporter, *, base, txn, op_id, stages, planned, planned_sha
         txn.fault("after_ledger")
     except Exception as exc:                     # noqa: BLE001 — una caída real (BaseException) NO pasa por acá: la recupera el journal
         code = {"catalog": "CATALOG_GENERATION_FAILED", "verify": "VERIFY_FAILED", "assessment": "ASSESSMENT_FAILED", "ledger": "APPLY_FAILED"}.get(stage, "APPLY_FAILED")
+        if stage == "catalog" and str(getattr(exc, "code", "")).startswith("RESULT_UNAVAILABLE"):
+            code = "RESULT_UNAVAILABLE"                                                # VanHaus: resultado anterior no recuperable (exige una decisión)
         if stage == "assessment":
             code = str(getattr(exc, "code", "") or code)
             failures = list(getattr(exc, "failures", []) or [])
@@ -2607,6 +2609,7 @@ def _apply_unit(req, exporter, *, base, txn, op_id, stages, planned, planned_sha
         shutil.rmtree(txn.undo_dir(catalog_root, op_id), ignore_errors=True)
         _say("Estado anterior RESTAURADO y verificado.")
         message = {"CATALOG_GENERATION_FAILED": "La extracción terminó, pero falló la regeneración del catálogo: se restauró el estado anterior.",
+                   "RESULT_UNAVAILABLE": "Hay una solicitud anterior a VanHaus cuyo resultado no puede recuperarse: no se pidió otra ejecución y se restauró el estado anterior.",
                    "VERIFY_FAILED": "La publicación falló y se restauró el estado anterior del Catálogo."}.get(code)
         return _safe_failure(req, base, finish, txn.ROLLED_BACK, code, message or "La publicación falló y se restauró el estado anterior del Catálogo.",
                              operation_id=op_id, stages=stages, failures=failures)

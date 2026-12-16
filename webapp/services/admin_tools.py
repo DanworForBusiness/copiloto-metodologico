@@ -443,7 +443,10 @@ _CATALOG_COMPLETION_MARKERS = (".catalog_manifest.json",)
 def _catalog_persistence_line(incidents: list[str], hold=None) -> str:
     """Persistencia EXPLÍCITA al completarse «Generar catálogo» (sin depender del ciclo de ``mirror_up``): sube a Spaces solo lo que cambió y deja el manifest al final.
     Una regeneración incompleta (algún generador falló) NO se publica. Devuelve la línea de estado para el panel ('' si la persistencia remota no está autorizada)."""
+    from webapp.services import catalog_remote
     if not remote_store.write_enabled():
+        if not incidents:
+            catalog_remote.release_results()                    # persistencia local: el Catálogo completo ya está firme
         return ""
     if incidents:
         if hold is not None:
@@ -460,6 +463,7 @@ def _catalog_persistence_line(incidents: list[str], hold=None) -> str:
         hold.fail()                                             # estado incompleto en Spaces: el ciclo periódico no debe completarlo por su cuenta
     status = out["status"]
     if status == "remote":
+        catalog_remote.release_results()                        # Catálogo completo confirmado: ya no hace falta recuperar resultados
         return (f"\n[persistencia] Spaces: {out['uploaded']} archivo(s) modificado(s) confirmado(s) (manifest al final)." if out["uploaded"]
                 else "\n[persistencia] Spaces: sin archivos modificados por confirmar.")
     if status == "blocked":
@@ -578,6 +582,8 @@ def _run_catalog_generation(graph_token: str = "") -> tuple[str, list[str]]:
         return _run_generators(inbound), incidents
     except Exception as exc:  # noqa: BLE001 — se reporta al panel
         incidents.append(type(exc).__name__)
+        if str(getattr(exc, "code", "")).startswith("RESULT_UNAVAILABLE"):
+            return f"[DETENIDO] {exc}", incidents                # no es un fallo técnico: exige una decisión (sin traza)
         return f"[ERROR] {type(exc).__name__}: {exc}\n" + traceback.format_exc(limit=8), incidents
 
 

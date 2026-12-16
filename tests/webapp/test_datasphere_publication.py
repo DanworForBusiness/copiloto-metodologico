@@ -101,16 +101,16 @@ def test_server_forces_publish_against_canonical_roots(monkeypatch, tmp_path):
     assert req.client_secret == "supersecret"
 
 
-@pytest.mark.parametrize("cid,caps,code", [("", None, "REMOTE_CONFIG_INVALID:CONFIG_INCOMPLETE"),
-                                           ("danwor-hub-test", 503, "REMOTE_CAPABILITIES:HTTP_ERROR:503")])
-def test_publication_validates_the_methodological_executor_before_the_sap_extraction(monkeypatch, tmp_path, cid, caps, code):
-    """CIS-01 D: configuración parcial o servicio indisponible ⇒ FAILED explícito ANTES de extraer de SAP (sin export, sin LOCAL implícito)."""
-    import httpx
+@pytest.mark.parametrize("key,code", [("", "REMOTE_CONFIG_INVALID:CONFIG_INCOMPLETE"),
+                                      ("danwor-hub-test:secret", "REMOTE_CONFIG_INVALID:CREDENTIALS_NOT_REPRESENTABLE")])
+def test_publication_validates_the_methodological_executor_before_the_sap_extraction(monkeypatch, tmp_path, key, code):
+    """CIS-01 D: configuración parcial o inválida ⇒ FAILED explícito ANTES de extraer de SAP (sin export, sin LOCAL implícito). Con la API Key
+    la validación temprana es de configuración (sin tráfico): créditos y alcance los decide el servicio al autorizar."""
     from tests.webapp.vanhaus_fixtures import _transport, set_integration
     monkeypatch.setenv("DANWOR_CATALOG_DIR", str(tmp_path / "c"))
     monkeypatch.setattr(asd, "cli_available", lambda: True)
-    set_integration(monkeypatch, cid=cid)
-    seen = _transport(monkeypatch, lambda r: pytest.fail("sin operación"), caps=httpx.Response(caps, text="x") if caps else None)
+    set_integration(monkeypatch, key=key)
+    seen = _transport(monkeypatch, lambda r: pytest.fail("sin operación"))
     from tools.catalog import DSP_CLI_Export_Lineage as dsp
     monkeypatch.setattr(dsp, "run_export", lambda req: pytest.fail("la extracción SAP no debe iniciarse"))
     outcome = pub.run(_valid_values(), "supersecret", user_email="owner@danwor.com")

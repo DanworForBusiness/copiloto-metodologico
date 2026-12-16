@@ -94,6 +94,18 @@
   </div>
 </details>
 
+<details class="admin-tool">
+  <summary class="admin-tool__summary">🔒 Ejecuciones de VanHaus</summary>
+  <div class="admin-tool__body">
+    <p class="admin-help">Solicitudes de Assessment y Catálogo que quedaron sin cerrar. Si un resultado ya no puede recuperarse, el Hub se detiene y no pide otra ejecución por su cuenta: acá se habilita una nueva, que puede consumir otro crédito.</p>
+    <form hx-post="/admin/catalog/generate" hx-target="#res-vanhaus" hx-swap="innerHTML" hx-disabled-elt="button[type='submit']">
+      <input type="hidden" name="scope" value="vanhaus_executions">
+      <div class="admin-actions"><button type="submit" class="btn-primary">Ver ejecuciones</button></div>
+    </form>
+    <div id="res-vanhaus" class="admin-result"></div>
+  </div>
+</details>
+
 {# 4. Case Library ───────────────────────────────────────── #}
 <details class="admin-tool">
   <summary class="admin-tool__summary">📚 Case Library</summary>

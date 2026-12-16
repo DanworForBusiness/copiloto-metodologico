@@ -174,7 +174,10 @@ PERSIST_PATHS     = [p.strip() for p in _env(
     # Instalación desde el Catálogo (sección 06): referencias NO secretas que deben sobrevivir al redeploy (qué iid abrió el Hub para cada
     # modelo y con qué perfil/host se leyó el destino). Nunca secretos ni tokens. DEPLOYMENT: si DO define `SPACES_PERSIST_PATHS` explícito,
     # SUMAR "catalog-installation"; sin eso el catálogo recurre al listado del servicio y la conexión se vuelve a elegir.
-    "catalog-installation"
+    "catalog-installation,"
+    # Ejecuciones gobernadas de VanHaus en curso (identidad de solicitud/ejecución para recuperar sin duplicar). DEPLOYMENT: si DO define
+    # `SPACES_PERSIST_PATHS` explícito, SUMAR "vanhaus-governed".
+    "vanhaus-governed"
 ).split(",") if p.strip()]
 # ── Modo de persistencia (DANWOR_PERSISTENCE) ────────────────────────────────────────────────────────────────────────────
 # Las credenciales SPACES_* dicen qué está DISPONIBLE, no qué está AUTORIZADO: tenerlas en un `.env` local NO debe habilitar restore/sync/escrituras contra el
@@ -224,21 +227,21 @@ NOTIFICATIONS_CARTELERA_RECIPIENTS  = os.getenv("NOTIFICATIONS_CARTELERA_RECIPIE
 NOTIFICATIONS_HUB_BASE_URL  = os.getenv("NOTIFICATIONS_HUB_BASE_URL", "").strip().rstrip("/")
 
 # ── Servicio metodológico externo (VanHaus Methodological Engine) — CIS-01 ─────────────────────────────────────────────────────────────────────────
-# ÚNICA configuración de integración (resuelta en webapp/services/vanhaus_adoption.py):
-#   * las tres ausentes  ⇒ motor LOCAL (institucional), sin contacto con el servicio;
-#   * las tres presentes y válidas ⇒ motor REMOTE para Assessment AD_HOC, GOVERNED y Catálogo (todos los clientes que el Hub ya gobierna);
+# ÚNICA configuración de integración (resuelta en webapp/services/vanhaus_adoption.py) y ÚNICA credencial para Assessment, Catalog e Installation:
+# la API Key de APLICACIÓN ``vhk_…`` (Bearer) de la organización, emitida por el Control Plane con los alcances de los tres servicios.
+#   * ambas ausentes  ⇒ motor LOCAL (institucional) para Assessment y Catálogo, sin contacto con el servicio; Installation no configurado;
+#   * ambas presentes y válidas ⇒ motor REMOTE por la modalidad GOBERNADA (``/api/v1/governed/…``): autorización, reserva, ejecución,
+#     seguimiento y resultado; cada servicio consume los créditos de la organización según las reglas del Control Plane. Sin fallback a Basic;
 #   * parcial o inválida ⇒ error explícito (nunca LOCAL ni REMOTE implícito).
-# Transporte (gzip/identity) y límites se negocian con GET /api/v1/capabilities; no se configuran. Sin fallback silencioso.
+# Transporte: gzip (lo admite la modalidad gobernada). Los límites no se anuncian a esta credencial: los aplica el servicio (413 antes de autorizar).
 VANHAUS_API_BASE_URL     = os.getenv("VANHAUS_API_BASE_URL", "").strip()
-VANHAUS_CLIENT_ID        = os.getenv("VANHAUS_CLIENT_ID", "").strip()
-VANHAUS_CLIENT_SECRET    = os.getenv("VANHAUS_CLIENT_SECRET", "").strip()
+VANHAUS_API_KEY          = os.getenv("VANHAUS_API_KEY", "").strip()
 # SOLO DESARROLLO (Hub local → servicio local): admite ADEMÁS http(s)://<loopback>:<puerto> como VANHAUS_API_BASE_URL. Se IGNORA salvo con
 # DANWOR_PERSISTENCE=local (protección contra loopback productivo). No es configuración productiva.
 VANHAUS_DEV_LOOPBACK_HTTP = os.getenv("VANHAUS_DEV_LOOPBACK_HTTP", "").strip()
-# Installation (sección 06 del Catálogo, solo APP_OWNER): API Key de APLICACIÓN ``vhk_…`` con alcance ``installation`` que emite el Control Plane de VanHaus.
-# Es OTRA credencial: la superficie ``/api/v1/governed/installation`` rechaza HTTP Basic (la credencial institucional Direct de arriba) con 401.
-# Mismo destino (``VANHAUS_API_BASE_URL``) y mismas protecciones del cliente. Ausente ⇒ Installation no configurado (sin camino LOCAL). Solo backend.
-VANHAUS_INSTALLATION_API_KEY = os.getenv("VANHAUS_INSTALLATION_API_KEY", "").strip()
+# Ejecuciones gobernadas en curso (Assessment/Catalog): identidad de solicitud y ejecución para RECUPERAR sin reenviar una ejecución nueva
+# (``vanhaus-governed/``, sin secretos) y, hasta confirmar el Catálogo, el resultado ya consumido de cada cliente. Persistido: ver PERSIST_PATHS.
+VANHAUS_GOVERNED_NAME = "vanhaus-governed"
 
 # LLM
 MODEL        = _env("OPENAI_MODEL", "gpt-4o-mini")

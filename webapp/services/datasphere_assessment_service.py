@@ -877,6 +877,8 @@ def _run(values: FormValues, client_secret: str, *, user_email: str = "", on_lin
             result_id = save_result(rr.profile, client_display=values.client, client_dir=client_dir, terminal_am=values.root_object, owner=user_email,
                                     execution_log=trace, space=values.space, evidence_extensions=rr.extensions or None, judgment=rr.judgment,
                                     execution_provenance=rr.provenance)
+            from webapp.services import assessment_remote as RM
+            RM.release(rr.provenance)                                           # resultado ad hoc ya guardado en el Hub
             if on_phase is not None:
                 on_phase(PHASE_DONE)
             log.info("datasphere_assessment op=%s user=%s client=%s space=%s model=%s status=SUCCESS executor=VANHAUS_REMOTE exec=%s duration=%.1fs",

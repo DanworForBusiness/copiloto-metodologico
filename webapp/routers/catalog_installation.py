@@ -12,7 +12,7 @@ Autorización (predicados VIGENTES, sin roles nuevos):
   * ver el panel: sesión + quien puede operar contra el tenant de un cliente (`datasphere_publication_service.can_execute`) +
     `client_authorized(cliente)` — un consultor restringido nunca ve productos ni paquetes de otros clientes;
   * vincular / desvincular: sesión + mismo origen + `APP_OWNER` (el mismo `_authorize_write` de las decisiones gobernadas) + `client_authorized`.
-Sin `VANHAUS_INSTALLATION_API_KEY` válida el panel se ofrece igual (agrupaciones del Hub); los paquetes del servicio figuran «no configurados». La API Key solo vive en el backend: nunca llega a plantillas, respuestas ni logs.
+Sin `VANHAUS_API_KEY` válida el panel se ofrece igual (agrupaciones del Hub); los paquetes del servicio figuran «no configurados». La API Key solo vive en el backend: nunca llega a plantillas, respuestas ni logs.
 Escritura del vínculo: el almacén gobernado existente (en desarrollo, su backend local opt-in; nunca se escribe al bucket desde localhost).
 """
 from __future__ import annotations

@@ -37,8 +37,7 @@ def _fresh_warnings():
 # ═══════════════════════════ G: destinos por entorno ═══════════════════════════
 def _dest(monkeypatch, url, *, flag=""):
     monkeypatch.setattr(config, "VANHAUS_API_BASE_URL", url)
-    monkeypatch.setattr(config, "VANHAUS_CLIENT_ID", "dev-client")
-    monkeypatch.setattr(config, "VANHAUS_CLIENT_SECRET", VH_SECRET)
+    monkeypatch.setattr(config, "VANHAUS_API_KEY", VH_SECRET)
     monkeypatch.setattr(config, "VANHAUS_DEV_LOOPBACK_HTTP", flag)
     return vh.settings_from_config()
 
@@ -77,9 +76,9 @@ def test_only_explicit_true_values_enable_the_dev_flag(monkeypatch, flag):
     assert _dest(monkeypatch, "http://127.0.0.1:8090", flag=flag) == (None, "DESTINATION_NOT_AUTHORIZED")
 
 
-def test_m2m_credentials_are_required_in_development_too(monkeypatch):
+def test_the_api_key_is_required_in_development_too(monkeypatch):
     _dest(monkeypatch, "http://127.0.0.1:8090", flag="1")
-    monkeypatch.setattr(config, "VANHAUS_CLIENT_SECRET", "")
+    monkeypatch.setattr(config, "VANHAUS_API_KEY", "")
     assert vh.settings_from_config() == (None, "CONFIG_INCOMPLETE")
 
 
@@ -93,7 +92,7 @@ def test_loopback_request_keeps_auth_endpoint_and_redirect_hardening(monkeypatch
     with pytest.raises(vh.VanHausError) as e:
         vh.VanHausClient(s, transport=httpx.MockTransport(handler)).assess(b"{}")
     (req,) = seen
-    assert str(req.url) == "http://127.0.0.1:8090/api/v1/assessment" and req.headers["authorization"].startswith("Basic ")
+    assert str(req.url) == "http://127.0.0.1:8090/api/v1/governed/assessment" and req.headers["authorization"] == f"Bearer {VH_SECRET}"
     assert e.value.code == vh.REDIRECT_REFUSED and len(seen) == 1
 
 
@@ -166,9 +165,9 @@ def test_adhoc_remote_is_the_executor_and_the_report_shows_the_persisted_remote_
 
 
 @pytest.mark.parametrize("handler,code", [
-    (lambda r: httpx.Response(504, text="gateway", headers={"Retry-After": "5"}), "REMOTE_HTTP_ERROR:504"),
+    (lambda r: httpx.Response(504, text="gateway", headers={"Retry-After": "5"}), "REMOTE_HTTP_ERROR:504:EXECUTION_PENDING"),
     (lambda r: httpx.Response(503, json={"contract": "service-error/v1", "error": {"code": "ENGINE_BUSY"}}), "REMOTE_ENGINE_BUSY:503"),
-    (lambda r: (_ for _ in ()).throw(httpx.ReadTimeout("t")), "REMOTE_TIMEOUT"),
+    (lambda r: (_ for _ in ()).throw(httpx.ReadTimeout("t")), "REMOTE_TIMEOUT:EXECUTION_PENDING"),
     (lambda r: _ok(_adhoc_operation(r.content, mutate=lambda op: op["assessment"]["meta"].update(pool_signature="0" * 64))),
      "REMOTE_EVIDENCE_IDENTITY_MISMATCH"),
     (lambda r: _ok(_adhoc_operation(r.content, mutate=lambda op: op["judgment"]["judgment"].update(ruleset_version="judgment-rules/v1"))),
@@ -182,7 +181,8 @@ def test_adhoc_remote_failures_are_failed_outcomes_never_nd_and_never_local(monk
     calls = _forbid_local(monkeypatch)
     out = svc.run(_vals(), SECRET)
     assert out.state == "FAILED" and out.error_code.startswith(code) and not out.result_id and len(seen) == 1 and calls == []
-    assert "El motor metodológico no ejecutó" in out.message and "VanHaus" not in out.message and svc._dirs()[1].exists() and list(svc._dirs()[1].glob("*.json")) == []
+    expected = "al reintentar se retoma la MISMA ejecución" if code.endswith(":EXECUTION_PENDING") else "El motor metodológico no ejecutó"
+    assert expected in out.message and "VanHaus" not in out.message and svc._dirs()[1].exists() and list(svc._dirs()[1].glob("*.json")) == []
 
 
 def test_adhoc_remote_domain_outcome_keeps_the_local_code(monkeypatch, remote_env):
@@ -206,7 +206,7 @@ def test_adhoc_remote_applies_to_every_governed_client_without_allowlists(monkey
 
 
 def test_adhoc_without_integration_is_local_without_traffic(monkeypatch, remote_env):
-    set_integration(monkeypatch, "", "", "")
+    set_integration(monkeypatch, "", "")
     seen = _transport(monkeypatch, lambda r: pytest.fail("sin tráfico"))
     out = svc.run(_vals(), SECRET)
     rec = svc.load_result(out.result_id)
