@@ -330,6 +330,7 @@ PUBLICATION_MESSAGES = {
     "RECOVERY_REQUIRED": "Hay una operación anterior a medias que no pudo recuperarse. No se publica hasta resolverla; avisá al equipo técnico.",
     "CATALOG_GENERATION_FAILED": "La extracción terminó, pero falló la regeneración del catálogo. Se restauró el estado anterior del Catálogo.",
     "RESULT_UNAVAILABLE": "Ya se había enviado una solicitud a VanHaus para esta publicación y su resultado no puede recuperarse. La publicación se detuvo: no se pidió otra ejecución, no se consumió otro crédito y se conserva la última versión válida. Una ejecución nueva puede consumir otro crédito: el responsable del Hub tiene que habilitarla en Herramientas de gestión → Ejecuciones de VanHaus.",
+    "SOURCE_NOT_CAPTURED": "El modelo usaría definiciones que no vienen de una captura por Datasphere CLI. La publicación se detuvo sin solicitar ni consumir nada y se restauró el estado anterior. El detalle está en el registro.",
     "VERIFY_FAILED": "La publicación no pasó la verificación posterior. Se restauró el estado anterior del Catálogo.",
     "APPLY_FAILED": "La publicación falló al aplicarse. Se restauró el estado anterior del Catálogo.",
     "PERSISTENCE_UNCONFIRMED": "Publicado en el Catálogo local, pero la persistencia en Spaces NO está confirmada. Reintentá la publicación (es idempotente) para confirmarla.",
