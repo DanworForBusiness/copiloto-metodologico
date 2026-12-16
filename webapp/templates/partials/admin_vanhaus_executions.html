@@ -1,0 +1,34 @@
+{# Solicitudes a VanHaus sin cerrar (registro gobernado) y habilitación consciente de una ejecución nueva. #}
+{% set kinds = {"blocked": "Detenida: resultado no recuperable", "pending": "Sin confirmar: se retoma al repetir la operación", "stored": "Resultado guardado: se aplica al repetir la operación"} %}
+<div class="admin-result-block" data-vanhaus-executions>
+  <span class="admin-result-title">Ejecuciones de VanHaus</span>
+  {% if notice %}<p class="admin-help" role="status">{{ notice }}</p>{% endif %}
+  {% if error %}<p class="admin-help" role="alert">{{ error }}</p>{% endif %}
+  {% if items %}
+  <div class="admin-table-wrap">
+  <table class="admin-table admin-table--compact" aria-label="Ejecuciones de VanHaus sin cerrar">
+    <thead><tr><th>Operación</th><th>Estado</th><th>Acción</th></tr></thead>
+    <tbody>
+    {% for i in items %}
+      <tr>
+        <td>{{ "Catálogo" if i.service == "catalog" else "Assessment" }} · {{ i.label or "sin identificar" }}<br><small>{{ i.when }}{% if i.execution_id %} · <code>{{ i.execution_id }}</code>{% endif %}</small></td>
+        <td>{{ kinds[i.kind] }}{% if i.blocked %}<br><small><code>{{ i.blocked }}</code></small>{% endif %}</td>
+        <td>
+          <form hx-post="/admin/catalog/generate" hx-target="closest [data-vanhaus-executions]" hx-swap="outerHTML" hx-disabled-elt="button[type='submit']"
+                hx-confirm="Vas a descartar la solicitud anterior de {{ i.label or 'esta operación' }}. La próxima ejecución será nueva y puede consumir otro crédito. ¿Confirmás?">
+            <input type="hidden" name="scope" value="vanhaus_executions">
+            <input type="hidden" name="step" value="release">
+            <input type="hidden" name="plan" value="{{ i.id }}">
+            <input type="hidden" name="confirm" value="nueva-ejecucion">
+            <button type="submit" class="btn-secondary">Habilitar ejecución nueva</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="admin-help">No hay solicitudes pendientes ni detenidas.</p>
+  {% endif %}
+</div>

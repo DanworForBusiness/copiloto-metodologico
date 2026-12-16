@@ -37,7 +37,9 @@ CAPABILITY_LABELS = {"catalog": "Catálogo", "governed": "Assessment GOVERNED", 
 _TOKEN = re.compile(r"^[A-Za-z0-9_.:-]{1,96}$")
 _HEX_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")              # execution_id de VanHaus (uuid4 hex) o identificador opaco equivalente
 _TRANSPORT_CODES = frozenset({"TRANSPORT_ERROR", "TIMEOUT", "TLS_ERROR", "REDIRECT_REFUSED", "UNAUTHORIZED", "ENGINE_BUSY", "HTTP_ERROR",
-                              "RESPONSE_INVALID", "REQUEST_INVALID", "LIMIT_EXCEEDED", "ENDPOINT_NOT_ALLOWED", "CAPABILITIES"})
+                              "RESPONSE_INVALID", "REQUEST_INVALID", "LIMIT_EXCEEDED", "ENDPOINT_NOT_ALLOWED", "CAPABILITIES",
+                              # modalidad gobernada: rechazo de autorización, rechazo antes de ejecutar, falla técnica sin respuesta (sin consumo)
+                              "GOVERNED_REFUSED", "NOT_STARTED", "EXECUTION_FAILED", "RESULT_UNAVAILABLE"})
 _TECHNICAL_CODES = frozenset({"CONFIG_INVALID", "POOL_UNAVAILABLE", "PROBE_ERROR"})
 
 _SINK: ContextVar[list | None] = ContextVar("vanhaus_observability_sink", default=None)

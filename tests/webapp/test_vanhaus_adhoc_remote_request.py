@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 import config
-from tests.webapp.vanhaus_fixtures import (CONN_EXTRA, SECRET, VH_SECRET, _ok, _persisted, _remote_operation, _transport, _vals, caps_doc,  # noqa: F401
+from tests.webapp.vanhaus_fixtures import (CONN_EXTRA, SECRET, VH_SECRET, _ok, _persisted, _remote_operation, _transport, _vals, caps_doc, transport_for,  # noqa: F401
                                            fake_export, remote_env)
 from tools.catalog.modeling_assessment import connection_catalog as CC
 from webapp.services import assessment_service as asvc
@@ -43,10 +43,11 @@ def test_remote_request_preserves_bytes_context_and_workspace(monkeypatch, remot
     seen = _transport(monkeypatch, handler)
     out = svc.run(_vals(), SECRET)
     assert out.state == "SUCCESS" and len(seen) == 1 and remote_env["exports"] == 1
-    assert len(seen.caps) == 1                                                                 # validación temprana REUTILIZADA: sin consulta redundante
-    assert captured["url"] == "https://engine.vanhaus.co/api/v1/assessment" and captured["auth"].startswith("Basic ")
+    assert not seen.caps                                                                       # sin consulta de capacidades (no admiten la API Key)
+    assert captured["url"] == "https://engine.vanhaus.co/api/v1/assessment" and captured["auth"] == f"Bearer {VH_SECRET}"
+    assert [e[0] for e in seen.governed] == ["authorized", "consumed", "status", "result"]    # modalidad GOBERNADA: un éxito, un consumo
     req = json.loads(captured["body"])
-    assert seen[0].headers.get("content-encoding") == "gzip"                               # negociado: el servicio anuncia gzip
+    assert seen[0].headers.get("content-encoding") == "gzip"                               # gzip fijo de la modalidad gobernada
     assert (req["contract"], req["mode"], req["path"]) == ("assessment-request/v1", "BASELINE_PARITY", "AD_HOC")
     assert req["ruleset"] == asvc.active_ruleset() and "ratified_contracts" not in req
     pool = req["pool"]
@@ -57,10 +58,13 @@ def test_remote_request_preserves_bytes_context_and_workspace(monkeypatch, remot
     assert list(svc._dirs()[0].iterdir()) == []                                               # limpieza del workspace intacta
 
 
-@pytest.mark.parametrize("caps,reason", [(caps_doc(max_files=1), "TOO_MANY_FILES"), (caps_doc(max_file=10), "FILE_TOO_LARGE"),
-                                         (caps_doc(max_body=100, max_decoded=100), "BODY_TOO_LARGE_ESTIMATED")])
-def test_announced_limits_reject_locally_without_sending(monkeypatch, remote_env, caps, reason):
-    seen = _transport(monkeypatch, lambda r: _ok(_remote_operation(r.content)), caps=caps)
+@pytest.mark.parametrize("limits,reason", [({"max_files": 1}, "TOO_MANY_FILES"), ({"max_file_bytes": 10}, "FILE_TOO_LARGE"),
+                                           ({"max_decoded_bytes": 100, "max_wire_bytes": 100}, "BODY_TOO_LARGE_ESTIMATED")])
+def test_plan_limits_still_reject_locally_without_sending(monkeypatch, remote_env, limits, reason):
+    # Las validaciones locales siguen vigentes para un plan CON límites; el plan gobernado no los trae (no se anuncian a la API Key).
+    plan = vh.TransportPlan(**{"encoding": "gzip", "max_wire_bytes": None, "max_decoded_bytes": None, "capability": "TEST", **limits})
+    monkeypatch.setattr(vh.VanHausClient, "transport_plan", lambda self: plan)
+    seen = _transport(monkeypatch, lambda r: _ok(_remote_operation(r.content)))
     out = svc.run(_vals(), SECRET)
     assert out.state == "FAILED" and out.error_code == f"REMOTE_LIMIT_EXCEEDED:{reason}" and seen == [] and not out.result_id
 
@@ -86,8 +90,9 @@ def test_no_secrets_bodies_or_profiles_in_logs_records_or_results(monkeypatch, r
     out = svc.run(_vals(), SECRET)
     assert out.state == "SUCCESS"
     text = caplog.text + json.dumps(_persisted(out), default=str) + " ".join(out.trace)
-    basic = base64.b64encode(f"danwor-hub-test:{VH_SECRET}".encode()).decode()
-    for forbidden in (SECRET, VH_SECRET, basic, "content_b64", "SYNTH-HOST", "authorization"):
+    ledger = vh.GovernedLedger.for_config().root
+    text += "".join(p.read_text(encoding="utf-8") for p in ledger.rglob("*.json")) if ledger.exists() else ""
+    for forbidden in (SECRET, VH_SECRET, VH_SECRET[4:], "content_b64", "SYNTH-HOST", "authorization", "Bearer"):
         assert forbidden not in text, forbidden
     assert VH_SECRET not in repr(vh.settings_from_config()[0])
 
@@ -96,12 +101,12 @@ def test_no_secrets_bodies_or_profiles_in_logs_records_or_results(monkeypatch, r
 def test_client_settings_and_transport_hardening(monkeypatch):
     for url in ("https://engine.vanhaus.co", "https://engine.vanhaus.co/"):
         monkeypatch.setattr(config, "VANHAUS_API_BASE_URL", url)
-        monkeypatch.setattr(config, "VANHAUS_CLIENT_ID", "id")
-        monkeypatch.setattr(config, "VANHAUS_CLIENT_SECRET", VH_SECRET)
+        monkeypatch.setattr(config, "VANHAUS_API_KEY", VH_SECRET)
         s, why = vh.settings_from_config()
         assert why is None and s.base_url == "https://engine.vanhaus.co" and VH_SECRET not in repr(s)
-    monkeypatch.setattr(config, "VANHAUS_CLIENT_ID", "a:b")
-    assert vh.settings_from_config() == (None, "CREDENTIALS_NOT_REPRESENTABLE")
+    for not_a_key in ("id:secret", "vhn_" + "x" * 30, "vhk_short", "vhk_" + "x" * 30 + " y"):          # ni Basic, ni grant nativo, ni forma inválida
+        monkeypatch.setattr(config, "VANHAUS_API_KEY", not_a_key)
+        assert vh.settings_from_config() == (None, "CREDENTIALS_NOT_REPRESENTABLE")
     kwargs = {}
     real = httpx.Client
 
@@ -110,7 +115,9 @@ def test_client_settings_and_transport_hardening(monkeypatch):
         return real(**kw)
     monkeypatch.setattr(vh.httpx, "Client", spy)
     bad = lambda r: httpx.Response(200, json={"contract": "assessment-response/v1", "operation": None})
-    c = vh.VanHausClient(vh.Settings("https://engine.vanhaus.co", "id", VH_SECRET), transport=httpx.MockTransport(bad))
+    mock, _seen = transport_for(bad)
+    monkeypatch.setattr(vh, "_sleep", lambda s: None)
+    c = vh.VanHausClient(vh.Settings("https://engine.vanhaus.co", VH_SECRET), transport=mock)
     with pytest.raises(vh.VanHausError) as e:
         c.assess(b"{}")                                                                       # operation ausente: respuesta inválida
     assert e.value.code == vh.RESPONSE_INVALID

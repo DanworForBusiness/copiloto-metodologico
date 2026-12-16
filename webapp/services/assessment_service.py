@@ -1033,9 +1033,14 @@ def _store_envelope(env: dict, *, push: bool = True) -> str:
     except OSError:
         log.error("assessment: no se pudo escribir el almacén durable (%s); queda SOLO en memoria", path, exc_info=True)
         return DURABLE_MEMORY
-    if not push or not remote_store.enabled():
+    if not push:
+        return DURABLE_LOCAL                                                 # la unidad de publicación confirma (y libera) al final
+    from webapp.services import assessment_remote as RM
+    if not remote_store.enabled():
+        RM.release(env.get("execution_provenance"))
         return DURABLE_LOCAL
     if remote_store.push_path(path):
+        RM.release(env.get("execution_provenance"))
         return DURABLE_REMOTE
     log.warning("assessment: escrito en disco pero NO confirmado en Spaces (%s): queda local; mirror_up reintenta "
                 "(si el directorio no figura en SPACES_PERSIST_PATHS, sumá 'governed-assessments')", path)

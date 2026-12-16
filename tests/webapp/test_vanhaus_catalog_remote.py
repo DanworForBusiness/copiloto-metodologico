@@ -5,6 +5,7 @@ composición GOVERNED simulada de HCA-3.1. En el camino REMOTE el generador meto
 from __future__ import annotations
 
 import json
+import pathlib
 import shutil
 
 import httpx
@@ -24,7 +25,7 @@ from tests.webapp.vanhaus_fixtures import caps_doc, clear_integration, set_integ
 from tests.webapp.vanhaus_governed_fixtures import _remote_operation
 
 CLIENT = TP.CLIENT
-VH_SECRET = "vh-SYNTHETIC-secret-000"
+VH_SECRET = "vhk_SYNTHETIC0000000000000000secret"
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +37,7 @@ def _fresh_warnings():
 
 @pytest.fixture()
 def remote(monkeypatch, tmp_path):
-    set_integration(monkeypatch, secret=VH_SECRET)                    # las ÚNICAS tres variables: REMOTE para todo cliente gobernado
+    set_integration(monkeypatch, key=VH_SECRET)                       # las ÚNICAS dos variables: REMOTE para todo cliente gobernado
     tel = tmp_path / "telemetry"
     monkeypatch.setattr(asvc, "cache_dir", lambda: tel)
     return tel
@@ -50,7 +51,7 @@ class Engine:
 
     def handler(self, request):
         self.calls.append(request.url.path)
-        assert request.headers["authorization"].startswith("Basic ")
+        assert request.headers["authorization"].startswith("Bearer vhk_")      # credencial ÚNICA (modalidad gobernada)
         if self.fail:
             return self.fail(request)
         if request.url.path == "/api/v1/catalog":
@@ -61,7 +62,7 @@ class Engine:
 
 def _install(monkeypatch, engine, *, caps=None):
     real = vh.VanHausClient
-    mock, seen = transport_for(engine.handler, caps=caps)            # capacidades negociadas antes de cada operación (CIS-01 C)
+    mock, seen = transport_for(engine.handler, caps=caps)            # modalidad GOBERNADA emulada alrededor de la operación
     monkeypatch.setattr(vh, "VanHausClient", lambda s, transport=None: real(s, transport=mock))
     return seen
 
@@ -109,9 +110,31 @@ def test_catalog_remote_builds_through_vanhaus_with_the_institutional_result(rem
     assert rec["executor"] == "VANHAUS_REMOTE" and rec["execution_id"] == "exec-cat" and rec["capability"] == "catalog" and rec["error_code"] is None
 
 
+def test_a_retry_after_an_uncertain_result_resumes_the_same_execution_without_consuming_again(remote, monkeypatch, tmp_path):
+    """Recorrido REAL del Hub: se pierde la lectura de estado y la persona vuelve a pedir la regeneración. El cuerpo debe ser idéntico (sin nada aleatorio
+    por intento) para que la identidad registrada se reutilice: una sola ejecución y un solo consumo."""
+    pool = TP._two_cubes(tmp_path / "pool")
+    engine = Engine(TP._response(_oracle(tmp_path, pool), CLIENT))
+    lost = ["status"]
+
+    def governed(kind, request):
+        if lost and kind == lost[0]:
+            lost.pop()
+            raise httpx.ReadTimeout("lectura perdida", request=request)
+    real = vh.VanHausClient
+    mock, seen = transport_for(engine.handler, governed=governed)
+    monkeypatch.setattr(vh, "VanHausClient", lambda s, transport=None: real(s, transport=mock))
+    out = tmp_path / "catalog"
+    with pytest.raises(CR.CatalogRemoteError):
+        CR.regenerate(pool, out)
+    assert len(vh.GovernedLedger.for_config().pending()) == 1
+    CR.regenerate(pool, out)
+    assert engine.calls == ["/api/v1/catalog"] and len(seen.events("consumed")) == 1 and vh.GovernedLedger.for_config().pending() == []
+
+
 def test_incremental_manifest_rule_is_the_generators(remote, monkeypatch, tmp_path):
-    """Misma regla de salto que ``generate_all``: un dominio EXPLÍCITO sin cambios no se regenera (sin solicitud); un 'General' segmentado por cubo
-    nunca «existe» bajo General (``_catalog_outputs_exist``) y el generador lo regenera siempre: REMOTE conserva esa semántica."""
+    """Misma regla de salto que ``generate_all``: un dominio EXPLÍCITO sin cambios no se regenera (sin solicitud); el 'General' segmentado por
+    cubo, que el generador regenera siempre, tiene su propia regla en REMOTE (prueba siguiente)."""
     pool = tmp_path / "pool"
     c = pool / CLIENT / "Ventas"
     TP._w(c / "local-tables" / "TA_VENTAS.json", TP._table("TA_VENTAS"))
@@ -131,8 +154,140 @@ def test_incremental_manifest_rule_is_the_generators(remote, monkeypatch, tmp_pa
     assert engine.calls == ["/api/v1/catalog", "/api/v1/catalog"]
 
 
+def test_a_general_client_split_by_model_is_not_requested_again_until_something_changes(remote, monkeypatch, tmp_path):
+    """Cada solicitud consume créditos: un «General» segmentado por cubo sin cambios no se solicita; evidencia, nombres gobernados o una salida
+    faltante sí."""
+    pool = TP._two_cubes(tmp_path / "pool")
+    oracle = _oracle(tmp_path, pool)
+    engine = Engine(TP._response(oracle, CLIENT))
+    _install(monkeypatch, engine)
+    out = tmp_path / "catalog"
+    CR.regenerate(pool, out)
+    CR.release_results()                                                                           # el llamador confirmó el Catálogo
+    tree = _md_tree(out)
+    summary = CR.regenerate(pool, out)
+    assert len(engine.calls) == 1 and "0 flujo(s) REMOTE, 1 sin cambios" in summary and _md_tree(out) == tree
+    assert _manifest_flows(out) == _manifest_flows(oracle)                                         # las entradas compartidas con el generador no cambian
+    next(out.rglob("vistas/*.md")).unlink()                                                        # salida faltante
+    CR.regenerate(pool, out)
+    assert len(engine.calls) == 2 and _md_tree(out) == tree
+    TP._w(pool / CLIENT / "views" / "1VR_VENTAS.txt", b"SELECT 1")                                  # evidencia
+    CR.regenerate(pool, out)
+    assert len(engine.calls) == 3
+    from webapp.services import catalog_request_adapter as A
+    run = out / A.LINEAGE_RUNS / CLIENT / "S" / "AM_VENTAS" / A.MANIFEST_NAME                      # nombres gobernados
+    run.parent.mkdir(parents=True)
+    run.write_text(json.dumps({"replaces": {"x": 1}, "objects": [{"technical_name": "AM_VENTAS", "object_type": "analytic-model", "sha256": "0" * 64}]}),
+                   encoding="utf-8")
+    CR.regenerate(pool, out)
+    CR.regenerate(pool, out)
+    assert len(engine.calls) == 4
+
+
+def test_an_interrupted_regeneration_only_requests_the_pending_clients(remote, monkeypatch, tmp_path):
+    """Si la corrida se corta en un cliente, la siguiente no vuelve a solicitar (ni a consumir) los que ya se construyeron."""
+    pool = TP._single_cube(TP._single_cube(tmp_path / "pool", "Aa_Sint", "Uno"), "Zz_Sint", "Dos")
+    oracle = _oracle(tmp_path, pool)
+    asked, down = [], ["Zz_Sint"]
+
+    def handler(request):
+        [client] = json.loads(request.content)["context"]["only_clients"]
+        asked.append(client)
+        if client in down:
+            return httpx.Response(403, json={"contract": "service-error/v1", "error": {"code": "NO_ENTITLEMENT"}})
+        return httpx.Response(200, json={**TP._response(oracle, client), "execution_id": "exec-cat"})
+    real = vh.VanHausClient
+    mock, seen = transport_for(handler)
+    monkeypatch.setattr(vh, "VanHausClient", lambda s, transport=None: real(s, transport=mock))
+    out = tmp_path / "catalog"
+    with pytest.raises(CR.CatalogRemoteError):
+        CR.regenerate(pool, out)
+    assert asked == ["Aa_Sint", "Zz_Sint"]
+    down.clear()
+    CR.regenerate(pool, out)
+    assert asked == ["Aa_Sint", "Zz_Sint", "Zz_Sint"] and len(seen.events("consumed")) == 2
+    assert _md_tree(out) == _md_tree(oracle) and _manifest_flows(out) == _manifest_flows(oracle)
+
+
+def test_changing_the_retired_models_invalidates_the_skip(remote, monkeypatch, tmp_path):
+    """Un retiro que el generador aplica cambia el Catálogo aunque la evidencia sea la misma: se vuelve a solicitar; después, se saltea otra vez."""
+    from webapp.services import catalog_request_adapter as A
+    pool = TP._two_cubes(tmp_path / "pool")
+    engine = Engine(TP._response(_oracle(tmp_path, pool), CLIENT))
+    _install(monkeypatch, engine)
+    out = tmp_path / "catalog"
+    CR.regenerate(pool, out)
+    CR.regenerate(pool, out)
+    assert len(engine.calls) == 1
+    TP._w(out / A.RETIRED_DIR / "e1.json", json.dumps({"entry_id": "e1", "cliente": CLIENT.replace("_", " "), "terminal_am": "AM_STOCK",
+                                                       "files_deleted": {"count": 3}}).encode())
+    CR.regenerate(pool, out)
+    CR.regenerate(pool, out)
+    assert len(engine.calls) == 2
+
+
+def test_a_restart_between_clients_recovers_the_consumed_result_without_a_new_execution(remote, monkeypatch, tmp_path):
+    """Corrida del panel con persistencia remota (Spaces simulado): el primer cliente consume, el segundo falla y el Hub se reinicia con el disco perdido.
+    El Catálogo parcial no se publicó; la corrida siguiente aplica el resultado guardado —aunque VanHaus ya no lo custodie— y solo pide el cliente pendiente."""
+    from core import remote_store as rs
+    from tests.test_catalog_regeneration_persistence import FakeS3
+    from webapp.services import admin_tools
+    pool = TP._single_cube(TP._single_cube(tmp_path / "pool", "Aa_Sint", "Uno"), "Zz_Sint", "Dos")
+    oracle = _oracle(tmp_path, pool)
+    base = tmp_path / "hub"
+    catalog, s3 = base / "catalog_local", FakeS3()
+    s3.delete_object = lambda Bucket, Key: s3.objects.pop(Key, None)
+    monkeypatch.setenv("DANWOR_CATALOG_INBOUND_DIR", str(pool))
+    monkeypatch.setenv("DANWOR_CATALOG_DIR", str(catalog))
+    for k, v in {"BASE_DIR": base, "PERSIST_PATHS": ["catalog_local", "vanhaus-governed"], "PERSIST_ENABLED": True, "SPACES_BUCKET": "b", "SPACES_PREFIX": ""}.items():
+        monkeypatch.setattr(config, k, v, raising=False)
+    monkeypatch.syspath_prepend(str(pathlib.Path(gc.__file__).parent))
+    monkeypatch.setattr(admin_tools, "_reconciliation_line", lambda _o: "")
+    monkeypatch.setattr(admin_tools, "_portability_line", lambda _o: "")
+
+    def boot():
+        monkeypatch.setattr(rs, "_client", s3, raising=False)
+        for name in ("_pending_push", "_signatures", "_digests", "_held", "_withheld"):
+            monkeypatch.setattr(rs, name, {}, raising=False)
+        monkeypatch.setattr(rs, "_unreconciled", set(), raising=False)
+        rs.restore()
+    asked, down = [], ["Zz_Sint"]
+
+    def handler(request):
+        [client] = json.loads(request.content)["context"]["only_clients"]
+        asked.append(client)
+        if client in down:
+            return httpx.Response(403, json={"contract": "service-error/v1", "error": {"code": "NO_ENTITLEMENT"}})
+        return httpx.Response(200, json={**TP._response(oracle, client), "execution_id": "exec-cat"})
+    real = vh.VanHausClient
+    mock, seen = transport_for(handler)
+    monkeypatch.setattr(vh, "VanHausClient", lambda s, transport=None: real(s, transport=mock))
+    boot()
+    assert "NO_ENTITLEMENT" in admin_tools.run_catalog_generation()
+    assert asked == ["Aa_Sint", "Zz_Sint"] and len(seen.events("consumed")) == 1
+    [kept] = s3.objects                                                        # en Spaces: solo el resultado consumido, nada del Catálogo parcial
+    doc = json.loads(s3.objects[kept])
+    assert kept.startswith("vanhaus-governed/results/catalog_") and doc["execution_id"] == "exe_synth_1" and doc["idempotency_key"] and doc["request_digest"]
+    assert VH_SECRET not in s3.objects[kept].decode()
+
+    shutil.rmtree(base)                                                        # reinicio: disco efímero perdido
+    seen.executions.clear()                                                    # y la custodia del resultado en VanHaus, vencida
+    down.clear()
+    boot()
+    assert not (catalog / gc.CATALOG_MANIFEST).exists()
+    text = admin_tools.run_catalog_generation()
+    assert "recuperado sin consumir" in text and "[persistencia] Spaces" in text
+    assert asked == ["Aa_Sint", "Zz_Sint", "Zz_Sint"] and len(seen.events("consumed")) == 2         # una ejecución consumida por cliente
+    assert _md_tree(catalog) == _md_tree(oracle) and _manifest_flows(catalog) == _manifest_flows(oracle)
+    assert not [k for k in s3.objects if k.startswith("vanhaus-governed/")] and "catalog_local/" + gc.CATALOG_MANIFEST in s3.objects
+    shutil.rmtree(base)                                                        # otro reinicio, ya con el Catálogo confirmado: nada que pedir
+    boot()
+    admin_tools.run_catalog_generation()
+    assert len(asked) == 3
+
+
 @pytest.mark.parametrize("engine_kw,code", [
-    ({"fail": lambda r: httpx.Response(504, text="x", headers={"Retry-After": "5"})}, "HTTP_ERROR:504"),
+    ({"fail": lambda r: httpx.Response(504, text="x", headers={"Retry-After": "5"})}, "HTTP_ERROR:504:EXECUTION_PENDING"),
     ({"fail": lambda r: httpx.Response(503, json={"contract": "service-error/v1", "error": {"code": "ENGINE_BUSY"}})}, "ENGINE_BUSY:503"),
 ])
 def test_remote_failure_preserves_the_previous_catalog(remote, monkeypatch, tmp_path, engine_kw, code):
@@ -195,7 +350,7 @@ def test_transition_variables_do_not_condition_the_catalog(remote, monkeypatch, 
 
 
 def test_partial_configuration_is_an_explicit_error_without_traffic_or_local_generation(remote, monkeypatch, tmp_path):
-    set_integration(monkeypatch, cid="")
+    set_integration(monkeypatch, key="")
     pool = TP._two_cubes(tmp_path / "pool")
     out = _oracle(tmp_path, pool, "catalog")
     (pool / CLIENT / "views" / "1VR_NUEVA.json").write_text(json.dumps(TP._view("1VR_NUEVA", "TA_VENTAS")), encoding="utf-8")
@@ -228,23 +383,26 @@ def test_unavailable_service_fails_explicitly_without_fallback(remote, monkeypat
     out = _oracle(tmp_path, pool, "catalog")
     (pool / CLIENT / "views" / "1VR_NUEVA.json").write_text(json.dumps(TP._view("1VR_NUEVA", "TA_VENTAS")), encoding="utf-8")
     before = TP._snapshot(out)
-    engine = Engine(None)
-    seen = _install(monkeypatch, engine, caps=httpx.Response(503, text="down"))
+    engine = Engine(None, fail=lambda r: httpx.Response(503, text="down"))   # borde caído al autorizar: resultado INCIERTO
+    seen = _install(monkeypatch, engine)
     calls = _forbid_local_catalog(monkeypatch)
     with pytest.raises(CR.CatalogRemoteError) as e:
         CR.regenerate(pool, out)
-    assert e.value.code == "CAPABILITIES:HTTP_ERROR:503" and engine.calls == [] and len(seen.caps) == 1 and calls == []
-    assert TP._snapshot(out) == before
+    assert e.value.code == "HTTP_ERROR:503:EXECUTION_PENDING" and engine.calls == ["/api/v1/catalog"] and not seen.caps and calls == []
+    assert TP._snapshot(out) == before and seen.events("consumed") == []
+    assert len(vh.GovernedLedger.for_config().pending()) == 1                 # la identidad queda para retomar, nunca para reenviar como nueva
 
 
-def test_announced_limits_are_respected_without_a_hardcoded_cap(remote, monkeypatch, tmp_path):
+def test_the_service_decides_the_limits_and_an_excess_is_not_started_without_consumption(remote, monkeypatch, tmp_path):
+    # Los límites no se anuncian a la API Key: el consumidor no inventa uno y el servicio rechaza un exceso (413) ANTES de autorizar.
     pool = TP._two_cubes(tmp_path / "pool")
-    engine = Engine(TP._response(_oracle(tmp_path, pool), CLIENT))
-    _install(monkeypatch, engine, caps=caps_doc(max_files=1))
+    engine = Engine(None, fail=lambda r: httpx.Response(413, json={"contract": "service-error/v1", "error": {"code": "REQUEST_TOO_LARGE"}}))
+    seen = _install(monkeypatch, engine)
     _forbid_local_catalog(monkeypatch)
     with pytest.raises(CR.CatalogRemoteError) as e:
         CR.regenerate(pool, tmp_path / "catalog")
-    assert e.value.code.startswith("REQUEST:LIMIT_EXCEEDED") and engine.calls == []
+    assert e.value.code == "NOT_STARTED:413" and engine.calls == ["/api/v1/catalog"] and seen.events("consumed") == []
+    assert vh.GovernedLedger.for_config().pending() == []                     # rechazo definitivo: nada que retomar
 
 
 # ═══════════════════════════ F: composición Catalog + Assessment (una evidencia, dos ejecuciones VanHaus) ═══════════════════════════
@@ -303,6 +461,8 @@ def _admin_env(monkeypatch, tmp_path, pool, out):
     monkeypatch.setenv("DANWOR_CATALOG_DIR", str(out))
     monkeypatch.setenv(publication_txn.LOCK_DIR_ENV, str(tmp_path / "locks"))
     monkeypatch.setattr(config, "BASE_DIR", real_base, raising=False)      # el panel importa tools/catalog desde el BASE_DIR real (código)
+    ledger = tmp_path / "vanhaus-governed" / "pending"                         # el registro de ejecuciones en curso NUNCA bajo el repo real
+    monkeypatch.setattr(vh.GovernedLedger, "for_config", classmethod(lambda cls: cls(ledger)))
     from webapp.services import admin_tools
     monkeypatch.setattr(admin_tools, "_reconciliation_line", lambda out_dir: "")   # escribiría reports/ bajo el BASE_DIR real (fuera de alcance)
 

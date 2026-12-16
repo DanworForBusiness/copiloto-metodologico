@@ -209,6 +209,10 @@ class AssessmentStage:
 
     def finished(self, ctx) -> None:
         """Versión activa y confirmada: se descartan las cachés para que los lectores (que la compuerta soltará a continuación) vean SOLO la nueva."""
+        from webapp.services import assessment_remote, catalog_remote
+        catalog_remote.release_results(ctx.client_dir)  # Catálogo del cliente confirmado: su resultado guardado ya no hace falta
+        for prep in self._prepared:
+            assessment_remote.release(prep.envelope.get("execution_provenance"))
         assess.reset_memory_cache()
         assess.invalidate_pool_index()
         try:
