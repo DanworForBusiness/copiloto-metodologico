@@ -11,7 +11,9 @@ Cualquier otra cosa bloquea a ESE cliente: se conserva su Catálogo vigente y no
 
 COBERTURA: acreditar la captura no alcanza para reemplazar el Catálogo. Toda definición que el Catálogo vigente muestra tiene que estar en la captura; si falta
 alguna, el cliente también se bloquea y se informa cuáles. Se comparan NOMBRES técnicos, no cantidades de páginas. Una tabla delta trae su ``_Delta`` declarada
-adentro (``@DataWarehouse.delta.deltaFromEntities``, la misma regla que usa el Assessment): es un artefacto derivado, no una definición faltante."""
+adentro (``@DataWarehouse.delta.deltaFromEntities``, la misma regla que usa el Assessment): es un artefacto derivado, no una definición faltante.
+
+«Publicar modelo» (``publish``) usa la misma fuente. Con cobertura incompleta publica su modelo y conserva, sin tocar, lo que la captura no puede regenerar."""
 from __future__ import annotations
 
 import json
@@ -25,6 +27,11 @@ from pathlib import Path
 NO_CAPTURE = "no tiene una captura por Datasphere CLI"
 HOW_TO = "Publicá sus modelos desde «Publicar modelo» para generarlo."
 _PAGE_NAME = re.compile(r"^  nombre: (.+)$", re.M)
+
+
+class SourceMixError(RuntimeError):
+    """El modelo publicado dependería de definiciones que no vienen de una captura CLI: la publicación se detiene antes de solicitar nada."""
+    code = "SOURCE_NOT_CAPTURED"
 
 
 @dataclass
@@ -214,3 +221,71 @@ def _generate(pool: Path, catalog_root: Path, files: dict[str, list[Path]], gene
         if kept:
             gc._save_catalog_manifest(catalog_root, {**after, "flows": {**(after.get("flows") or {}), **kept}})
     return text
+
+
+# ── «Publicar modelo» ──
+def _guard_sources(pool: Path, catalog_root: Path, client: str, root: str, files: list[Path]) -> None:
+    """El Assessment lee el pool completo del cliente: si el modelo publicado alcanzara ahí definiciones que su captura no trae, mezclaría fuentes."""
+    from tools.catalog.modeling_assessment import shadow
+    try:
+        _key, group = shadow.select_pool(pool, client)
+        entities, universe, _shadows = shadow.semantic_universe(shadow.load_pool(group, shadow.governed_names(catalog_root, client)), group)
+    except (shadow.AssessmentPoolLoadError, shadow.ClientNotFoundError, shadow.AmbiguousClientDomainError) as exc:
+        raise SourceMixError(f"El conjunto de definiciones del cliente no puede leerse sin mezclar fuentes: {exc}") from exc
+    if root not in entities or not universe.graph.has_node(root):
+        return
+    names, derived = _captured(files)
+    foreign = sorted(n for n in universe.graph.semantic_closure(root) if n in entities and n not in names and n not in derived)
+    if foreign:
+        raise SourceMixError(f"{root} depende de definiciones que no están en ninguna captura CLI y solo existen en otra fuente: {', '.join(foreign)}")
+
+
+def publish(pool: Path, catalog_root: Path, client: str, root: str, generate: Callable[[Path, set[str]], str], *,
+            changed: set[str] = frozenset(), released: set[str] = frozenset()) -> str:
+    """Catálogo del cliente tras publicar ``root``, SOLO desde capturas acreditadas. ``changed``: objetos que esta publicación escribió o quitó; ``released``:
+    los que el modelo dejó de usar. Si la captura no cubre el Catálogo vigente, los dominios ajenos quedan byte a byte como estaban y lo no capturado se conserva."""
+    from tools.catalog import generate_catalog as gc
+    pool, catalog_root = Path(pool), Path(catalog_root)
+    manifests = sorted((catalog_root / ".lineage_runs" / client).rglob("lineage-manifest.json"))
+    _all, _why, files = _capture(pool, client, manifests, gc._load_download_manifest(pool).get("folder") or {})
+    if not files:
+        raise SourceMixError(f"La captura CLI de {root} no pudo acreditarse")
+    _guard_sources(pool, catalog_root, client, root, files)
+    cov = coverage(pool, catalog_root, client, files, released=released)
+    before = _snapshot(catalog_root / client) if cov.missing else {}
+    text = _generate(pool, catalog_root, {client: files}, generate)
+    head = f"[origen] Captura por Datasphere CLI: {client} ({len(files)} definiciones)."
+    if not cov.missing:
+        return "\n".join([head, text])
+    kept = _preserve(catalog_root / client, before, {root, *changed}, {*cov.missing, *cov.dependent}, root)
+    return "\n".join([head, text, f"[CONSERVADO] {client}: {cov.text()}. {kept} archivo(s) ajenos a esta publicación se mantienen como estaban."])
+
+
+def _preserve(client_dir: Path, before: dict[str, bytes], touched: set[str], uncaptured: set[str], root: str) -> int:
+    from core import atomic_io
+    old, _ = _names_by_domain(before)
+    after = _snapshot(client_dir)
+    new, _ = _names_by_domain(after)
+    affected = {d for names in (old, new) for d, shown in names.items() if shown & touched}
+    target = next((d for d in sorted(new) if root in new[d]), None)
+    wanted: dict[str, bytes] = {}
+    for rel, data in before.items():
+        domain, _, tail = rel.partition("/")
+        if domain not in affected:
+            wanted[rel] = data
+        elif tail.startswith("vistas/") and _page(data) in uncaptured:
+            rel = rel if domain in new or target is None else f"{target}/{tail}"      # el dominio se renombró al regenerar: acompaña al modelo
+            if rel not in after:
+                wanted[rel] = data
+    for domain in {r.split("/", 1)[0] for r in after if "/" in r} - affected:                 # dominio ajeno: ni archivos nuevos ni renombres
+        for rel in [r for r in after if r.startswith(domain + "/") and r not in wanted]:
+            (client_dir / rel).unlink()
+        for d in sorted((p for p in (client_dir / domain).rglob("*") if p.is_dir()), reverse=True):
+            if not any(d.iterdir()):
+                d.rmdir()
+        if not any((client_dir / domain).iterdir()):
+            (client_dir / domain).rmdir()
+    for rel, data in wanted.items():
+        if after.get(rel) != data:
+            atomic_io.write_bytes(client_dir / rel, data)
+    return len(wanted)

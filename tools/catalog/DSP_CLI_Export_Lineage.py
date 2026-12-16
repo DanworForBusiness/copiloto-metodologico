@@ -2049,6 +2049,18 @@ def regenerate_catalog_from_pool(csn_cache_root: Path, catalog_root: Path, only_
     return str(generate_all(csn_cache_root, catalog_root, reactivate=reactivate))
 
 
+def publish_catalog_from_capture(csn_cache_root: Path, catalog_root: Path, client_dir: str, root_object: str, *, changed: set[str], released: set[str],
+                                 reactivate: set[str] | None = None) -> str:
+    """Catálogo del cliente tras publicar: solo con capturas CLI acreditadas y conservando lo ajeno que esa captura no cubre (``catalog_cli_pool.publish``)."""
+    project_root = Path(__file__).resolve().parents[2]
+    if str(project_root) not in sys.path:
+        sys.path.insert(0, str(project_root))
+    from webapp.services import catalog_cli_pool
+    return catalog_cli_pool.publish(csn_cache_root, catalog_root, client_dir, root_object,
+                                    lambda stage, clients: regenerate_catalog_from_pool(stage, catalog_root, only_clients=clients, reactivate=reactivate),
+                                    changed=changed, released=released)
+
+
 def format_runtime(seconds: float) -> str:
     """Duración legible: < 60 s => ``47.2s``; >= 60 s => ``06m 52s (412.3 s)`` (minutos y segundos + los segundos exactos con un decimal)."""
     total = round(max(0.0, float(seconds)), 1)
@@ -2558,8 +2570,9 @@ def _apply_unit(req, exporter, *, base, txn, op_id, stages, planned, planned_sha
             _say("\n==========================================")
             _say("REGENERANDO CATALOGO (acotado al cliente)")
             _say("==========================================")
-            _say(regenerate_catalog_from_pool(csn_cache_root, catalog_root, only_clients={client_dir_name},      # D-LC-01: publicar el PROPIO modelo retirado lo reactiva
-                                              reactivate={exporter.root_object} if exporter.root_type == "analytic-model" else set()))
+            _say(publish_catalog_from_capture(csn_cache_root, catalog_root, client_dir_name, exporter.root_object,
+                                              changed={n for (_t, n), _p, _x in writes} | {n for _t, n in deletable}, released={n for _t, n in {*stale, *deletable}},
+                                              reactivate={exporter.root_object} if exporter.root_type == "analytic-model" else set()))      # D-LC-01: publicar el PROPIO modelo retirado lo reactiva
             catalog_generated = True
         txn.fault("after_catalog")
         if hooks is not None:
@@ -2591,6 +2604,9 @@ def _apply_unit(req, exporter, *, base, txn, op_id, stages, planned, planned_sha
         code = {"catalog": "CATALOG_GENERATION_FAILED", "verify": "VERIFY_FAILED", "assessment": "ASSESSMENT_FAILED", "ledger": "APPLY_FAILED"}.get(stage, "APPLY_FAILED")
         if stage == "catalog" and str(getattr(exc, "code", "")).startswith("RESULT_UNAVAILABLE"):
             code = "RESULT_UNAVAILABLE"                                                # VanHaus: resultado anterior no recuperable (exige una decisión)
+        if stage == "catalog" and getattr(exc, "code", "") == "SOURCE_NOT_CAPTURED":
+            code = "SOURCE_NOT_CAPTURED"                                               # mezclaría fuentes: se detuvo ANTES de solicitar el Catálogo
+            _say(str(exc), file=sys.stderr)
         if stage == "assessment":
             code = str(getattr(exc, "code", "") or code)
             failures = list(getattr(exc, "failures", []) or [])
@@ -2610,6 +2626,7 @@ def _apply_unit(req, exporter, *, base, txn, op_id, stages, planned, planned_sha
         _say("Estado anterior RESTAURADO y verificado.")
         message = {"CATALOG_GENERATION_FAILED": "La extracción terminó, pero falló la regeneración del catálogo: se restauró el estado anterior.",
                    "RESULT_UNAVAILABLE": "Hay una solicitud anterior a VanHaus cuyo resultado no puede recuperarse: no se pidió otra ejecución y se restauró el estado anterior.",
+                   "SOURCE_NOT_CAPTURED": f"{exc}. No se solicitó nada y se restauró el estado anterior.",
                    "VERIFY_FAILED": "La publicación falló y se restauró el estado anterior del Catálogo."}.get(code)
         return _safe_failure(req, base, finish, txn.ROLLED_BACK, code, message or "La publicación falló y se restauró el estado anterior del Catálogo.",
                              operation_id=op_id, stages=stages, failures=failures)
@@ -3072,7 +3089,8 @@ def run_export(req: ExportRequest) -> ExportResult:
         _say("REGENERANDO CATALOGO EXISTENTE")
         _say("==========================================")
         try:
-            summary = regenerate_catalog_from_pool(csn_cache_root, catalog_root, only_clients={client_dir_name})
+            own = {n.technical_name for n in exporter.nodes.values()}
+            summary = publish_catalog_from_capture(csn_cache_root, catalog_root, client_dir_name, exporter.root_object, changed=own, released=set())
             _say(summary)
             result.catalog_generated = True
         except Exception as exc:

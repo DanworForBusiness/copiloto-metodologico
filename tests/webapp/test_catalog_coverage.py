@@ -1,4 +1,4 @@
-"""Cobertura: una captura CLI que no trae todo lo que el Catálogo vigente muestra no lo reemplaza.
+"""Cobertura: una captura CLI que no trae todo lo que el Catálogo vigente muestra no lo reemplaza; «Publicar modelo» no mezcla fuentes y conserva lo ajeno.
 Cliente sintético mixto: dos modelos capturados por CLI y vistas que solo existen en archivos de SharePoint. Generador local; sin red ni VanHaus."""
 from __future__ import annotations
 
@@ -65,6 +65,41 @@ def test_derived_delta_pages_alone_do_not_block_but_a_delta_nobody_declares_does
     TP._w(pool / CLIENT / "local-tables" / "TA_VENTAS.json", TP._table("TA_VENTAS"))
     capture(pool, mixed, only=[CLIENT], sha=True)
     assert "TA_VENTAS_Delta" in CLI.provenance(pool, mixed).blocked[CLIENT]     # sin la declaración, el sufijo no prueba nada
+
+
+def test_publishing_into_a_mixed_client_uses_only_captures_and_preserves_the_rest(mixed):
+    pool, out = mixed / ".csn_cache", mixed
+    flows = {f.parent.name: CLI._flow_names(f.read_bytes()) for f in (out / CLIENT).glob("*/flujo_*.md")}
+    mine, other = sorted(flows)
+    root = next(a for a in sorted(flows[mine]) if a.startswith("AM_"))
+    before, sources, staged = tree_hash(out / CLIENT), tree_hash(pool), []
+
+    def generate(stage, clients):
+        staged.extend(p.relative_to(stage).as_posix() for p in stage.rglob("*.json"))
+        for d in (mine, other):                                                  # el motor reescribe AMBOS dominios
+            TP._w(out / CLIENT / d / f"flujo_{d}.md", (out / CLIENT / d / f"flujo_{d}.md").read_bytes() + b"\nregenerado\n")
+            for extra in (out / CLIENT / d / "vistas").glob("*SP*.md"):
+                extra.unlink()
+        TP._w(out / CLIENT / "Dominio_Nuevo_Ajeno" / "flujo_Dominio_Nuevo_Ajeno.md", b"---\nauto:\n  artefactos:\n  - X\n---\n")
+        return "ok"
+    text = CLI.publish(pool, out, CLIENT, root, generate)
+    after = tree_hash(out / CLIENT)
+    changed = {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
+    assert changed == {f"{mine}/flujo_{mine}.md"}                                # el dominio ajeno y lo no capturado, byte a byte
+    assert staged and not [p for p in staged if "SOLO_SP" in p] and tree_hash(pool) == sources
+    assert "[CONSERVADO]" in text and "VD_SOLO_SP" in text
+
+
+def test_a_published_model_never_pulls_definitions_that_only_sharepoint_has(mixed):
+    pool = mixed / ".csn_cache"
+    view = pool / CLIENT / "views" / "1VR_VENTAS.json"
+    TP._w(view, TP._view("1VR_VENTAS", "TA_SOLO_SP"))
+    capture(pool, mixed, only=[CLIENT], sha=True)
+    before = tree_hash(mixed)
+    for root in ("AM_VENTAS", "1VR_VENTAS"):                                     # también si lo que se publica es una vista
+        with pytest.raises(CLI.SourceMixError, match="TA_SOLO_SP"):
+            CLI.publish(pool, mixed, CLIENT, root, lambda *_a: pytest.fail("no debe generarse ni solicitarse nada"))
+    assert tree_hash(mixed) == before
 
 
 def test_what_the_model_stops_using_is_not_kept_as_foreign(mixed):
