@@ -101,3 +101,12 @@ def test_a_connection_known_only_from_sharepoint_does_not_accredit_a_model(world
     from webapp.services import connectivity_catalog_update as ccu
     (world.pool / ccu.LEDGER).write_text(json.dumps({"rels": [f"{CLIENT}/Conexiones/conn_space_PROD_SSFF.json"]}), encoding="utf-8")   # leída del tenant
     assert CLI.Accredited(world.pool, world.catalog, CLIENT).problem(AM_B) is None
+
+
+def test_recovering_an_interrupted_publication_keeps_the_stored_result(monkeypatch):
+    """Sin contexto (recuperación en el arranque) la versión pudo haberse deshecho: no falla y no descarta el resultado ya consumido."""
+    from webapp.services import catalog_remote, republication_stage
+    released = []
+    monkeypatch.setattr(catalog_remote, "release_results", lambda client=None: released.append(client))
+    republication_stage.AssessmentStage().finished(None)
+    assert released == []

@@ -303,6 +303,21 @@ def capture_evidence(root: Path, client: str, terminal_am: str):
         _CAPTURE_ROOT.reset(token)
 
 
+def client_definitions(pool: Path, catalog_root: Path, client: str) -> tuple[dict, Any]:
+    """``(definiciones, grafo)`` del pool de un cliente con la autoridad de los manifiestos de ``catalog_root``. Solo lectura; ``PrepareError`` si no puede leerse."""
+    try:
+        _key, group = ma_shadow.select_pool(Path(pool), client)
+        entities, universe, _shadows = ma_shadow.semantic_universe(ma_shadow.load_pool(group, ma_shadow.governed_names(Path(catalog_root), client)), group)
+    except (ma_shadow.AssessmentPoolLoadError, ma_shadow.ClientNotFoundError, ma_shadow.AmbiguousClientDomainError) as exc:
+        raise PrepareError("POOL_UNREADABLE", str(exc)) from exc
+    return entities, universe.graph
+
+
+def contract_connections(pool: Path, client: str) -> set[str]:
+    """Conexiones del cliente cuyo tipo acredita un contrato de fuente gobernado."""
+    return {name for name, type_id in ma_connections.connection_types(Path(pool), client).items() if ma_connections.accredits_contract(type_id)}
+
+
 def _governed_for(root: Path | None, client_dir: str) -> dict:
     """Autoridad del reemplazo de Space confirmado para el pool del CATÁLOGO (mismo contrato que su generador). Otro pool (p. ej. el temporal de un
     Assessment ad hoc) no la usa: sus archivos no son los que acreditan los manifiestos del Catálogo."""
