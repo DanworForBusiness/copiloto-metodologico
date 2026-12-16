@@ -3428,6 +3428,9 @@ ul.catalog-installation__summary li { display: flex; gap: 8px; font-size: inheri
 #catalog-installation [data-installation-history] .field-hint { margin: 0 0 10px; color: #55555c; font-size: .78rem; line-height: 1.5; }
 .content-theme-dark #catalog-installation [data-installation-history] .field-hint { color: #b2b2bc; }
 #catalog-installation .catalog-installation__history-table td .field-hint { margin: 0; }
+/* «Destinos»: columnas según su contenido (mismo patrón que las tablas de CCHH/Comercial: `table-layout:auto` + ancho mínimo y scroll horizontal del `.matrix-scroll`); «Acciones» al ancho del ícono. */
+table.dashboard-table.catalog-installation__destinations-table { table-layout: auto; min-width: 820px; }
+.catalog-installation__destinations-table :is(th, td):last-child { width: 1%; white-space: nowrap; }
 /* Plan a aprobar: una sola tipografía y tamaño en todo el aviso (texto, detalle de operaciones, huella y casilla de ratificación). */
 #catalog-installation [data-installation-plan] .callout__body :is(p, .catalog-note__ev, .dashboard-checkbox-option span) { font-family: var(--sans); font-size: .86rem; font-weight: 400; line-height: 1.55; letter-spacing: 0; text-transform: none; }
 #catalog-installation [data-installation-plan] .catalog-note__ev { color: inherit; opacity: .75; }

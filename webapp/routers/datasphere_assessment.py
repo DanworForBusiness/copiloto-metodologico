@@ -226,7 +226,11 @@ def datasphere_client_profiles(request: Request, stem: str, graph_token: str = F
     herramienta habilitada + ser APP_OWNER ANTES de cualquier lectura de SharePoint. Estado no disponible → ``{"ok": false, "reason",
     "message"}`` (200): el formulario manual sigue funcionando."""
     _authorize_owner(request, stem)
-    return JSONResponse(profiles.list_public(graph_token), headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    data = profiles.list_public(graph_token)
+    if data.get("ok"):                                      # Instalación: nombre del cliente por perfil (sin hosts ni secretos) para la vista «Destinos»
+        from webapp.services import installation_flow
+        installation_flow.learn_profile_labels(data.get("profiles") or [])
+    return JSONResponse(data, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 def _record_or_404(request: Request, result_id: str) -> dict:

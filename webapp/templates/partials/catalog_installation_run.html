@@ -5,6 +5,7 @@
    Conexión: el formulario compartido del panel derecho (perfiles del cliente + «Conexión manual») a ancho completo; el secreto nunca vuelve. #}
 {% from "partials/assessment_report_macros.html" import info_parts %}
 {% from "partials/pager.html" import render_pager %}
+{% from "partials/table_action_macros.html" import table_action_link %}
 {% from "partials/datasphere_form_fields.html" import datasphere_connection_fields, ds_field %}
 {% set base = "/catalog/flow/installation" %}
 {% set self_url = base ~ "/run?flow=" ~ (flow|urlencode) ~ "&pack=" ~ (pack|urlencode) ~ "&n=" ~ n ~ ("&iid=" ~ (v.installation_id if v else held.iid) if (v or held) else "") ~ ("&back=" ~ (origin_url|urlencode) if origin_url else "") ~ ("&new=" ~ new_base if new_base and not v else "") %}
@@ -22,12 +23,12 @@
 {#- Historial del modelo: MISMO formato que el Historial de Solicitudes (sección plegable + `dashboard-table`), una fila por instalación. -#}
 {% macro history_block() %}{% if past and past|length > 1 %}
   <div class="dashboard-sections"><details class="dashboard-section" data-installation-history>
-    <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Instalaciones de este modelo</span><span class="dashboard-section__count">{{ past|length }} instalaciones</span></summary>
+    <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Instalaciones de este modelo{% if destinations_url %} en {{ destination_label or unknown_destination }}{% endif %}</span><span class="dashboard-section__count">{{ past|length }} instalaciones</span></summary>
     <div class="dashboard-section__body">
       <div class="field-hint">Cada instalación es independiente: abrir una anterior no la modifica. Fechas en UTC.</div>
       <div class="matrix-scroll"><table class="dashboard-table catalog-installation__history-table">
         <colgroup><col style="width:22%"><col style="width:24%"><col style="width:20%"><col style="width:22%"><col style="width:12%"></colgroup>
-        <thead><tr><th class="left">Fecha</th><th class="left">Espacio de destino</th><th class="left">Paquete</th><th class="left">Estado</th><th class="left"></th></tr></thead>
+        <thead><tr><th class="left">Fecha</th><th class="left">Espacio de destino</th><th class="left">Paquete</th><th class="left">Estado</th><th class="center">Acciones</th></tr></thead>
         <tbody>{% for h in past %}{% set ab = h.abandoned and h.state != "completed" %}
           {% set tone = "grey" if ab else {"completed": "green", "running": "amber", "paused": "amber", "preparing": "grey", "attention": "red"}.get(h.state, "grey") %}
           <tr data-installation-past="{{ h.iid }}"{% if h.current %} aria-current="true"{% endif %}>
@@ -35,7 +36,7 @@
             <td class="left">{{ h.space or "Sin elegir" }}{% if not h.in_scope and h.state != "unavailable" %} <span class="field-hint">· alcance anterior</span>{% endif %}</td>
             <td class="left">{% if h.package_sha256 %}<code>{{ h.package_sha256[:12] }}</code>{% else %}—{% endif %}</td>
             <td class="left"><span class="dashboard-status-badge dashboard-status-badge--{{ tone }}">{{ "Abandonada" if ab else {"completed": "Completada", "running": "En ejecución", "paused": "Pausada", "preparing": "En preparación", "attention": "Requiere revisión", "unavailable": "No disponible"}.get(h.state, h.state) }}</span></td>
-            <td class="left">{% if h.current %}<span class="field-hint" title="La que estás viendo">Actual</span>{% else %}<a class="assistant-ref" href="{{ page_url_base }}&iid={{ h.iid }}">Abrir</a>{% endif %}</td>
+            <td class="center">{% if h.current %}<span class="field-hint" title="La que estás viendo">Actual</span>{% else %}{{ table_action_link(page_url_base ~ "&iid=" ~ h.iid, "Ver instalación", "Ver instalación del " ~ ((h.created_at or "")[:10] or "historial")) }}{% endif %}</td>
           </tr>{% endfor %}</tbody>
       </table></div>
     </div></details></div>
@@ -83,6 +84,7 @@
   {% if v %}{% set S0 = steps %}{% set cur0 = (S0.rows|selectattr("id", "equalto", S0.current)|first) if S0.current else none %}
     {#- Contexto estable: destino y momento del recorrido (se actualiza con la sección; el título del modelo queda en la cabecera). -#}
     <div class="catalog-installation__context" data-installation-context>
+      {% if destination_label %}<span data-installation-client><span class="catalog-installation__context-k">Cliente</span> <strong>{{ destination_label }}</strong></span>{% endif %}
       <span><span class="catalog-installation__context-k">Destino</span> <strong>{{ v.destination.space or "Sin elegir" }}</strong></span>
       <span><span class="catalog-installation__context-k">Momento</span> <strong data-installation-moment="{{ stage.id }}">{% if stage.id == "running" %}Instalando{% elif stage.id == "result" %}Resultado{% elif stage.id == "refused" %}No se inició{% elif stage.id == "acquiring" %}Leyendo el destino{% elif review and S0.ready %}Revisión y aprobación{% elif cur0 %}Paso {{ cur0.n }} de {{ S0.rows|length }} · {{ cur0.title }}{% elif S0.ready %}Listo para revisar el plan{% else %}Recorrido{% endif %}</strong></span>
       {% if v.scope and v.scope.preset %}<span><span class="catalog-installation__context-k">Alcance</span> <strong>{{ scope_label.get(v.scope.preset, "Selección propia") }}</strong></span>{% endif %}

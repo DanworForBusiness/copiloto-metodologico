@@ -111,6 +111,10 @@ def connection_from(form: dict, *, resolve_profile=None) -> dict | None:
         prof = resolve_profile(pid, form.get("graph_token") or "") if resolve_profile else None
         if prof is None:
             raise FlowError("PROFILE_UNRESOLVED", "No se pudo resolver el perfil del cliente. Volvé a elegirlo o usá la conexión manual.")
+        try:                                                            # etiqueta NO secreta del destino (vista «Destinos»)
+            form["_destination_label"] = prof.client
+        except Exception:                                               # noqa: BLE001 — formulario inmutable: sin etiqueta
+            pass
         return {"host": prof.host, "token_url": prof.token_url, "client_id": prof.client_id, "client_secret": prof.secret}
     c = {k: (form.get(f) or form.get(k) or "").strip() for k, f in FORM_FIELDS.items()}
     if not any(c.values()):
@@ -780,21 +784,126 @@ def remembered(client: str, model: str) -> list[str]:
         return []
 
 
-def remember(client: str, model: str, iid: str, at: str | None = None) -> None:
+def remember(client: str, model: str, iid: str, at: str | None = None, destination: str | None = None,
+             created_by: str | None = None, installed_by: str | None = None) -> None:
+    """Referencia del Hub a una instalación de este modelo. ``destination`` = etiqueta NO secreta del cliente de destino (la registra la
+    lectura del destino que salió bien); una referencia existente solo se completa o actualiza con ella, nunca se duplica."""
     import json
     from datetime import datetime, timezone
     if not re.fullmatch(r"ins_[0-9a-z]{1,28}", iid or ""):
         return
+    label = _clean_label(destination)
+    people = {k: x for k, x in (("created_by", _clean_label(created_by)), ("installed_by", _clean_label(installed_by))) if x}
     try:
         path = _refs_path(client, model)
         rows = json.loads(path.read_text(encoding="utf-8")).get("installations") if path.is_file() else []
-        if any(r.get("iid") == iid for r in rows or []):
-            return
-        rows = (rows or []) + [{"iid": iid, "at": at or datetime.now(timezone.utc).isoformat(timespec="seconds")}]
+        hit = next((r for r in rows or [] if r.get("iid") == iid), None)
+        if hit is not None:
+            # quién la creó queda fijo (el primero); quién la instaló es quien inició su ejecución más reciente
+            upd = {**({"destination": label} if label else {}), **({"created_by": people["created_by"]} if people.get("created_by") and not hit.get("created_by") else {}),
+                   **({"installed_by": people["installed_by"]} if people.get("installed_by") else {})}
+            if all(hit.get(k) == x for k, x in upd.items()):
+                return
+            hit.update(upd)
+        else:
+            rows = (rows or []) + [{"iid": iid, "at": at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                    **({"destination": label} if label else {}), **people}]
         from core import remote_store                                   # durable: sobrevive al redeploy (restore al arrancar)
         remote_store.write_through(path, json.dumps({"client": client, "model": model, "installations": rows}))
     except Exception:                                                   # noqa: BLE001
         return
+
+
+# ── Cliente de destino (vista «Destinos») ──────────────────────────────────────────────────────────────────────────────────────────
+# El servicio no expone el tenant en claro: el Hub registra, junto a su referencia, una etiqueta NO secreta del destino leído (el cliente del
+# perfil de conexión o el host de la conexión manual). Nunca credenciales ni tokens. Sin etiqueta: «Destino sin identificar».
+UNKNOWN_DESTINATION = "Destino sin identificar"
+
+
+def _clean_label(label: str | None) -> str | None:
+    label = re.sub(r"\s+", " ", str(label or "")).strip()
+    return label[:80] if label else None
+
+
+def destinations(client: str, model: str) -> dict[str, str]:
+    """iid → etiqueta del cliente de destino registrada por el Hub (solo las que la tienen)."""
+    import json
+    try:
+        rows = json.loads(_refs_path(client, model).read_text(encoding="utf-8")).get("installations") or []
+        return {r["iid"]: r["destination"] for r in rows if r.get("iid") and r.get("destination")}
+    except Exception:                                                   # noqa: BLE001
+        return {}
+
+
+def people(client: str, model: str) -> dict[str, dict]:
+    """iid → {created_by, installed_by}: nombres de las personas que la crearon e iniciaron su ejecución desde el Hub (el servicio no los
+    registra: actúa con la clave de la organización). Sin registro: vacío."""
+    import json
+    try:
+        rows = json.loads(_refs_path(client, model).read_text(encoding="utf-8")).get("installations") or []
+        return {r["iid"]: {k: r[k] for k in ("created_by", "installed_by") if r.get(k)} for r in rows if r.get("iid")}
+    except Exception:                                                   # noqa: BLE001
+        return {}
+
+
+def _profile_labels_path() -> Path:
+    import config
+    return Path(config.BASE_DIR) / config.CATALOG_INSTALLATION_NAME / "refs" / "_profile_labels.json"
+
+
+def learn_profile_labels(public_profiles: list[dict]) -> None:
+    """profile_id → cliente, aprendido de los perfiles PÚBLICOS que ya se listaron (sin hosts, ids ni secretos): permite nombrar el destino de
+    una instalación que se leyó con un perfil antes de registrar su etiqueta."""
+    import json
+    try:
+        got = {str(p["profile_id"]): _clean_label(p.get("client")) for p in public_profiles or [] if p.get("profile_id") and p.get("client")}
+        if not got:
+            return
+        path = _profile_labels_path()
+        cur = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        if all(cur.get(k) == x for k, x in got.items()):
+            return
+        from core import remote_store
+        remote_store.write_through(path, json.dumps({**cur, **got}))
+    except Exception:                                                   # noqa: BLE001 — solo comodidad
+        return
+
+
+def destination_label(conn: dict | None, profile_client: str | None = None) -> str | None:
+    """Etiqueta del destino desde la referencia NO secreta de la conexión: el cliente del perfil, o «Conexión manual · host»."""
+    import json
+    conn = conn or {}
+    if profile_client:
+        return _clean_label(profile_client)
+    if conn.get("profile_id"):
+        try:
+            path = _profile_labels_path()
+            return _clean_label((json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}).get(conn["profile_id"]))
+        except Exception:                                               # noqa: BLE001
+            return None
+    host = str(conn.get("host") or "").strip()
+    host = re.sub(r"^https?://", "", host).split("/")[0]
+    return _clean_label(f"Conexión manual · {host}") if host else None
+
+
+def destination_groups(past: list[dict]) -> list[dict]:
+    """Una fila por cliente de destino (la instalación más reciente de cada uno, sin las abandonadas salvo que no haya otra), primero las que
+    requieren atención. ``past`` = filas de ``history`` con ``destination``."""
+    order = {"attention": 0, "running": 1, "paused": 2, "preparing": 3, "completed": 4, "unavailable": 5}
+    groups: dict[str, dict] = {}
+    for r in past:                                                      # ``past`` viene del más reciente al más antiguo
+        key = r.get("destination") or UNKNOWN_DESTINATION
+        g = groups.setdefault(key, {"destination": key, "known": bool(r.get("destination")), "count": 0, "latest": None, "rows": []})
+        g["count"] += 1
+        g["rows"].append(r)
+        gone = r.get("abandoned") and r.get("state") != "completed"
+        if g["latest"] is None or (g["latest"].get("_gone") and not gone):
+            from webapp.services.catalog_governance import business_datetime_label   # formateador institucional (hora de Argentina)
+            g["latest"] = {**r, "_gone": bool(gone), "created_label": business_datetime_label(r.get("created_at"))}
+    out = list(groups.values())
+    out.sort(key=lambda g: (not g["known"], order.get(g["latest"]["state"], 9) if not g["latest"]["_gone"] else 8,
+                            "".join(chr(0x10FFFF - ord(c)) for c in (g["latest"].get("created_at") or ""))))
+    return out
 
 
 # Acción del catálogo por estado REGISTRADO (nunca inferido por haber enviado una acción).

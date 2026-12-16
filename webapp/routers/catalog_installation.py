@@ -80,6 +80,29 @@ def _memo(request: Request) -> dict:
     return memo
 
 
+def _destination_labels(request: Request, client_name: str, model: str) -> dict[str, str]:
+    """iid → cliente de destino: lo registrado por el Hub y, para referencias anteriores sin etiqueta, la referencia NO secreta de la conexión
+    con la que se leyó el destino (perfil ya listado o host manual). Solo lecturas locales: ninguna consulta al servicio."""
+    labels = flow_svc.destinations(client_name, model)
+    for iid in flow_svc.remembered(client_name, model):
+        if iid not in labels:
+            got = flow_svc.destination_label(flow_svc.load_connection(request, iid))
+            if got:
+                labels[iid] = got
+    return labels
+
+
+def _destination_count(request: Request, client_name: str, model: str, labels: dict[str, str] | None = None) -> int:
+    """Cuántos clientes de destino distintos tiene este modelo (referencias del Hub, sin las abandonadas)."""
+    labels = _destination_labels(request, client_name, model) if labels is None else labels
+    gone = flow_svc.abandoned(client_name, model)
+    return len({labels.get(i) or flow_svc.UNKNOWN_DESTINATION for i in flow_svc.remembered(client_name, model) if i not in gone})
+
+
+def destinations_url(entry, pack: str, back: str = "") -> str:
+    return "/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, "destinos": "1", **({"back": back} if back else {})})
+
+
 def install_action(request: Request, entry, pack: str) -> dict | None:
     """Acción del encabezado del flujo según el estado REGISTRADO de la instalación del modelo (APP_OWNER + cliente autorizado + vínculo
     vigente): Instalar · Continuar instalación · Ver progreso · Reanudar · Ver instalación · Revisar instalación. Con una instalación conocida
@@ -96,6 +119,9 @@ def install_action(request: Request, entry, pack: str) -> dict | None:
                                                               **({"back": back} if back else {})})
         new_url = ("/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, "new": st["iid"], **({"back": back} if back else {})})
                    if st.get("iid") else None)              # «Nueva instalación»: SIN iid (identidad nueva), con la base que se tenía a la vista
+        many = _destination_count(request, *subj)
+        if many > 1:                                        # más de un cliente de destino: primero la vista «Destinos» (nunca una al azar)
+            return {**st, "url": destinations_url(entry, pack, back), "new_url": new_url, "label": "Ver instalaciones", "destinations": many}
         return {**st, "url": url, "new_url": new_url}
     except Exception:                                    # noqa: BLE001 — acceso opcional
         return None
@@ -356,7 +382,11 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
     except flow_svc.FlowError as exc:
         block = block or {"code": exc.code, "text": str(exc), "service": exc.blocked}
     if v is not None:
-        flow_svc.remember(client_name, model, v["installation_id"], v.get("created_at"))
+        act_ = getattr(request.state, "inst_action", "") if request.method == "POST" else ""
+        who = (auth_service.session_user(request) or {}).get("name") if act_ else None   # persona del Hub (el servicio no la registra)
+        flow_svc.remember(client_name, model, v["installation_id"], v.get("created_at"),
+                          created_by=who if (act_ == "create" or getattr(request.state, "inst_created", False)) else None,
+                          installed_by=who if act_ == "approve_run" and not block and flow_svc.stage(v)["id"] in ("running", "result") else None)
         if vh_client is not None and not v.get("operation"):           # también en la preparación y tras cada paso (sin polling en curso)
             past = flow_svc.history(vh_client, client_name, model, allowed, v["installation_id"], memo=_memo(request))
         # La referencia (no secreta) de la conexión es la que LEYÓ el destino: solo la actualiza una lectura del destino que salió bien
@@ -364,8 +394,15 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
         reads_target = getattr(request.state, "inst_action", "") in ("create", "spaces", "space", "inventory") and request.method == "POST"
         if conn and reads_target and not block:
             flow_svc.save_connection(request, v["installation_id"], conn)
+            flow_svc.remember(client_name, model, v["installation_id"], v.get("created_at"),
+                              destination=flow_svc.destination_label(conn, getattr(request.state, "inst_destination", None)))
         stored = flow_svc.load_connection(request, v["installation_id"])
         conn = stored or conn
+    labels = _destination_labels(request, client_name, model)
+    dest_label = labels.get(v["installation_id"]) if v is not None else None
+    dests_url = destinations_url(entry, pack, _origin(request)) if _destination_count(request, client_name, model, labels) > 1 else ""
+    if dests_url and past:                                          # con varios destinos, el historial del pie es el de ESTE cliente
+        past = [{**r, "destination": labels.get(r["iid"])} for r in past if (labels.get(r["iid"]) or None) == dest_label]
     # Revisión y aprobación = vista propia (como el Workspace): «Iniciar instalación» la pide (?review=1); un intento de aprobar que vuelve sin
     # ejecutar se queda en ella para mostrar el motivo.
     review = request.query_params.get("review") == "1" or (request.method == "POST" and getattr(request.state, "inst_action", "") == "approve_run")
@@ -397,7 +434,8 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
                  "secret_held": bool(v is not None and (conn or {}).get("host") and flow_svc.secret_held(request, v["installation_id"], conn)), "simulated": ia.simulated(), "review": review, "held": held, "conn": conn or {}, "spaces": spaces,
                  "steps": flow_svc.steps(v, spaces), "origin_url": _origin(request),
                  "foreign": foreign, "past": past, "new_base": new_base, "catalog_actions": flow_svc.CATALOG_ACTIONS,
-                 "full_page": full,
+                 "full_page": full, "destination_label": dest_label, "destinations_url": dests_url,
+                 "unknown_destination": flow_svc.UNKNOWN_DESTINATION,
                  "new_url": (("/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, "new": v["installation_id"],
                                                                                **({"back": _origin(request)} if _origin(request) else {})}))
                              if v is not None and (foreign or (st["id"] == "result" and (st.get("last") or {}).get("outcome") in
@@ -415,7 +453,8 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
 
 def _resume_url(request: Request, flow: str, pack: str, iid: str) -> str:
     """URL de la página propia que retoma ESTA instalación (identidad + origen de «Volver»)."""
-    q = {"flow": flow, "pack": pack, **({"iid": iid} if iid.startswith("ins_") else {})}
+    q = {"flow": flow, "pack": pack, **({"iid": iid} if iid.startswith("ins_") else {}),
+         **({"destinos": "1"} if not iid.startswith("ins_") and request.query_params.get("destinos") == "1" else {})}
     if _origin(request):
         q["back"] = _origin(request)
     return "/catalog/flow/installation/page?" + urlencode(q)
@@ -455,7 +494,51 @@ def installation_page(request: Request, flow: str = "", iid: str = "", pack: str
     entry = _entry_or_404(flow)
     if _subject(entry) is None or not access.is_owner_user(user):
         raise HTTPException(403, "No autorizado")
+    if request.query_params.get("destinos") == "1" and not iid:
+        return _destinations_render(request, entry, pack)
     return _run_render(request, entry, pack, 1, iid=iid if iid.startswith("ins_") else "", full=True)
+
+
+def _destinations_render(request: Request, entry, pack: str) -> HTMLResponse:
+    """Vista «Destinos»: una fila por cliente de destino con su instalación más reciente (misma tabla y estados del historial del modelo).
+    Usa la MISMA lectura del historial (sin consultas nuevas al servicio). Con un solo destino, va directo a su instalación."""
+    subj = _subject(entry)
+    client_name, model = subj
+    if not _can_view(request, client_name):
+        raise HTTPException(403, "No autorizado")
+    vh_client, back = ia.client_from_config(), _origin(request)
+    labels = _destination_labels(request, client_name, model)
+    past, block = [], None
+    try:
+        allowed = flow_svc.allowed_supplies(client_name, model)
+        if vh_client is None:
+            raise flow_svc.FlowError("NOT_CONFIGURED", "El Hub no tiene configurado el servicio de instalación.")
+        who = flow_svc.people(client_name, model)
+        past = [{**r, "destination": labels.get(r["iid"]), **who.get(r["iid"], {})}
+                for r in flow_svc.history(vh_client, client_name, model, allowed, None, memo=_memo(request))]
+    except flow_svc.FlowError as exc:
+        block = {"code": exc.code, "text": str(exc), "service": exc.blocked}
+    groups = flow_svc.destination_groups(past)
+    if len(groups) == 1 and not block:                               # un único destino: su instalación, sin un paso intermedio
+        q = {"flow": entry.entry_id, "pack": pack, "iid": groups[0]["latest"]["iid"], **({"back": back} if back else {})}
+        return RedirectResponse("/catalog/flow/installation/page?" + urlencode(q), status_code=303)
+    from webapp.routers.governed_updates import _shell
+    from webapp.services import assessment_presenter as ap
+    try:
+        title, _tech = ap.flow_heading(entry, ap.header_for(entry, pack))
+    except Exception:                                               # noqa: BLE001
+        title = None
+    act = install_action(request, entry, pack) or {}
+    resp = templates.TemplateResponse(
+        request=request, name="catalog_installation_page.html",
+        context={**_shell(request, auth_service.session_user(request), pack),
+                 "model_title": title if title and title != ap.NO_TERMINAL_TITLE else None,
+                 "flow": entry.entry_id, "pack": pack, "n": 1, "client": client_name, "model": model, "v": None, "foreign": False, "stage": {},
+                 "origin_url": back, "destinations": groups, "block": block, "new_url": act.get("new_url"),
+                 "unknown_destination": flow_svc.UNKNOWN_DESTINATION,
+                 "page_url_base": "/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, **({"back": back} if back else {})})})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @router.post("/catalog/flow/installation/run", response_class=HTMLResponse, include_in_schema=False)
@@ -505,9 +588,12 @@ async def installation_run_act(request: Request):
                 existing = [e for e in flow_svc.installations(vh_client, {pkg["supply_id"]: pkg}, memo=_memo(request))
                             if e["installation_id"] not in flow_svc.abandoned(*subj)]   # una abandonada nunca se retoma sola
                 fresh = str(data.get("new_base") or "")              # «Nueva instalación» explícita sobre la más reciente que se tenía a la vista
-                cur = (flow_svc.view(vh_client, existing[0]["installation_id"]) if existing and existing[0]["installation_id"] != fresh
-                       else flow_svc.act(vh_client, allowed, "create", {**data, "supply_id": pkg["supply_id"], "space": "", "space_pick": ""},
-                                         resolve_profile=profiles.resolve, memo=_memo(request)))
+                if existing and existing[0]["installation_id"] != fresh:
+                    cur = flow_svc.view(vh_client, existing[0]["installation_id"])
+                else:
+                    cur = flow_svc.act(vh_client, allowed, "create", {**data, "supply_id": pkg["supply_id"], "space": "", "space_pick": ""},
+                                       resolve_profile=profiles.resolve, memo=_memo(request))
+                    request.state.inst_created = True                # la creó ESTA solicitud: su autor es quien la hizo
                 v, iid = cur, cur["installation_id"]
             if not cur and pkg:
                 pkg = {**pkg, "space": next((x.get("space") for x in ia.list_supplies(vh_client)["supplies"] if x["supply_id"] == pkg["supply_id"]), None)}
@@ -547,6 +633,7 @@ async def installation_run_act(request: Request):
                          "text": "La conexión manual ya no está disponible en este servidor (sesión nueva, reinicio o vencimiento). "
                                  "Ingresá de nuevo el Client Secret: seguís en la misma instalación."}
     finally:
+        request.state.inst_destination = data.get("_destination_label")   # etiqueta NO secreta del perfil usado (vista «Destinos»)
         form.clear()                                                # la conexión (con su secret) no sobrevive a la solicitud
         data.clear()
     return _run_render(request, entry, pack, n, iid=(v or {}).get("installation_id") or iid, v=v, block=block, conn=conn, spaces=spaces,
