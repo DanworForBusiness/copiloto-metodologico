@@ -3408,10 +3408,13 @@ ul.catalog-installation__summary li { display: flex; gap: 8px; font-size: inheri
 #catalog-installation .catalog-installation__context strong { line-height: inherit; }
 #catalog-installation .catalog-installation__context code { font-size: .8rem; line-height: inherit; padding: 0; background: none; border: 0; vertical-align: baseline; }
 /* Acción del momento (Pausar) dentro de la barra de contexto: icon-button del Hub (mismo patrón que .academy-standalone-btn), alineado a la derecha. */
-#catalog-installation .catalog-installation__context > form { margin: -4px 0 -4px auto; align-self: center; }
+#catalog-installation .catalog-installation__context > form, #catalog-installation .catalog-installation__context > [data-installation-resume] { margin: -4px 0 -4px auto; align-self: center; }
 .catalog-installation__context-action { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid rgba(128,128,128,.24); border-radius: 8px; background: transparent; color: var(--soft); cursor: pointer; transition: color .15s, border-color .15s; }
 .catalog-installation__context-action:hover, .catalog-installation__context-action:focus-visible { color: var(--gold); border-color: var(--gold); }
 .catalog-installation__context-action svg { width: 14px; height: 14px; fill: currentColor; }
+/* «Podés salir de esta pantalla»: callout punch de cierre del momento «Instalando», centrado bajo el avance. */
+.catalog-installation__leave { max-width: 640px; margin: 18px auto 0; text-align: center; }
+.catalog-installation__leave .callout__head { justify-content: center; }
 #installation-abandon-dialog .dw-confirm__hint { margin: 8px 0 14px; font-size: .74rem; line-height: 1.55; }
 #catalog-installation .hc-notice--dismissible > .hc-notice-close:hover { background: transparent; }
 #catalog-installation .catalog-installation__space-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
