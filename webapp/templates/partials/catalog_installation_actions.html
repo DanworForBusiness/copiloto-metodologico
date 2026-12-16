@@ -5,6 +5,8 @@
   {% if v and not foreign and not (stage.id == "result" and (stage.last or {}).outcome == "COMPLETED") %}
   <button type="button" class="support-link chart-tooltip-anchor" data-dialog-open="installation-abandon-dialog" data-installation-abandon aria-describedby="installation-abandon-tip">Abandonar instalación<span>↗</span>
     <span class="chart-tooltip" id="installation-abandon-tip" role="tooltip"><p>Para empezar otra desde cero. Esta queda en el historial; no se elimina nada en SAP.</p></span></button>{% endif %}
+  {#- Eliminar ESTA instalación del Catálogo, también cuando el servicio no la devuelve (residuo). -#}
+  {% if removable %}{% from "partials/catalog_installation_delete.html" import installation_delete %}{{ installation_delete(flow, pack, [removable], "que estás viendo", running=(stage.id == "running"), unavailable=not v, back=origin_url) }}{% endif %}
   {% if new_url %}<a class="btn-primary catalog-actionbar__install chart-tooltip-anchor" href="{{ new_url }}" data-installation-new-link aria-describedby="installation-new-tip">
     <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>Nueva instalación
     <span class="chart-tooltip" id="installation-new-tip" role="tooltip"><p>Crea otra instalación independiente; esta no se sobrescribe ni se actualiza.</p></span></a>{% endif %}

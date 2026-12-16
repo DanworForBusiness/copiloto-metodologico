@@ -6,6 +6,7 @@
 {% from "partials/assessment_report_macros.html" import info_parts %}
 {% from "partials/pager.html" import render_pager %}
 {% from "partials/table_action_macros.html" import table_action_link %}
+{% from "partials/catalog_installation_delete.html" import installation_delete %}
 {% from "partials/datasphere_form_fields.html" import datasphere_connection_fields, ds_field %}
 {% set base = "/catalog/flow/installation" %}
 {% set self_url = base ~ "/run?flow=" ~ (flow|urlencode) ~ "&pack=" ~ (pack|urlencode) ~ "&n=" ~ n ~ ("&iid=" ~ (v.installation_id if v else held.iid) if (v or held) else "") ~ ("&back=" ~ (origin_url|urlencode) if origin_url else "") ~ ("&new=" ~ new_base if new_base and not v else "") %}
@@ -36,7 +37,7 @@
             <td class="left">{{ h.space or "Sin elegir" }}{% if not h.in_scope and h.state != "unavailable" %} <span class="field-hint">· alcance anterior</span>{% endif %}</td>
             <td class="left">{% if h.package_sha256 %}<code>{{ h.package_sha256[:12] }}</code>{% else %}—{% endif %}</td>
             <td class="left"><span class="dashboard-status-badge dashboard-status-badge--{{ tone }}">{{ "Abandonada" if ab else {"completed": "Completada", "running": "En ejecución", "paused": "Pausada", "preparing": "En preparación", "attention": "Requiere revisión", "unavailable": "No disponible"}.get(h.state, h.state) }}</span></td>
-            <td class="center">{% if h.current %}<span class="field-hint" title="La que estás viendo">Actual</span>{% else %}{{ table_action_link(page_url_base ~ "&iid=" ~ h.iid, "Ver instalación", "Ver instalación del " ~ ((h.created_at or "")[:10] or "historial")) }}{% endif %}</td>
+            <td class="center">{% if h.current %}<span class="field-hint" title="La que estás viendo">Actual</span>{% else %}<span class="dw-row-actions">{{ table_action_link(page_url_base ~ "&iid=" ~ h.iid, "Ver instalación", "Ver instalación del " ~ ((h.created_at or "")[:10] or "historial")) }}{{ installation_delete(flow, pack, [h.iid], "del " ~ h.created_at[:10] if h.created_at else "sin fecha", running=h.state == "running", unavailable=h.state == "unavailable", current=v.installation_id, back=origin_url) }}</span>{% endif %}</td>
           </tr>{% endfor %}</tbody>
       </table></div>
     </div></details></div>

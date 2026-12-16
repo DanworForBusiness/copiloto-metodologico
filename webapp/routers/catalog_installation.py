@@ -6,6 +6,7 @@ Rutas (fragmentos HTMX del detalle del flujo):
   POST /catalog/flow/installation/bind     ratifica el vínculo con una agrupación PROPIA del Hub (elegida o armada desde modelos del Catálogo del
                                            cliente) o, como alternativa, con un `supply_id` exacto que VanHaus lista HOY (solo APP_OWNER).
   POST /catalog/flow/installation/unbind   revoca el vínculo vigente (solo APP_OWNER).
+  POST /catalog/flow/installation/delete   elimina del Hub instalaciones del modelo (solo APP_OWNER); no toca el destino ni el servicio.
   POST /catalog/flow/installation/transfer autoriza (decisión gobernada) y ENTREGA los paquetes del alcance vigente (solo APP_OWNER). Solo entrega.
 
 Autorización (predicados VIGENTES, sin roles nuevos):
@@ -17,6 +18,7 @@ Escritura del vínculo: el almacén gobernado existente (en desarrollo, su backe
 """
 from __future__ import annotations
 
+import json
 import re
 from urllib.parse import urlencode
 
@@ -333,6 +335,7 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
     allowed = {}
     new_base = str(request.query_params.get("new") or "").strip()
     new_base = new_base if re.fullmatch(r"ins_[0-9a-z]{1,28}", new_base) else ""
+    known_iid = iid                                                 # la instalación que se intentó leer, aunque el servicio no la devuelva
     try:
         allowed = flow_svc.allowed_supplies(client_name, model)
         package = flow_svc.package_for(allowed, entry.entry_id)
@@ -357,6 +360,7 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
                 # si el servicio no responde se conserva esa referencia (sin listar ni ofrecer crear).
                 gone = flow_svc.abandoned(client_name, model)          # abandonadas: solo historial
                 for kid in [k for k in flow_svc.remembered(client_name, model) if k not in gone][:3]:
+                    known_iid = kid
                     try:
                         got = flow_svc.view(vh_client, kid, memo=_memo(request))
                     except flow_svc.FlowError as exc:
@@ -421,6 +425,7 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
         except Exception:                                           # noqa: BLE001 — sin título resoluble: el identificador técnico
             title = None
         shell = {**_shell(request, auth_service.session_user(request), pack), "model_title": title if title and title != ap.NO_TERMINAL_TITLE else None}
+    removable = v["installation_id"] if v is not None else (known_iid if block and known_iid in flow_svc.remembered(client_name, model) else "")
     st, run = flow_svc.stage(v), None
     if vh_client is not None and v is not None and st["id"] == "running":
         run = flow_svc.live(vh_client, v)
@@ -439,7 +444,7 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
                  "notice": notice, "block": block,
                  "secret_held": bool(v is not None and (conn or {}).get("host") and flow_svc.secret_held(request, v["installation_id"], conn)), "simulated": ia.simulated(), "review": review, "held": held, "conn": conn or {}, "spaces": spaces,
                  "steps": flow_svc.steps(v, spaces), "origin_url": _origin(request),
-                 "foreign": foreign, "past": past, "new_base": new_base, "catalog_actions": flow_svc.CATALOG_ACTIONS,
+                 "removable": removable, "foreign": foreign, "past": past, "new_base": new_base, "catalog_actions": flow_svc.CATALOG_ACTIONS,
                  "full_page": full, "destination_label": dest_label, "destinations_url": dests_url,
                  "unknown_destination": flow_svc.UNKNOWN_DESTINATION,
                  "new_url": (("/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, "new": v["installation_id"],
@@ -488,6 +493,8 @@ def installation_run(request: Request, flow: str = "", iid: str = "", pack: str 
     subj = _subject(entry)
     if subj is None or not access.is_owner_user(user):
         raise HTTPException(403, "No autorizado")
+    if iid in flow_svc.deleted(*subj):                              # eliminada mientras otra pestaña la seguía: sale de ella
+        return HTMLResponse("", headers={"HX-Redirect": destinations_url(entry, pack, _origin(request))})
     return _run_render(request, entry, pack, n, iid=iid)
 
 
@@ -502,7 +509,46 @@ def installation_page(request: Request, flow: str = "", iid: str = "", pack: str
         raise HTTPException(403, "No autorizado")
     if request.query_params.get("destinos") == "1" and not iid:
         return _destinations_render(request, entry, pack)
+    if iid and iid in flow_svc.deleted(*_subject(entry)):           # enlace viejo a una eliminada del Hub
+        return RedirectResponse(destinations_url(entry, pack, _origin(request)), status_code=303)
     return _run_render(request, entry, pack, 1, iid=iid if iid.startswith("ins_") else "", full=True)
+
+
+def _catalog_url(entry, pack: str, back: str) -> str:
+    """El detalle del flujo en su pantalla de origen (mismo destino que «← Volver»)."""
+    flow_url = "/catalog/flow?" + urlencode({"flow": entry.entry_id, "pack": pack})
+    return back + ("&" if "?" in back else "?") + urlencode({"detail": flow_url}) if back.startswith("/modules/") else (back or flow_url)
+
+
+@router.post("/catalog/flow/installation/delete", response_class=HTMLResponse, include_in_schema=False)
+def installation_delete(request: Request, flow: str = Form(""), pack: str = Form(DEFAULT_PACK), iids: str = Form(""), current: str = Form(""),
+                        back: str = Form("")):
+    """Elimina del Hub las instalaciones indicadas. Éxito: vuelve a la instalación abierta (si sigue) o a «Destinos»; rechazo: aviso, sin cambios."""
+    entry = _entry_or_404(flow)
+    subj = _subject(entry)
+    if subj is None:
+        raise HTTPException(404, "El flujo no resuelve un modelo terminal")
+    _authorize_owner_write(request, subj[0])
+    if not _can_view(request, subj[0]):
+        raise HTTPException(403, "No autorizado")
+    from webapp.safe_redirect import safe_internal_next
+    back = back if back and safe_internal_next(back) == back else ""
+    picked = [i for i in iids.split(",") if i]
+    try:
+        vh_client = ia.client_from_config()
+        if vh_client is None:
+            raise flow_svc.FlowError("NOT_CONFIGURED", "El Hub no tiene configurado el servicio de instalación.")
+        if len(picked) > 50 or any(not re.fullmatch(r"ins_[0-9a-z]{1,28}", i) for i in picked):
+            raise flow_svc.FlowError("INSTALLATION_NOT_FOUND", "La instalación ya no figura en este modelo. Volvé a cargar la página.")
+        flow_svc.delete(vh_client, *subj, picked, (auth_service.session_user(request) or {}).get("name"))
+    except flow_svc.FlowError as exc:
+        return HTMLResponse("", headers={"HX-Reswap": "none", "HX-Trigger": json.dumps({"dw-busy-result": {"tone": "warn", "text": str(exc)}})})
+    for iid in picked:
+        flow_svc.drop_secret(request, iid)
+    stay = current if current in flow_svc.remembered(*subj) else ""
+    url = ("/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, "iid": stay, **({"back": back} if back else {})})
+           if stay else destinations_url(entry, pack, back))
+    return HTMLResponse("", headers={"HX-Redirect": url})
 
 
 def _destinations_render(request: Request, entry, pack: str) -> HTMLResponse:
@@ -525,6 +571,8 @@ def _destinations_render(request: Request, entry, pack: str) -> HTMLResponse:
     except flow_svc.FlowError as exc:
         block = {"code": exc.code, "text": str(exc), "service": exc.blocked}
     groups = flow_svc.destination_groups(past)
+    if not groups and not block:                                     # sin instalaciones (p. ej. se eliminó la última): vuelve al Catálogo
+        return RedirectResponse(_catalog_url(entry, pack, back), status_code=303)
     if len(groups) == 1 and not block:                               # un único destino: su instalación, sin un paso intermedio
         q = {"flow": entry.entry_id, "pack": pack, "iid": groups[0]["latest"]["iid"], **({"back": back} if back else {})}
         return RedirectResponse("/catalog/flow/installation/page?" + urlencode(q), status_code=303)
@@ -561,6 +609,8 @@ async def installation_run_act(request: Request):
     if subj is None:
         raise HTTPException(404, "El flujo no resuelve un modelo terminal")
     _authorize_owner_write(request, subj[0])
+    if str(form.get("iid") or "") in flow_svc.deleted(*subj):       # eliminada en otra pestaña: no se opera
+        return HTMLResponse("", headers={"HX-Redirect": destinations_url(entry, str(form.get("pack") or DEFAULT_PACK), _origin(request))})
     pack, n = str(form.get("pack") or DEFAULT_PACK), int(form.get("n") or 0) if str(form.get("n") or "0").isdigit() else 0
     vh_client = ia.client_from_config()
     v, block, iid, conn, data, spaces = None, None, str(form.get("iid") or ""), {}, {}, None

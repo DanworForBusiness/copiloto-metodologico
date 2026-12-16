@@ -245,6 +245,7 @@
   "POST /catalog/feedback/submit",
   "POST /catalog/flow/assessment",
   "POST /catalog/flow/installation/bind",
+  "POST /catalog/flow/installation/delete",
   "POST /catalog/flow/installation/run",
   "POST /catalog/flow/installation/transfer",
   "POST /catalog/flow/installation/unbind",
