@@ -8,6 +8,100 @@
 
 ---
 
+# FRENTE ACTIVO — Migración a `VANHAUS_API_KEY` (handoff 2026-12-16)
+
+> Frente en curso, **con commits locales y sin push**. Si retomás este frente, leé esta sección completa antes que la Parte I, que es anterior.
+
+> **Relevo durable (fuera del worktree):** `C:\Users\Joe\VanHaus\_evidence\HUB_UNIFIED_KEY_20261215\README.md`, sección «RELEVO · estado vigente». Es autosuficiente: objetivo, GO, rama/HEAD, cambios sin commit, evidencia, homologación, entornos, persistencia y siguiente acción. Si esta sección y el README difieren, prevalece el README.
+
+**Ubicación**
+- Worktree `C:\Users\Joe\ArquitectoDanwor\.worktrees\vhkey`, rama `feat/vanhaus-unified-key`, sin upstream.
+- Base `bef43f07` (Merge PR #373). Commits locales, sin push: `a4d7083a` (credencial única y recuperación sin doble consumo), `25bf5955` (aviso global de Installation) y el de procedencia del Catálogo (`git log bef43f07..`).
+- **Procedencia del Catálogo:** «Regenerar catálogo» usa solo la captura por Datasphere CLI acreditada de cada cliente (`webapp/services/catalog_cli_pool.py`); no lee SharePoint. Sin captura, o si fue reemplazada, el cliente queda bloqueado, conserva su Catálogo y no consume. «Sincronizar solo APIs/CDS» es un recorrido aparte.
+- **Resultado vencido:** nunca dispara otra ejecución por su cuenta. La nueva se habilita en «Ejecuciones de VanHaus» (responsable del Hub).
+- **Decisión abierta antes de publicar:** Kensing. Su Catálogo vigente incluye definiciones que solo estaban en SharePoint; con la captura CLI sola se reducen (ver el README del relevo).
+- **La #373 ya está integrada.** La rama avanzó por fast-forward desde `e61ff27f` y los cambios sin commit se reaplicaron. El único conflicto fue `catalog_installation._run_render`, donde se conservaron las dos partes: `created_by` e `installed_by` de la #373 y el gancho del aviso de Installation. El código ya no usa `VANHAUS_INSTALLATION_API_KEY`. Pruebas focalizadas posteriores (binding de Installation, aviso, operaciones, infraestructura del consumidor y ciclo gobernado): 175 passed y 1 skipped, el mismo e2e del arnés.
+- **Credencial única:**
+  - Configuración: `.env.example`, `config.py`.
+  - Cliente y consumidores: `webapp/services/vanhaus_client.py`, `assessment_remote.py`, `catalog_remote.py`, `vanhaus_adoption.py`, `vanhaus_observability.py`, `vanhaus_telemetry.py`.
+  - Installation: `webapp/routers/catalog_installation.py`, `tools/installation_access_check.py`.
+  - Pruebas modificadas: `tests/webapp/` `test_catalog_installation_binding.py`, `test_datasphere_publication.py`, `test_vanhaus_adhoc_remote_request.py`, `test_vanhaus_catalog_remote.py`, `test_vanhaus_compressed_transport.py`, `test_vanhaus_consumer_infrastructure.py`, `test_vanhaus_governed_remote.py`, `test_vanhaus_remote_governed_paths.py`, `test_vanhaus_remote_operational.py`, `vanhaus_fixtures.py`, `vanhaus_governed_fixtures.py`.
+  - Prueba nueva: `tests/webapp/test_vanhaus_governed_lifecycle.py`.
+- **Cambio ajeno a la credencial, en la misma rama:** el aviso global de procesos para Installation, para que una ejecución en curso aparezca como las de Assessment y Catálogo.
+  - Archivos nuevos: `webapp/services/installation_operations.py` y `tests/webapp/test_installation_operation_notice.py`.
+  - Archivos modificados: `webapp/services/operation_registry.py` (`follow_url`), `webapp/routers/copilot_operations.py` y el gancho en `catalog_installation._run_render`.
+  - Va en **un commit propio**, separado del de la credencial.
+- **Los cambios ajenos quedan separados.** Al integrar la #373 no se descartan ni se pisan: ni el aviso de Installation de esta rama ni lo que traiga `main`. Si hay un conflicto, se resuelve conservando las dos partes.
+- **No mezclar con la PR #373** (`chore/worktrees-inside-repo`, UX de Instalación) ni con otros worktrees. Las dos ramas tocan `webapp/routers/catalog_installation.py`, y la #373 todavía lee `VANHAUS_INSTALLATION_API_KEY` en `webapp/services/vanhaus_client.py` y en el docstring del router. Cuando la #373 esté mergeada, traer `main` con un merge (sin force) y eliminar esas referencias.
+
+**Objetivo autorizado**
+- Una sola `VANHAUS_API_KEY` (Bearer `vhk_…` de la organización, con los alcances assessment, catalog e installation) para Assessment, Catalog e Installation.
+- Assessment y Catalog pasan al circuito gobernado del servicio: el Control Plane autoriza cada ejecución y consume créditos, con idempotencia (`Idempotency-Key`) y recuperación sin duplicar.
+  - La identidad de cada ejecución, sin secretos, se registra en `vanhaus-governed/`.
+  - Si `SPACES_PERSIST_PATHS` está definido en el entorno, debe incluir `vanhaus-governed` (ver **Producción**).
+- **Sin fallback Basic.** Dejan de leerse `VANHAUS_CLIENT_ID`, `VANHAUS_CLIENT_SECRET` y `VANHAUS_INSTALLATION_API_KEY`.
+- **Fuera de alcance:** suscripciones e ilimitados.
+
+**Evidencia**
+- Carpeta: `C:\Users\Joe\VanHaus\_evidence\HUB_UNIFIED_KEY_20261215\README.md`.
+- **Pruebas de la credencial:** 529 passed y 1 skipped, en 15 archivos focalizados más `test_vanhaus_governed_lifecycle.py`.
+  - El skip es `test_guided_flow_end_to_end_against_local_engine`: necesita el arnés no versionado `_handoffs/installation_binding_harness`, que solo existe en el worktree `instux`.
+  - Esa prueba se corrió después, una vez, con una copia temporal del arnés: 1 passed (2:52).
+  - Lo que cubre: el recorrido guiado del Hub contra un Engine stub del arnés con clave sintética. No es el Engine gobernado ni SAP, y no acredita consumo de Installation.
+- **Pruebas del aviso de procesos:** 18 passed (aviso y operaciones). Junto con las de Installation: 67 passed y 1 skipped, el mismo del arnés.
+- **9 escenas** (S1–S8 y S2b) contra Engine 8290 y CP 8296 locales con clave sintética:
+  - Assessment y Catalog **ejecutan y consumen** créditos de prueba: S1–S4.
+  - Rechazos sin reserva: S2b, S5, S6.
+  - **S7 es solo lectura de Installation**: lista paquetes y derechos. No acredita ninguna ejecución de Installation.
+  - S8: ninguna fuga de secretos.
+- **Escritura de Installation con la clave única:** `deliver_supply` devuelve STORED y luego ALREADY_STORED; otra organización no ve el paquete.
+- **La ejecución de Installation no está acreditada contra el servicio gobernado:** requiere unidades y SAP real, y no hay GO para eso.
+
+**Entorno local activo (no apagar ni mover sin coordinar con el owner)**
+
+| Puerto | Proceso | Lanzador |
+|---|---|---|
+| 8290 | Engine `methodological-engine` 1751fa1, gobernado + Installation, custodia en filesystem | `harness/run_vanhaus.py var` |
+| 8296 | CP `control-plane` 33cd9bb, store propio | `harness/run_vanhaus.py var` |
+| 8250 | Hub vhkey para la UI: login Microsoft real; Graph sin escrituras; Installation en solo lectura | `harness/hub_vhkey.py var` (config `hub-vhkey-8250` en `.claude/launch.json` del checkout principal) |
+| 8251 | Hub vhkey con Installation sobre SAP **simulado** | `harness/hub_vhkey_installation.py var` (config `hub-vhkey-installation-8251`) |
+| 8252 | Engine 1751fa1 detrás del arnés `engine_8211.py`, Spaces simulados | Hijo de 8251, a través de `harness/engine_sim_spaces_first.py` |
+
+- **Rutas:** `harness/` y `var/` están en `C:\Users\Joe\VanHaus\_evidence\HUB_UNIFIED_KEY_20261215\`.
+- **Persistencia:** todo vive en `var/` (`cp.db`, `custody/`, `installation/`, `hub-runtime/`, `hub-ui-runtime/`, `hub-installation-runtime/`). Sobrevive a los reinicios.
+- **Clave sintética:** la emite `setup_cp.py` y queda en `var/local.env`. 8251 y 8252 usan otra clave stub, la del arnés. **Nunca usar la clave productiva de Danwor contra estos simuladores.**
+- **No son de este frente:** 8253/8254 (Hub y Engine de la PR #373, desde `instux`). No tocarlos.
+
+**Bloqueo `CONNECTED_NOT_ENABLED` (paso 2 de Installation en 8250): diagnosticado y no corregido en 8250, a propósito**
+- **Qué lo devuelve:** `POST /api/v1/governed/installation/spaces` del Engine de 8290, que no tiene `ENGINE_CONNECTED_PROVIDERS`.
+- **Por qué no se habilitó:** el único proveedor es `sap-datasphere` y es SAP real.
+- **Efecto:** el chequeo ocurre antes de leer el cuerpo, así que la conexión elegida no se usó y ninguna instalación cambió.
+- **Alternativa en 8251:** el owner recorrió la instalación con «Conexión manual» y valores ficticios. `ins_a7e9d732657f` quedó COMPLETED en el Engine simulado de 8252 (`exe_c4_7c87e1a7c8a36a54`). Eso acredita la UI y el recorrido con SAP simulado, no el servicio gobernado.
+- **En 8250 sigue sin resolver.** Solo se destraba con SAP real, que requiere GO.
+
+**Homologación**
+- **Assessment y Catalog: homologación visual en 8250 hecha el 2026-12-16.** Detalle, defecto corregido (`client_ref` estable) y costo de «Regenerar catálogo» corregido (solo consumen los clientes con cambios): en el README del relevo.
+- **Recuperación tras reinicio por cliente: hecha el 2026-12-16.** El resultado consumido queda en `vanhaus-governed/results/` hasta confirmar el Catálogo. Pruebas y límites (plazo de custodia del Engine y Assessment): en el README.
+- **Installation: el recorrido sintético está homologado en 8251.** Tiene SAP simulado y el aviso de procesos; el owner lo validó y `ins_a7e9d732657f` quedó COMPLETED.
+  - **8250 no acredita la conexión SAP.** Ahí el paso 2 devuelve `CONNECTED_NOT_ENABLED` a propósito.
+
+**Producción**
+- Según el owner, la `VANHAUS_API_KEY` de Danwor ya está cargada en DigitalOcean.
+- **Requisito de despliegue: `SPACES_PERSIST_PATHS`.** Antes de activar el código nuevo hay que verificar la variable en DigitalOcean y configurarla si hace falta: si está definida, debe incluir `vanhaus-governed`. Sin eso, un reinicio pierde la identidad de las ejecuciones en curso y la recuperación sin duplicar deja de funcionar.
+- **No retirar** `VANHAUS_CLIENT_ID`, `VANHAUS_CLIENT_SECRET` ni `VANHAUS_INSTALLATION_API_KEY` hasta el despliegue coordinado de este código. El código actual en `main` todavía las usa.
+- **Pendiente:** confirmar en el Workspace la organización Danwor y sus tres alcances; no hay evidencia posterior.
+- Las instalaciones de Mesa Chica (p. ej. `ins_ebddd93a628d`) no se ven con la clave de Danwor. No se movieron.
+
+**Límites**
+- Sin cambios en VanHaus, consumo productivo, SAP real, commit, push, PR ni despliegue sin GO expreso.
+- Pruebas solo focalizadas.
+
+**Arranque del sucesor (única instrucción)**
+
+> Corré `git status -sb` y `git log --oneline bef43f07..` en el worktree, leé la sección «RELEVO · estado vigente» del README y seguí con su «Siguiente acción». Push, PR y despliegue requieren un GO expreso del owner.
+
+---
+
 # PARTE I — ESTADO VIGENTE (actualizado 2026-11-08)
 
 ## I.0 Por dónde empezar (lectura obligatoria, en este orden)

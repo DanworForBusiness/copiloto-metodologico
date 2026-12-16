@@ -23,7 +23,7 @@
 #       link:     CTA a un recurso externo. `link: "https://…"` o      [opcional]
 #                 `link: {url: "https://…", label: "Abrir…"}`. Abre en pestaña nueva.
 #       action:   acción ejecutable como botón. Hoy: "regenerate"       [opcional]
-#                 (regenera el catálogo con tu propio acceso a SharePoint).
+#                 (regenera el catálogo desde la captura por Datasphere CLI).
 #       note:     bloque de cierre (separador + texto + botón). Campos:   [opcional]
 #                 text, label, y template (archivo del pack en assets_dir,
 #                 servido por /pack-assets — NO lo escanea el generador) o url.
@@ -36,7 +36,7 @@ title: "Cómo publicar"
 accent: "un catálogo"
 lead: >-
   En {n} pasos, convertimos metadata Datasphere en activo técnico interno que nutre
-  nuestro catálogo de dominios Danwor. Dejás los archivos en SharePoint y el copiloto
+  nuestro catálogo de dominios Danwor. Publicado el modelo, el copiloto
   genera todo automáticamente: diagrama interactivo de linaje, catálogo técnico,
   gobierno y semáforos de cumplimiento.
 assets_dir: guia-catalogo/Dominios
@@ -85,15 +85,10 @@ steps:
     shots:
       - img: "03-sharepoint.png"
 
-  - title: "Regenerá el <em>catálogo</em>"
-    short: "Regenerá"
+  - title: "Publicá el <em>modelo</em>"
+    short: "Publicá"
     body: >-
-      Con los archivos ya en SharePoint, regenerá el catálogo desde las herramientas de gestión. Si no tenés acceso, podés hacerlo con el botón aquí debajo. El copiloto leerá 
-      SharePoint con tu propio acceso, descargará solo lo que cambió y generará el contenido
-      automáticamente.
-    action: regenerate
-    shots:
-      - img: "04-regenerar.png"
+      El Catálogo de modelos se genera únicamente desde la captura por Datasphere CLI: usá «Publicar modelo» para que tu modelo aparezca. Los archivos de SharePoint quedan como respaldo; no generan ni modifican el Catálogo.
 
   - title: "Todo <em>Listo!</em>🚀"
     short: "Listo"

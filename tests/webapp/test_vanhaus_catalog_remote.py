@@ -21,6 +21,7 @@ from webapp.services import vanhaus_adoption as AD
 from webapp.services import vanhaus_client as vh
 
 import test_catalog_projection as TP
+from tests.cli_capture import capture
 from tests.webapp.vanhaus_fixtures import caps_doc, clear_integration, set_integration, transport_for
 from tests.webapp.vanhaus_governed_fixtures import _remote_operation
 
@@ -237,7 +238,7 @@ def test_a_restart_between_clients_recovers_the_consumed_result_without_a_new_ex
     base = tmp_path / "hub"
     catalog, s3 = base / "catalog_local", FakeS3()
     s3.delete_object = lambda Bucket, Key: s3.objects.pop(Key, None)
-    monkeypatch.setenv("DANWOR_CATALOG_INBOUND_DIR", str(pool))
+    monkeypatch.setenv("DANWOR_CATALOG_CSN_CACHE", str(pool))
     monkeypatch.setenv("DANWOR_CATALOG_DIR", str(catalog))
     for k, v in {"BASE_DIR": base, "PERSIST_PATHS": ["catalog_local", "vanhaus-governed"], "PERSIST_ENABLED": True, "SPACES_BUCKET": "b", "SPACES_PREFIX": ""}.items():
         monkeypatch.setattr(config, k, v, raising=False)
@@ -251,6 +252,7 @@ def test_a_restart_between_clients_recovers_the_consumed_result_without_a_new_ex
             monkeypatch.setattr(rs, name, {}, raising=False)
         monkeypatch.setattr(rs, "_unreconciled", set(), raising=False)
         rs.restore()
+        capture(pool, catalog)                                                 # captura CLI publicada antes (en la realidad, también en Spaces)
     asked, down = [], ["Zz_Sint"]
 
     def handler(request):
@@ -457,7 +459,8 @@ def test_catalog_and_governed_assessments_both_run_on_vanhaus_from_the_same_pool
 def _admin_env(monkeypatch, tmp_path, pool, out):
     from pathlib import Path
     real_base = Path(__file__).resolve().parents[2]                              # raíz del repo (código), no el BASE_DIR aislado por conftest
-    monkeypatch.setenv("DANWOR_CATALOG_INBOUND_DIR", str(pool))
+    monkeypatch.setenv("DANWOR_CATALOG_CSN_CACHE", str(pool))
+    capture(pool, out)
     monkeypatch.setenv("DANWOR_CATALOG_DIR", str(out))
     monkeypatch.setenv(publication_txn.LOCK_DIR_ENV, str(tmp_path / "locks"))
     monkeypatch.setattr(config, "BASE_DIR", real_base, raising=False)      # el panel importa tools/catalog desde el BASE_DIR real (código)

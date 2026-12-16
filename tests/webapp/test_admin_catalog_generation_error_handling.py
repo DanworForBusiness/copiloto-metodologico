@@ -27,6 +27,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import config
+from tests.cli_capture import capture
 from webapp import access
 from webapp.main import app
 from webapp.services import admin_tools, auth_service
@@ -64,15 +65,15 @@ def _write(path: Path, payload: dict) -> None:
 
 def _seed_mixed_mode_divergent_collision(inbound: Path) -> None:
     """MISMA forma exacta que el mixed-mode productivo real (ver HANDOFF del
-    incidente): un cliente con el MISMO artefacto (`TABLE`) definido en el
-    JSON legacy de la raíz Y en una carpeta CLI tipada (`local-tables/`),
+    incidente): un cliente con el MISMO artefacto (`TABLE`) definido en DOS
+    carpetas-tipo de la captura CLI (`views/` y `local-tables/`; el JSON legacy de la raíz ya no entra),
     con contenido semánticamente DISTINTO -- dispara `CatalogCollisionError`
     real (no simulado), MISMO escenario que
     `tests/webapp/test_catalog_cli_artifact_folders.py::
     test_mixed_mode_divergent_content_raises_deterministic_collision`, pero
     acá se ejercita a través de la capa completa de `admin_tools`, no
     directo contra `generate_catalog.load_folder`."""
-    _write(inbound / "ClienteX" / "TABLE.json", _table("TABLE"))
+    _write(inbound / "ClienteX" / "views" / "TABLE.json", _table("TABLE"))
     diff = _table("TABLE")
     diff["definitions"]["TABLE"]["elements"]["y"] = {"type": "cds.Integer"}
     _write(inbound / "ClienteX" / "local-tables" / "TABLE.json", diff)
@@ -86,7 +87,8 @@ def test_run_catalog_generation_never_raises_on_a_real_collision(tmp_path, monke
     inbound = tmp_path / "inbound"
     out = tmp_path / "out"
     _seed_mixed_mode_divergent_collision(inbound)
-    monkeypatch.setenv("DANWOR_CATALOG_INBOUND_DIR", str(inbound))
+    capture(inbound, out)
+    monkeypatch.setenv("DANWOR_CATALOG_CSN_CACHE", str(inbound))
     monkeypatch.setenv("DANWOR_CATALOG_DIR", str(out))
     monkeypatch.setattr(config, "BASE_DIR", _REAL_BASE_DIR, raising=False)
 
@@ -102,7 +104,8 @@ def test_a_real_collision_surfaces_the_original_catalog_error_not_a_name_error(t
     inbound = tmp_path / "inbound"
     out = tmp_path / "out"
     _seed_mixed_mode_divergent_collision(inbound)
-    monkeypatch.setenv("DANWOR_CATALOG_INBOUND_DIR", str(inbound))
+    capture(inbound, out)
+    monkeypatch.setenv("DANWOR_CATALOG_CSN_CACHE", str(inbound))
     monkeypatch.setenv("DANWOR_CATALOG_DIR", str(out))
     monkeypatch.setattr(config, "BASE_DIR", _REAL_BASE_DIR, raising=False)
 
@@ -119,13 +122,14 @@ def test_an_unrelated_generator_exception_still_returns_a_diagnosable_string(tmp
     # una excepción sin capturar. Un JSON malformado se saltea con [WARN] (no
     # es una excepción -- comportamiento existente correcto, no se toca), así
     # que para forzar una excepción real y no relacionada con colisiones se
-    # apunta DANWOR_CATALOG_DIR a un ARCHIVO (no directorio): el generador
-    # falla al intentar crear carpetas de salida dentro de él.
+    # deja un ARCHIVO donde va la carpeta de salida del cliente: el generador
+    # falla al intentar crear sus carpetas dentro de él.
     inbound = tmp_path / "inbound"
-    out = tmp_path / "out_is_actually_a_file"
-    _write(inbound / "ClienteX" / "TABLE.json", _table("TABLE"))
-    out.write_text("no soy un directorio", encoding="utf-8")
-    monkeypatch.setenv("DANWOR_CATALOG_INBOUND_DIR", str(inbound))
+    out = tmp_path / "out"
+    _write(inbound / "ClienteX" / "local-tables" / "TABLE.json", _table("TABLE"))
+    capture(inbound, out)
+    (out / "ClienteX").write_text("no soy un directorio", encoding="utf-8")
+    monkeypatch.setenv("DANWOR_CATALOG_CSN_CACHE", str(inbound))
     monkeypatch.setenv("DANWOR_CATALOG_DIR", str(out))
     monkeypatch.setattr(config, "BASE_DIR", _REAL_BASE_DIR, raising=False)
 
@@ -141,8 +145,9 @@ def test_a_successful_generation_path_still_works(tmp_path, monkeypatch):
     # colisión -- debe completar normalmente, sin "[ERROR]" en el resultado.
     inbound = tmp_path / "inbound"
     out = tmp_path / "out"
-    _write(inbound / "ClienteX" / "TABLE.json", _table("TABLE"))
-    monkeypatch.setenv("DANWOR_CATALOG_INBOUND_DIR", str(inbound))
+    _write(inbound / "ClienteX" / "local-tables" / "TABLE.json", _table("TABLE"))
+    capture(inbound, out)
+    monkeypatch.setenv("DANWOR_CATALOG_CSN_CACHE", str(inbound))
     monkeypatch.setenv("DANWOR_CATALOG_DIR", str(out))
     monkeypatch.setattr(config, "BASE_DIR", _REAL_BASE_DIR, raising=False)
 
@@ -160,7 +165,8 @@ def test_the_real_http_route_never_500s_on_a_collision_and_surfaces_it(tmp_path,
     inbound = tmp_path / "inbound"
     out = tmp_path / "out"
     _seed_mixed_mode_divergent_collision(inbound)
-    monkeypatch.setenv("DANWOR_CATALOG_INBOUND_DIR", str(inbound))
+    capture(inbound, out)
+    monkeypatch.setenv("DANWOR_CATALOG_CSN_CACHE", str(inbound))
     monkeypatch.setenv("DANWOR_CATALOG_DIR", str(out))
     monkeypatch.setattr(config, "BASE_DIR", _REAL_BASE_DIR, raising=False)
 
