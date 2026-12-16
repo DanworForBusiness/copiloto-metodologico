@@ -26,7 +26,7 @@
 #                            (MISMA pestaña). El YAML declara la herramienta; la ruta
 #                            resuelve /modules/<module|back_module>?pack=…&tool=<id>.
 #       action:   acción ejecutable como botón. Hoy: "regenerate"       [opcional]
-#                 (regenera el catálogo con tu propio acceso a SharePoint).
+#                 (regenera el catálogo desde la captura por Datasphere CLI).
 #       note:     bloque de cierre (separador + texto + botón). Campos:   [opcional]
 #                 text, label, y template (archivo del pack en assets_dir,
 #                 servido por /pack-assets — NO lo escanea el generador) o url.

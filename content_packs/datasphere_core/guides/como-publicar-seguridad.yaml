@@ -23,7 +23,7 @@
 #       link:     CTA a un recurso externo. `link: "https://…"` o      [opcional]
 #                 `link: {url: "https://…", label: "Abrir…"}`. Abre en pestaña nueva.
 #       action:   acción ejecutable como botón. Hoy: "regenerate"       [opcional]
-#                 (regenera el catálogo con tu propio acceso a SharePoint).
+#                 (regenera el catálogo desde la captura por Datasphere CLI).
 #       note:     bloque de cierre (separador + texto + botón). Campos:   [opcional]
 #                 text, label, y template (archivo del pack en assets_dir,
 #                 servido por /pack-assets — NO lo escanea el generador) o url.
@@ -36,8 +36,8 @@ title: "Cómo publicar"
 accent: "un catálogo"
 lead: >-
   En {n} pasos, convertimos metadata Datasphere en activo técnico interno que nutre
-  nuestro catálogo de Seguridad Danwor. Dejás los archivos en SharePoint y el copiloto
-  genera todo automáticamente: diagrama interactivo de linaje, catálogo técnico,
+  nuestro catálogo de Seguridad Danwor. Dejás los archivos en SharePoint y, una vez
+  incorporados, el copiloto genera el contenido: diagrama interactivo de linaje, catálogo técnico,
   gobierno y semáforos de cumplimiento.
 assets_dir: guia-catalogo/Seguridad
 back_module: "02"   # módulo al que vuelve el "← Volver" (catálogo de seguridad & gobernanza)
@@ -101,15 +101,10 @@ steps:
     shots:
       - img: "04-sharepoint.png"
 
-  - title: "Regenerá el <em>catálogo</em>"
-    short: "Regenerá"
+  - title: "Coordiná la <em>incorporación</em>"
+    short: "Incorporación"
     body: >-
-      Con los archivos ya en SharePoint, regenerá el catálogo desde las herramientas de gestión. Si no tenés acceso, podés hacerlo con el botón aquí debajo. El copiloto leerá 
-      SharePoint con tu propio acceso, descargará solo lo que cambió y generará el contenido
-      automáticamente.
-    action: regenerate
-    shots:
-      - img: "05-regenerar.png"
+      Con los archivos ya en SharePoint, avisá al responsable del Hub para incorporarlos al catálogo de Seguridad. «Regenerar catálogo» no lee SharePoint: trabaja con lo que ya está en el Hub.
 
   - title: "Todo <em>Listo!</em>🚀"
     short: "Listo"

@@ -658,7 +658,8 @@ def test_cli_unavailable_has_its_own_code_and_creates_no_workspace(owner, fake_e
 # ── J. el Catálogo no cambia ───────────────────────────────────────────────
 def test_catalog_regeneration_capability_is_unchanged_but_no_longer_part_of_the_adhoc_flow(owner, fake_export, monkeypatch):
     seen = {}
-    monkeypatch.setattr(dsp, "regenerate_catalog_from_pool", lambda csn, cat: seen.update(csn=csn, cat=cat) or "resumen")
+    from webapp.services import catalog_cli_pool
+    monkeypatch.setattr(catalog_cli_pool, "rebuild", lambda csn, cat, generate: seen.update(csn=csn) or "resumen")   # solo la captura CLI acreditada
     cleared = []
     monkeypatch.setattr(main, "_invalidate_catalog_cache", lambda: cleared.append(1))
     r = owner.post(REFRESH, data={"pack": "datasphere_core"}, headers={**ORIGIN, **HX})

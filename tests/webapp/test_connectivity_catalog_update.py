@@ -156,7 +156,7 @@ def test_progress_log_starts_non_empty_and_records_phases():
 
 
 def test_sharepoint_regeneration_preserves_connections_published_from_plus(cat, monkeypatch):
-    """La regeneración desde SharePoint (fetch incremental + poda) no puede deshacer en silencio lo aprobado con el «+»: los archivos del pool
+    """Una descarga de SharePoint (fetch incremental + poda) no puede deshacer en silencio lo aprobado con el «+»: los archivos del pool
     escritos por la aprobación viajan como `skip_rels` y quedan intactos; el Catálogo regenerado conserva las conexiones publicadas."""
     import sys
     from tests.test_catalog_apis_only_sync import FakeGraph
@@ -190,7 +190,7 @@ def test_sharepoint_regeneration_preserves_connections_published_from_plus(cat, 
     mds = cat["root"] / "arquitectura" / "Sintetico" / "conexiones"
     assert len(list(mds.glob("DEV__*.md"))) == 3 and "Renombrada" in cat["md"].read_text(encoding="utf-8")
     src = (REPO / "webapp" / "services" / "admin_tools.py").read_text(encoding="utf-8")
-    assert "gen.fetch_csn_folder(csn_url, graph_token, cache, skip_rels=protected)" in src
+    assert "fetch_csn_folder" not in src and "fetch_shared_file" not in src        # «Regenerar catálogo» ya no descarga: no puede deshacer lo aprobado
 
 
 def test_sanitization_blocks_only_real_markers_and_reports_property_names():

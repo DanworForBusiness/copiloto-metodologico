@@ -52,8 +52,8 @@ class UpdateRejected(ValueError):
     pass
 
 
-# Archivos del pool escritos por el «+» (rutas relativas al pool). La regeneración desde SharePoint los pasa como `skip_rels` a
-# `fetch_csn_folder` (mecanismo existente): ni se sobrescriben ni se podan; así una regeneración no deshace una aprobación en silencio.
+# Archivos del pool escritos por el «+» (rutas relativas al pool). Una descarga de SharePoint que los alcance debe pasarlos como `skip_rels` a
+# `fetch_csn_folder`: ni se sobrescriben ni se podan. «Regenerar catálogo» no descarga nada.
 LEDGER = ".connectivity_publications.json"
 
 

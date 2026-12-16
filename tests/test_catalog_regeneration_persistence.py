@@ -19,6 +19,7 @@ import config
 from core import remote_store as rs
 from webapp import access
 from webapp.main import app
+from tests.cli_capture import capture
 from webapp.services import admin_tools, auth_service
 
 REAL_BASE_DIR = config.BASE_DIR             # el generador se importa desde el código real (conftest redirige BASE_DIR a un tmp en cada test)
@@ -70,9 +71,10 @@ def _write(path: Path, payload: dict) -> None:
 def world(monkeypatch, tmp_path):
     fake = FakeS3()
     inbound, out = tmp_path / "inbound", tmp_path / "app" / "catalog_local"
-    _write(inbound / "ClienteA" / "TABLE_A.json", _table("TABLE_A"))
-    _write(inbound / "ClienteB" / "TABLE_B.json", _table("TABLE_B"))
-    monkeypatch.setenv("DANWOR_CATALOG_INBOUND_DIR", str(inbound))
+    _write(inbound / "ClienteA" / "local-tables" / "TABLE_A.json", _table("TABLE_A"))
+    _write(inbound / "ClienteB" / "local-tables" / "TABLE_B.json", _table("TABLE_B"))
+    capture(inbound, out)                                                                  # pool acreditado: captura por Datasphere CLI
+    monkeypatch.setenv("DANWOR_CATALOG_CSN_CACHE", str(inbound))
     monkeypatch.setenv("DANWOR_CATALOG_DIR", str(out))
     monkeypatch.setattr(config, "BASE_DIR", REAL_BASE_DIR, raising=False)               # el generador vive en el repo real
     monkeypatch.setattr(config, "PERSIST_PATHS", ["catalog_local"], raising=False)       # solo el catálogo de la prueba (nunca el `reports/` real)
@@ -117,7 +119,7 @@ def test_only_what_changed_is_uploaded_on_the_next_regeneration(world):
     world.uploads.clear()
     text = admin_tools.run_catalog_generation()                                             # sin cambios en los crudos
     assert "sin archivos modificados por confirmar" in text and world.uploads == []
-    _write(world.inbound / "ClienteB" / "TABLE_B.json", _table("TABLE_B", extra=" v2"))      # cambia SOLO el dominio B
+    _write(world.inbound / "ClienteB" / "local-tables" / "TABLE_B.json", _table("TABLE_B", extra=" v2"))      # cambia SOLO el dominio B
     text = admin_tools.run_catalog_generation()
     assert "[persistencia] Spaces:" in text
     assert world.uploads and all("ClienteB" in k or k == MANIFEST for k in world.uploads) and world.uploads[-1] == MANIFEST
@@ -166,7 +168,8 @@ def test_an_incomplete_regeneration_is_not_published(world, monkeypatch):
 
 
 def test_a_top_level_generator_error_is_not_published(world):
-    _write(world.inbound / "ClienteA" / "local-tables" / "TABLE_A.json", {"definitions": {"TABLE_A": {"kind": "entity", "elements": {"y": {"type": "cds.Integer"}}}}})
+    _write(world.inbound / "ClienteA" / "views" / "TABLE_A.json", {"definitions": {"TABLE_A": {"kind": "entity", "elements": {"y": {"type": "cds.Integer"}}}}})
+    capture(world.inbound, world.out)
     text = admin_tools.run_catalog_generation()
     assert "[ERROR]" in text and "NO publicado en Spaces" in text and world.objects == {}
 
@@ -187,7 +190,7 @@ def test_manual_blocks_are_preserved_and_published(world):
     flow = next(world.out.rglob("flujo_*.md"))
     text = flow.read_text(encoding="utf-8")
     flow.write_text(text.replace("manual:", "manual:\n  nota_senior: a mano", 1), encoding="utf-8")
-    _write(world.inbound / "ClienteA" / "TABLE_A.json", _table("TABLE_A", extra=" v2"))      # fuerza la regeneración de ese flujo
+    _write(world.inbound / "ClienteA" / "local-tables" / "TABLE_A.json", _table("TABLE_A", extra=" v2"))      # fuerza la regeneración de ese flujo
     admin_tools.run_catalog_generation()
     assert "nota_senior: a mano" in flow.read_text(encoding="utf-8")
     key = f"catalog_local/{flow.relative_to(world.out).as_posix()}"
@@ -203,8 +206,8 @@ def test_restore_in_progress_or_incomplete_blocks_the_publication(world, monkeyp
 def test_unreconciled_files_are_never_overwritten_and_withhold_the_manifest(world):
     admin_tools.run_catalog_generation()
     victim = next(k for k in world.objects if k.endswith(".md"))
-    _write(world.inbound / "ClienteA" / "TABLE_A.json", _table("TABLE_A", extra=" v3"))
-    _write(world.inbound / "ClienteB" / "TABLE_B.json", _table("TABLE_B", extra=" v3"))
+    _write(world.inbound / "ClienteA" / "local-tables" / "TABLE_A.json", _table("TABLE_A", extra=" v3"))
+    _write(world.inbound / "ClienteB" / "local-tables" / "TABLE_B.json", _table("TABLE_B", extra=" v3"))
     rs._unreconciled.add(victim)
     before, n = world.objects[victim], len(world.uploads)
     text = admin_tools.run_catalog_generation()
@@ -299,7 +302,7 @@ def test_the_protection_is_never_permanent_after_an_error_or_a_restart(world, mo
     # regeneración fallida → retenido; «reinicio» = estado de proceso nuevo y vacío
     import importlib
     import generate_space_catalog as space_gen
-    _write(world.inbound / "ClienteA" / "TABLE_A.json", _table("TABLE_A", extra=" v9"))
+    _write(world.inbound / "ClienteA" / "local-tables" / "TABLE_A.json", _table("TABLE_A", extra=" v9"))
     monkeypatch.setattr(importlib, "reload", lambda module: module)
     monkeypatch.setattr(space_gen, "generate_all", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom")))
     admin_tools.run_catalog_generation()
@@ -333,7 +336,7 @@ def test_after_a_deploy_the_first_regeneration_does_not_re_upload_what_is_alread
     world.uploads.clear()
     text = admin_tools.run_catalog_generation()                                                             # los generadores reescriben archivos idénticos (mtime nuevo)
     assert world.uploads == [] and "sin archivos modificados por confirmar" in text                         # 0 PUT redundantes
-    _write(world.inbound / "ClienteB" / "TABLE_B.json", _table("TABLE_B", extra=" v2"))
+    _write(world.inbound / "ClienteB" / "local-tables" / "TABLE_B.json", _table("TABLE_B", extra=" v2"))
     admin_tools.run_catalog_generation()
     assert world.uploads and all("ClienteB" in k or k == MANIFEST for k in world.uploads)                   # solo lo que realmente cambió
 
