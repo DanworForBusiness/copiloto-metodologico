@@ -29,7 +29,7 @@ OPERATION_TTL_S = 24 * 3600
 OPERATION_MAX_S = 3 * 3600
 _OPERATION_MAX_EVENTS = 20000
 # Metadatos permitidos (whitelist): cualquier otra clave se descarta, así nunca entra una credencial por descuido.
-META_KEYS = ("kind", "stem", "pack", "client", "space", "root_object")
+META_KEYS = ("kind", "stem", "pack", "client", "space", "root_object", "follow_url")   # follow_url: ruta INTERNA de la página propia (Installation)
 
 
 @dataclass

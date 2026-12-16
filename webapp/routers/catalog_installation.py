@@ -387,6 +387,12 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
         flow_svc.remember(client_name, model, v["installation_id"], v.get("created_at"),
                           created_by=who if (act_ == "create" or getattr(request.state, "inst_created", False)) else None,
                           installed_by=who if act_ == "approve_run" and not block and flow_svc.stage(v)["id"] in ("running", "result") else None)
+        if flow_svc.stage(v)["id"] == "running" and not foreign:    # aviso global de operaciones (como Assessment y Catálogo); idempotente
+            from webapp.services import datasphere_assessment_service as asd
+            from webapp.services import installation_operations as iops
+            iops.track(asd.owner_email(request), v["installation_id"], client=client_name, model=model,
+                       space=(v.get("destination") or {}).get("space"), pack=pack,
+                       page_url="/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, "iid": v["installation_id"]}))
         if vh_client is not None and not v.get("operation"):           # también en la preparación y tras cada paso (sin polling en curso)
             past = flow_svc.history(vh_client, client_name, model, allowed, v["installation_id"], memo=_memo(request))
         # La referencia (no secreta) de la conexión es la que LEYÓ el destino: solo la actualiza una lectura del destino que salió bien

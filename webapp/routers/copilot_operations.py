@@ -27,11 +27,12 @@ from webapp.templating import templates
 
 router = APIRouter()
 _NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
-KIND_LABELS = {"assessment": "Assessment", "publication": "Publicación", "regeneration": "Regeneración de Assessments"}
-DONE_LABELS = {"assessment": "Assessment completado", "publication": "Publicación completada", "regeneration": "Regeneración completada"}
-RESULT_LABELS = {"assessment": "Abrir Assessment", "publication": "Abrir Catálogo", "regeneration": "Abrir Catálogo"}
+KIND_LABELS = {"assessment": "Assessment", "publication": "Publicación", "regeneration": "Regeneración de Assessments", "installation": "Instalación"}
+DONE_LABELS = {"assessment": "Assessment completado", "publication": "Publicación completada", "regeneration": "Regeneración completada",
+               "installation": "Instalación completada"}
+RESULT_LABELS = {"assessment": "Abrir Assessment", "publication": "Abrir Catálogo", "regeneration": "Abrir Catálogo", "installation": "Abrir instalación"}
 STATE_LABELS = {"RUNNING": "En curso", "SUCCESS": "Completada", "PARTIAL": "Completada con fallos", "FAILED": "Falló", "INVALID": "Datos inválidos",
-                "UNKNOWN": "Resultado sin confirmar"}
+                "UNKNOWN": "Resultado sin confirmar", "PAUSED": "En pausa"}
 
 
 def _user(request: Request) -> tuple[dict, str]:
@@ -52,7 +53,13 @@ def _public(op: dict) -> dict:
             "state": op["state"], "state_label": STATE_LABELS.get(op["state"], op["state"]), "finished": op["finished"],
             "done_label": DONE_LABELS.get(meta.get("kind", ""), "Operación completada"), "result_label": RESULT_LABELS.get(meta.get("kind", ""), "Abrir resultado"),
             "title": op["title"], "message": op["message"], "result_url": op["result_url"],
-            "log_url": _log_url(op["run_id"], meta.get("pack") or DEFAULT_PACK), "created_at": op["created_at"]}
+            # Installation corre en el servicio: «Ver ejecución» es su propia página (avance y resultado), no el log del Hub.
+            "log_url": _follow_url(meta) or _log_url(op["run_id"], meta.get("pack") or DEFAULT_PACK), "created_at": op["created_at"]}
+
+
+def _follow_url(meta: dict) -> str:
+    url = str(meta.get("follow_url") or "")
+    return url if meta.get("kind") == "installation" and url.startswith("/catalog/flow/installation/page?") else ""
 
 
 @router.get("/copilot/operations", include_in_schema=False)
