@@ -1,0 +1,7 @@
+{#- Acceso directo a Instalación en el encabezado del flujo (solo APP_OWNER): MISMO `.support-link` que «Ver Assessment» / «Ver Informe de Cliente», en
+    todos sus estados. Una sola evaluación: la sección 06 lo renueva (hx-swap-oob) al vincular, revocar, transferir o reintentar. Sin acción posible
+    lleva a su motivo en la sección. -#}
+<span id="catalog-installation-quick" style="display:contents"{% if oob %} hx-swap-oob="true"{% endif %}>
+{%- if install_action and not install_action.ready -%}<a class="support-link" href="#catalog-installation" title="{{ install_action.evaluation.text }}" data-installation-blocked="{{ install_action.evaluation.code }}">{{ install_action.label }}<span>↗</span></a>
+{%- elif install_action -%}<a class="support-link" href="{{ install_action.url }}" data-installation-quick="{{ install_action.state }}">{{ install_action.label }}<span>↗</span></a>
+{%- endif -%}</span>

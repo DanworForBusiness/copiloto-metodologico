@@ -1341,7 +1341,7 @@ def test_delete_from_history_keeps_the_open_installation_and_residue_page_offers
 
 
 def test_catalog_installation_button_matches_its_neighbours_in_every_state():
-    tpl = (Path(__file__).resolve().parents[2] / "webapp/templates/partials/catalog_flow_content.html").read_text(encoding="utf-8")
+    tpl = (Path(__file__).resolve().parents[2] / "webapp/templates/partials/catalog_installation_quick.html").read_text(encoding="utf-8")
     line = next(x for x in tpl.splitlines() if "data-installation-quick" in x)
     assert '<a class="support-link"' in line and "<span>↗</span></a>" in line and "btn-" not in line
 
@@ -1383,3 +1383,171 @@ def test_delete_purges_materialized_files_on_disk_and_in_the_durable_store(fleet
     ref = fs._refs_path("Cliente Demo", "AM_X")
     row = next(x for x in json.loads(remote[rel(ref)])["installations"] if x["iid"] == "ins_res")
     assert set(row) == {"iid", "deleted_at", "deleted_by"} and remote[rel(ref)] == ref.read_text(encoding="utf-8")
+
+
+# ── Evaluación única de la acción: referencias de otra organización, motivo visible y recorrido revocar → revincular → transferir ─────────────
+
+@pytest.fixture()
+def service(wired, monkeypatch, tmp_path):
+    """Servicio simulado con la forma del contrato y de UNA organización: lo que no es suyo responde 404 ``INSTALLATION_NOT_FOUND``."""
+    from webapp.routers import catalog_installation as ci
+    from webapp.services import installation_flow as fs
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(config, "PERSIST_ENABLED", False)
+    s = SimpleNamespace(supplies={}, installs={}, seen=[], fail={}, units=103, fs=fs, app=wired)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.split("/installation/", 1)[-1] if "/installation/" in request.url.path else request.url.path
+        path = "/" + path.rsplit("/v1/", 1)[-1].lstrip("/")
+        s.seen.append((request.method, path))
+        for prefix, (status, body) in s.fail.items():
+            if request.method == "GET" and path.startswith(prefix):
+                return httpx.Response(status, json=body) if body is not None else httpx.Response(status, text="x")
+        if path == "/supplies" and request.method == "POST":
+            doc = json.loads(request.content)
+            s.supplies[vh.supply_id_of(doc)] = doc
+            return httpx.Response(201, json={"supply": vh.supply_id_of(doc), "state": "STORED"})
+        if path == "/supplies":
+            return httpx.Response(200, json={"supplies": [{"supply": k, "label": d["label"], "root": d["root"], "space": d["space"], "distribution": "PRIVATE",
+                                                           "nota": "n"} for k, d in s.supplies.items()],
+                                             "rights": {"active": True, "rights": True, "available_units": s.units, "consumed": 0, "committed": 0}})
+        if path == "/installations" and request.method == "GET":
+            return httpx.Response(200, json={"installations": [{"installation_id": i, "supply": v["supply"]["label"], "created_at": v["created_at"]}
+                                                               for i, v in s.installs.items()]})
+        iid = path.split("/")[2] if path.count("/") >= 2 else ""
+        if request.method == "GET" and iid in s.installs:
+            return httpx.Response(200, json=s.installs[iid])
+        return httpx.Response(404, json={"contract": "service-error/v1", "error": {"code": "INSTALLATION_NOT_FOUND"}})
+    monkeypatch.setattr(ci.ia, "client_from_config", lambda transport=None: _vh(httpx.MockTransport(handler)))
+    monkeypatch.setattr(ci.ipk, "build_member", _builder)
+    monkeypatch.setattr(ci.svc, "status_for_entry", lambda entry: SimpleNamespace(client="Cliente Demo", terminal_am="AM_X"))
+    monkeypatch.setattr(ci.groupings, "client_flows", lambda client: [FLOWS["f1"]] if client == "Cliente Demo" else [])
+    s.owner = _as(wired, "owner@danwor.com")
+    s.panel = lambda: s.owner.get("/catalog/flow/installation?flow=f1&pack=p").text
+    return s
+
+
+ONE = {"grouping_id": gd.hub_grouping_id("Cliente Demo", ["f1"]), "label": "Modelo f1", "members": ["f1"], "origin": "FLOW"}
+
+
+def _install(s, iid, sid, at="2026-12-15T10:00:00+00:00", **kw):
+    s.installs[iid] = {"installation_id": iid, "supply": {"supply": sid, "label": "Modelo f1"}, "history": [], "executions": [], "guide": {},
+                       "created_at": at, "destination": {"space": "DEV"}, **kw}
+
+
+def _bind_one(s):
+    ib.bind(client="Cliente Demo", model="AM_X", package_ref=ONE, rationale="r", actor="owner@danwor.com", base_event_id=ib.read("Cliente Demo", "AM_X")["head"])
+
+
+def _transfer(s):
+    return s.owner.post("/catalog/flow/installation/transfer", headers=ORIGIN,
+                        data={"flow": "f1", "rationale": "ok", "binding_event_id": ib.read("Cliente Demo", "AM_X")["head"]})
+
+
+def _evaluation(html):
+    return re.search(r'data-installation-evaluation="([^"]+)"', html).group(1)
+
+
+def _button(html):
+    return re.search(r'data-installation-install="([^"]+)"', _heading_supports(html)).group(1)
+
+
+def test_revoke_rebind_transfer_is_not_blocked_by_references_of_another_organization(service):
+    """Caso real: las instalaciones referenciadas quedaron en la organización de la credencial anterior (404 del servicio). Con alcance,
+    paquete y saldo vigentes, la acción prepara una instalación nueva; las referencias ajenas no se tocan."""
+    s = service
+    for n in range(15):
+        s.fs.remember("Cliente Demo", "AM_X", f"ins_old{n}", f"2026-12-{n + 1:02d}T10:00:00+00:00")
+    _bind_one(s)
+    _transfer(s)
+    old_supply = next(iter(s.supplies))
+    head = ib.read("Cliente Demo", "AM_X")["head"]
+    s.owner.post("/catalog/flow/installation/unbind", data={"flow": "f1", "rationale": "desvincular", "base_event_id": head}, headers=ORIGIN)
+    html = s.panel()
+    assert "data-installation-evaluation" not in html and "data-installation-install" not in html        # revocado: sin acción
+    _bind_one(s)
+    html = s.panel()                                                                                    # revinculado, sin transferir: motivo
+    assert _evaluation(html) == "NOT_TRANSFERRED" and _button(html) == "blocked" and "Transferir paquete" in html
+    _transfer(s)
+    s.seen.clear()
+    html = s.panel()
+    assert set(s.supplies) == {old_supply}                                                              # mismo contenido, mismo paquete
+    assert _evaluation(html) == "ready" and _button(html) == "none" and "Lista para preparar" in html and "no disponible" not in html.lower()
+    assert s.seen.count(("GET", "/installations")) == 1 and len([p for p in s.seen if p[1].startswith("/installations/")]) == 1   # 15 ajenas: una lectura
+    assert s.seen.count(("GET", "/supplies")) == 1                                                        # filas y botón: la misma lectura
+    assert "data-installation-past-link" in html
+    past = s.owner.get("/catalog/flow/installation/page?flow=f1&pack=p&destinos=1", follow_redirects=False)
+    assert past.status_code == 200 and "data-installation-delete" in past.text and "data-installation-new-link" in past.text
+    page = s.owner.get("/catalog/flow/installation/page?flow=f1&pack=p").text
+    assert "data-installation-block" not in page and "INSTALLATION_NOT_FOUND" not in page and "data-installation-steps" in page
+    assert len(s.fs.remembered("Cliente Demo", "AM_X")) == 15 and not s.fs.deleted("Cliente Demo", "AM_X")
+    assert all(m == "GET" for m, _p in s.seen)                                                           # evaluar no crea, no transfiere ni consume
+
+
+def test_own_installation_is_recovered_behind_foreign_references_after_rebinding(service):
+    """Detrás de las ajenas hay una propia del mismo paquete, anterior a la transferencia vigente: se retoma, no se ofrece crear otra."""
+    s = service
+    _bind_one(s)
+    _transfer(s)
+    _install(s, "ins_own", next(iter(s.supplies)))
+    s.fs.remember("Cliente Demo", "AM_X", "ins_own", "2026-12-01T10:00:00+00:00")
+    for n in range(5):
+        s.fs.remember("Cliente Demo", "AM_X", f"ins_old{n}", f"2026-12-1{n}T10:00:00+00:00")
+    html = s.panel()
+    assert _button(html) == "preparing" and "iid=ins_own" in _heading_supports(html) and "En preparación" in html
+
+
+@pytest.mark.parametrize("path,status,body,code", [
+    ("/installations/", 504, None, "HTTP_ERROR"),                                                        # falla al leer la referencia
+    ("/installations/", 404, {"detail": "Not Found"}, "HTTP_ERROR"),                                       # 404 sin código: no acredita ausencia
+    ("/installations", 503, {"contract": "service-error/v1", "error": {"code": "CONTROL_PLANE_UNAVAILABLE"}}, "CONTROL_PLANE_UNAVAILABLE"),
+])
+def test_uncertain_reads_still_block_and_say_why(service, path, status, body, code):
+    s = service
+    _bind_one(s)
+    _transfer(s)
+    s.fs.remember("Cliente Demo", "AM_X", "ins_one")
+    s.fail[path] = (status, body)
+    html = s.panel()
+    assert "Recibido" in html and "Con saldo" in html                                                    # las filas verdes siguen siendo ciertas…
+    assert _evaluation(html) == code and _button(html) == "blocked" and "data-installation-recheck" in html   # …y el bloqueo se ve, con su código
+    assert "no se ofrece crear otra" in html
+
+
+def test_listing_failure_after_a_foreign_reference_blocks(service):
+    s = service
+    _bind_one(s)
+    _transfer(s)
+    s.fs.remember("Cliente Demo", "AM_X", "ins_old")
+    client, allowed = __import__("webapp.routers.catalog_installation", fromlist=["ia"]).ia.client_from_config(), s.fs.allowed_supplies("Cliente Demo", "AM_X")
+    inner = client._transport
+
+    def cut(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/installations"):
+            raise httpx.ReadTimeout("corte simulado")
+        return inner.handle_request(request)
+    client._transport = httpx.MockTransport(cut)
+    st = s.fs.catalog_state(client, "Cliente Demo", "AM_X", allowed)
+    assert st["state"] == "unavailable" and st["iid"] is None and st["code"] == vh.TIMEOUT_ERROR
+
+
+def test_planning_needs_no_units_but_the_screen_says_it_cannot_execute(service):
+    s = service
+    _bind_one(s)
+    _transfer(s)
+    s.units = 0
+    html = s.panel()
+    assert _button(html) == "none" and "Solo preparación" in html and "Lista para preparar" not in html and "Saldo agotado" in html
+    s.supplies.clear()                                                                                   # autorizado pero no recibido
+    html = s.panel()
+    assert _evaluation(html) == "SUPPLY_NOT_RECEIVED" and _button(html) == "blocked" and "Reintentar transferencia" in html
+
+
+def test_flow_header_is_renewed_with_the_section_evaluation(service):
+    """El encabezado del flujo muestra la MISMA evaluación que la sección, también después de revincular o transferir sin recargar la página."""
+    s = service
+    quick = lambda html: re.search(r'<span id="catalog-installation-quick"[^>]*hx-swap-oob="true">(.*?)</span>\s*$', html, re.S).group(1)   # noqa: E731
+    assert "<a" not in quick(s.panel())                                                                  # sin alcance: sin acción
+    _bind_one(s)
+    assert 'data-installation-blocked="NOT_TRANSFERRED"' in quick(s.panel()) and 'href="#catalog-installation"' in quick(s.panel())
+    assert 'data-installation-quick="none"' in quick(_transfer(s).text)

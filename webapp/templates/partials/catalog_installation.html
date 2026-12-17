@@ -46,9 +46,10 @@
 {% set supports %}
   {#- Acción según el estado REGISTRADO por el servicio (Instalar · Continuar · Ver progreso · Reanudar · Ver instalación · Revisar). Con
       una instalación conocida el enlace lleva su iid; si la consulta falla se conserva la referencia y nunca se vuelve a ofrecer crear. -#}
-  {%- if b.state == "BOUND" and is_owner and inst_action -%}<a class="support-link" href="{{ inst_action.url }}" data-installation-install="{{ inst_action.state }}">{{ inst_action.label }}<span>↗</span></a>
+  {%- if b.state == "BOUND" and is_owner and inst_action and not inst_action.ready -%}<button type="button" class="support-link" disabled aria-describedby="installation-evaluation" title="{{ inst_action.evaluation.text }}" data-installation-install="blocked">{{ inst_action.label }}</button>
+  {%- elif b.state == "BOUND" and is_owner and inst_action -%}<a class="support-link" href="{{ inst_action.url }}" data-installation-install="{{ inst_action.state }}">{{ inst_action.label }}<span>↗</span></a>
     {%- if inst_action.state in ("completed", "attention") and inst_action.new_url -%}<a class="support-link" href="{{ inst_action.new_url }}" data-installation-new-link>Nueva instalación<span>↗</span></a>{%- endif -%}
-  {%- elif b.state == "BOUND" and is_owner -%}<a class="support-link" href="/catalog/flow/installation/page?flow={{ flow|urlencode }}&pack={{ pack|urlencode }}{% if origin_url %}&back={{ origin_url|urlencode }}{% endif %}" data-installation-install="none">Instalar<span>↗</span></a>{%- endif -%}
+  {%- endif -%}
   {#- Transferir SOLO mientras el alcance vigente no fue entregado; con una entrega fallida o parcial de ESTE alcance, reintentar lo pendiente. -#}
   {%- if owner_actions and is_group and p.state == "NOT_TRANSFERRED" -%}<button type="button" class="support-link" data-dialog-open="installation-transfer-dialog" data-installation-transfer>Transferir paquete<span>↗</span></button>{%- endif -%}
   {%- if owner_actions and is_group and s.transfer and p.state in ("NOT_ACCESSIBLE", "PARTIAL") -%}<button type="button" class="support-link" data-dialog-open="installation-retry-dialog" data-installation-retry>Reintentar transferencia<span>↗</span></button>{%- endif -%}
@@ -82,12 +83,20 @@
         {% if p.state == "ACCESSIBLE" and p.item and p.item.nota %}<br><span class="catalog-note__ev">{{ p.item.nota }}</span>{% endif %}</td></tr>
       <tr data-dim="rights"><td>Unidades disponibles</td><td><span class="catalog-card__verdict catalog-card__verdict--{{ rt[0] }}">{{ rt[1] }}</span></td>
         <td>{{ rt[2] }}{% if r.available_units is defined %}<br><span class="catalog-note__ev">{{ r.available_units }} unidad{{ "es" if r.available_units != 1 }} disponible{{ "s" if r.available_units != 1 }}{% if r.consumed is defined %} · {{ r.consumed }} consumida{{ "s" if r.consumed != 1 }}{% endif %}{% if r.committed %} · {{ r.committed }} comprometida{{ "s" if r.committed != 1 }}{% endif %}</span>{% endif %}{% if r.code %}<br><span class="catalog-note__ev">Código: {{ r.code }}</span>{% endif %}</td></tr>
+      {#- Evaluación de la ACCIÓN: la misma que habilita el botón (``installation_flow.evaluation``). Las filas de arriba no la reemplazan. -#}
+      {% if b.state == "BOUND" and is_owner and inst_action %}{% set ev = inst_action.evaluation %}
+      {% set no_units = ev.ready and inst_action.state == "none" and r.state in ("NOT_GRANTED", "INACTIVE", "EXHAUSTED") %}
+      <tr data-dim="evaluation" data-installation-evaluation="{{ 'ready' if ev.ready else ev.code }}"><td>Instalación</td><td><span class="catalog-card__verdict catalog-card__verdict--{{ 'parcial' if no_units else ev.tone }}">{{ "Solo preparación" if no_units else ev.badge }}</span></td>
+        <td id="installation-evaluation">{{ ev.text }}{% if no_units %} Hoy no se podría ejecutar: ver «Unidades disponibles».{% endif %}{% if ev.code %}<br><span class="catalog-note__ev">Código: {{ ev.code }}</span>{% endif %}
+        {% if inst_action.past_url %}<br><span class="catalog-note__ev">Hay instalaciones anteriores que el servicio no tiene para la organización de la credencial vigente. No bloquean. <a class="assistant-ref" href="{{ inst_action.past_url }}" data-installation-past-link>Ver anteriores</a></span>{% endif %}
+        {% if not ev.ready and inst_action.state in ("none", "unavailable") and ev.code not in ("NOT_CONFIGURED", "NOT_TRANSFERRED", "PACKAGE_NOT_IN_SCOPE", "SUPPLY_NOT_RECEIVED") %}<div class="support-links"><button type="button" class="support-link" hx-get="/catalog/flow/installation?flow={{ flow|urlencode }}&pack={{ pack|urlencode }}&n={{ n }}" hx-target="#catalog-installation" hx-swap="outerHTML" hx-disabled-elt="this" data-installation-recheck>Reintentar</button>{% if inst_action.iid and inst_action.url %}<a class="assistant-ref" href="{{ inst_action.url }}" data-installation-held-link>Abrir la instalación registrada</a>{% endif %}</div>{% endif %}</td></tr>
+      {% endif %}
     </tbody>
   </table>
 
   {% if b.history %}
   <details class="dashboard-section" id="installation-history">
-    <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Historial del alcance</span><span class="dashboard-section__count">{{ b.history|length }} decisión{{ "es" if b.history|length != 1 }}</span></summary>
+    <summary class="dashboard-section__head"><span class="dashboard-section__caret"></span><span class="dashboard-section__title">Historial del alcance</span><span class="dashboard-section__count">{{ b.history|length }} {{ "decisiones" if b.history|length != 1 else "decisión" }}</span></summary>
     <div class="dashboard-section__body">
       <table><thead><tr><th>Fecha (UTC)</th><th>Decisión</th><th>Paquete</th><th>Quién · motivo</th></tr></thead><tbody>
       {% for e in b.history|reverse %}<tr><td>{{ e.decided_at[:16]|replace("T", " ") }}</td><td>{{ "Aprobación" if e.event == "RATIFIED" else "Revocación" }}</td>
@@ -204,3 +213,4 @@
   {% endif %}
 </section>
 </article>
+{% with install_action = inst_action, oob = true %}{% include "partials/catalog_installation_quick.html" %}{% endwith %}
