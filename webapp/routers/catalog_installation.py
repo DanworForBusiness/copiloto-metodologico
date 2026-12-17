@@ -108,22 +108,29 @@ def destinations_url(entry, pack: str, back: str = "") -> str:
 def install_action(request: Request, entry, pack: str) -> dict | None:
     """Acción del encabezado del flujo según el estado REGISTRADO de la instalación del modelo (APP_OWNER + cliente autorizado + vínculo
     vigente): Instalar · Continuar instalación · Ver progreso · Reanudar · Ver instalación · Revisar instalación. Con una instalación conocida
-    el enlace lleva su iid. None si no corresponde. Nunca rompe el detalle."""
+    el enlace lleva su iid. ``ready``/``evaluation`` = la evaluación única que muestran el encabezado y la sección 06 (sin ella no hay acción).
+    None si no corresponde. Nunca rompe el detalle."""
     try:
         subj = _subject(entry)
         if subj is None or not _can_view(request, subj[0]) or not access.is_owner_user(auth_service.session_user(request)):
             return None
         if ib.read(*subj)["state"] != ib.BOUND:
             return None
-        st = flow_svc.catalog_state(ia.client_from_config(), subj[0], subj[1], flow_svc.allowed_supplies(*subj), memo=_memo(request))
+        vh_client, allowed = ia.client_from_config(), flow_svc.allowed_supplies(*subj)
+        st = flow_svc.catalog_state(vh_client, subj[0], subj[1], allowed, memo=_memo(request))
+        ev = flow_svc.evaluation(st, vh_client, allowed, entry.entry_id, memo=_memo(request))
+        st = {**st, "evaluation": ev, "ready": ev["ready"], **({} if ev["ready"] else {"label": flow_svc.CATALOG_ACTIONS["unavailable"]})}
         back = _origin(request)
         url = "/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, **({"iid": st["iid"]} if st.get("iid") else {}),
                                                               **({"back": back} if back else {})})
         new_url = ("/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, "new": st["iid"], **({"back": back} if back else {})})
                    if st.get("iid") else None)              # «Nueva instalación»: SIN iid (identidad nueva), con la base que se tenía a la vista
+        if st["state"] == "none":                           # sin instalación vigente: la acción es preparar; las anteriores, aparte
+            return {**st, "url": url, "new_url": None, "past_url": destinations_url(entry, pack, back) if st.get("residues") else None}
         many = _destination_count(request, *subj)
         if many > 1:                                        # más de un cliente de destino: primero la vista «Destinos» (nunca una al azar)
-            return {**st, "url": destinations_url(entry, pack, back), "new_url": new_url, "label": "Ver instalaciones", "destinations": many}
+            return {**st, "url": destinations_url(entry, pack, back), "new_url": new_url, "label": "Ver instalaciones", "destinations": many,
+                    "ready": True}                          # abrir el listado siempre se puede; la evaluación sigue a la vista
         return {**st, "url": url, "new_url": new_url}
     except Exception:                                    # noqa: BLE001 — acceso opcional
         return None
@@ -176,7 +183,13 @@ def _render(request: Request, entry, pack: str, n: int, *, notice: dict | None =
     if is_owner and state["binding"]["state"] == ib.BOUND and state.get("grouping") \
             and state["package"]["state"] in (ia.PKG_NOT_TRANSFERRED, ia.PKG_NOT_ACCESSIBLE, ia.PKG_PARTIAL):
         sources = [ipk.member_source(client_name, m) for m in state["binding"]["ref"]["members"]]
-    action = install_action(request, entry, pack) if is_owner and state["binding"]["state"] == ib.BOUND else None
+    action = None
+    if is_owner and state["binding"]["state"] == ib.BOUND:
+        flow_svc.note_supplies(_memo(request), state["supplies"])          # el botón evalúa los MISMOS paquetes que muestran las filas
+        action = install_action(request, entry, pack) or {
+            "state": "unavailable", "ready": False, "label": flow_svc.CATALOG_ACTIONS["unavailable"], "url": None, "iid": None,
+            "evaluation": {"ready": False, "tone": "parcial", "badge": "No disponible", "code": "EVALUATION_FAILED",
+                           "text": "No se pudo evaluar si este modelo se puede instalar. Volvé a intentarlo."}}
     return templates.TemplateResponse(
         request=request, name="partials/catalog_installation.html",
         context={"s": state, "flow": entry.entry_id, "pack": pack, "n": n, "client": client_name, "model": model, "inst_action": action,
@@ -359,17 +372,14 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
                 # Un enlace sin iid (p. ej. un «Instalar» viejo) recupera primero la instalación que el Hub ya referenció para este modelo;
                 # si el servicio no responde se conserva esa referencia (sin listar ni ofrecer crear).
                 gone = flow_svc.abandoned(client_name, model)          # abandonadas: solo historial
-                for kid in [k for k in flow_svc.remembered(client_name, model) if k not in gone][:3]:
-                    known_iid = kid
-                    try:
-                        got = flow_svc.view(vh_client, kid, memo=_memo(request))
-                    except flow_svc.FlowError as exc:
-                        if flow_svc.held_on_read(exc):
-                            held = {"iid": kid, "code": exc.code, "status": exc.status}
-                        raise
-                    if (got.get("supply") or {}).get("supply") in allowed:
-                        v = got
-                        break
+                try:
+                    v, _missing = flow_svc.recover(vh_client, [k for k in flow_svc.remembered(client_name, model) if k not in gone], allowed,
+                                                   memo=_memo(request))
+                except flow_svc.FlowError as exc:
+                    known_iid = getattr(exc, "iid", None) or ""
+                    if known_iid and flow_svc.held_on_read(exc):
+                        held = {"iid": known_iid, "code": exc.code, "status": exc.status}
+                    raise
             if v is None and package and not new_base:
                 existing = [e for e in flow_svc.installations(vh_client, {package["supply_id"]: package}, memo=_memo(request))
                             if e["installation_id"] not in flow_svc.abandoned(client_name, model)]
@@ -573,7 +583,7 @@ def _destinations_render(request: Request, entry, pack: str) -> HTMLResponse:
     groups = flow_svc.destination_groups(past)
     if not groups and not block:                                     # sin instalaciones (p. ej. se eliminó la última): vuelve al Catálogo
         return RedirectResponse(_catalog_url(entry, pack, back), status_code=303)
-    if len(groups) == 1 and not block:                               # un único destino: su instalación, sin un paso intermedio
+    if len(groups) == 1 and not block and groups[0]["latest"]["state"] != "unavailable":                               # un único destino: su instalación, sin un paso intermedio
         q = {"flow": entry.entry_id, "pack": pack, "iid": groups[0]["latest"]["iid"], **({"back": back} if back else {})}
         return RedirectResponse("/catalog/flow/installation/page?" + urlencode(q), status_code=303)
     from webapp.routers.governed_updates import _shell
@@ -588,7 +598,8 @@ def _destinations_render(request: Request, entry, pack: str) -> HTMLResponse:
         context={**_shell(request, auth_service.session_user(request), pack),
                  "model_title": title if title and title != ap.NO_TERMINAL_TITLE else None,
                  "flow": entry.entry_id, "pack": pack, "n": 1, "client": client_name, "model": model, "v": None, "foreign": False, "stage": {},
-                 "origin_url": back, "destinations": groups, "block": block, "new_url": act.get("new_url"),
+                 "origin_url": back, "destinations": groups, "block": block,
+                 "new_url": act.get("new_url") or (act.get("url") if act.get("state") == "none" and act.get("ready") else None),
                  "unknown_destination": flow_svc.UNKNOWN_DESTINATION,
                  "page_url_base": "/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, **({"back": back} if back else {})})})
     resp.headers["Cache-Control"] = "no-store"

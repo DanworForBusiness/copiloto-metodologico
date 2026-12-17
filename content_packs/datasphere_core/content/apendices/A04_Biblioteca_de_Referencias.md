@@ -13,6 +13,10 @@ scope: |
   marco metodológico de los módulos principales: lo complementa ofreciendo la
   fuente o artefacto más relevante.
 intent_assets:
+  - keywords: ["aprovisionamiento BDC", "provisionar BDC", "aprovisionar BDC", "desplegar BDC", "instalar BDC", "instalar SAP Business Data Cloud"]
+    description: "Guia de aprovisionamiento BDC"
+    action_roots: ["aprovision", "provision", "despleg", "desplieg", "instal"]
+    asset: "https://danwor.sharepoint.com/:w:/s/PrcticaAnalytics/cQoDEExbxj4DS6ebAR2C1f-tEgUDtmkxztN-UuurOKMH2lYVNg"
   - keywords: ["documentación datasphere", "sap datasphere help", "help datasphere", "documentacion oficial datasphere", "sap help datasphere"]
     description: "SAP Help oficial de SAP Datasphere"
     asset: "https://help.sap.com/docs/SAP_DATASPHERE?locale=en-US"
@@ -325,10 +329,11 @@ key_topics:
 - ▶️ Video Tutorials | [Link](https://help.sap.com/docs/SAP_DATASPHERE/55b34306f32145359e499c4492fc65eb/9ef88a8d4cd1479cb1272ae0de1eada0.html?locale=en-US&version=LATEST)
 
 ## {dw-black}Colección {dw-gold}How-To
-{{section_meta: keywords="how-to, guía paso a paso, procedimiento danwor, configurar datasphere, instalar bw bridge, conectar s4hana, cloud connector, importar odp, particionar tablas remotas, task chains, transportar datasphere, transportar bw bridge, catalogo sql, conectar sac, conectar power bi, business content, openid, github copilot eclipse, email notifications"}}
+{{section_meta: keywords="how-to, guía paso a paso, procedimiento danwor, configurar datasphere, instalar bw bridge, conectar s4hana, cloud connector, importar odp, particionar tablas remotas, task chains, transportar datasphere, transportar bw bridge, catalogo sql, conectar sac, conectar power bi, business content, openid, github copilot eclipse, email notifications, aprovisionamiento BDC, provisionar BDC, aprovisionar BDC, desplegar BDC, instalar BDC, instalar SAP Business Data Cloud"}}
 {{subtitle: no-gap}}
 >Nos retroalimentamos para crecer.
 
+- Guia de aprovisionamiento BDC | [Link](https://danwor.sharepoint.com/:w:/s/PrcticaAnalytics/cQoDEExbxj4DS6ebAR2C1f-tEgUDtmkxztN-UuurOKMH2lYVNg)
 - Instalar y configurar BW Bridge en Datasphere | [Link](https://danwor.sharepoint.com/:w:/s/PrcticaAnalytics/EXRXdwKimLpPvca1zZYKH6sBN3sPyNY9iMi0GOJ6PX2zow?e=dMIGFe)
 - Conectar Datasphere con S/4HANA | [Link](https://danwor.sharepoint.com/:w:/s/PrcticaAnalytics/Eb85pQsL465BuhrEj4AmpgkBPzcdEQQ7cirBq92AtaK6Ag?e=ILNdwQ)
 - Configurar Datasphere con Cloud Connector | [RISE](https://danwor.sharepoint.com/:w:/s/PrcticaAnalytics/IQDH0QR69h6MS4nI0CC5z4ijAf9TsJHXhMCRwZkXMs1owV4?e=dxEHcJ) | [On-Prem](https://danwor.sharepoint.com/:w:/s/PrcticaAnalytics/IQC-LogGAQl0QqNKEFlTuifFAayzvRQGu3dsi80C-DgEdew?e=n5idZP)

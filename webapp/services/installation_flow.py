@@ -51,6 +51,8 @@ BLOCKS = {
     "INVALID_CONNECTION": "La conexión al tenant de destino está incompleta o no es válida.",
     "SPACE_NOT_RESOLVED": "Falta el Space de destino.",
     "SPACE_NOT_AUTHORIZED": "El Space indicado no está autorizado para este destino.",
+    "INSTALLATION_NOT_FOUND": "El servicio no tiene esta instalación para la organización de la credencial vigente: puede ser de otra organización o "
+                              "haberse dado de baja. No impide preparar una nueva; si ya no la necesitás, podés eliminarla del Catálogo.",
     "SUPPLY_NOT_FOUND": "El paquete no figura entre los recibidos por la organización.",
     "ALREADY_EXECUTED": "Esta instalación ya se ejecutó. Para continuar, usá la reanudación si corresponde.",
     "APPROVAL_MISSING_OR_INVALID": "El plan no tiene una aprobación vigente.",
@@ -198,11 +200,25 @@ def view(client: vh.InstallationClient, iid: str, *, memo: dict | None = None) -
     return out
 
 
+def _supplies_failure(status: int | None) -> FlowError:
+    return FlowError("SUPPLIES_UNCERTAIN", "No se pudo confirmar que el servicio de instalación haya recibido el paquete; no se crea la "
+                                           "instalación. Volvé a intentarlo cuando el servicio responda.", status=status)
+
+
+def note_supplies(memo: dict, listing: dict | None) -> None:
+    """Deja en ``memo`` los paquetes YA leídos en esta solicitud (también su falla): el panel y la acción evalúan la MISMA lectura."""
+    if listing is not None and "supplies" not in memo:
+        memo["supplies"] = ({s["supply_id"] for s in listing["supplies"]} if listing["state"] == "ACCESSIBLE"
+                            else _supplies_failure(listing.get("http_status")))
+
+
 def received(client: vh.InstallationClient, sid: str, *, memo: dict | None = None) -> None:
     """El paquete ``sid`` figura en ``GET /supplies`` de la organización de la clave. Fail-closed: si no figura, o la lectura falla, no se crea
     (una creación sobre un paquete no recibido solo puede fallar en el servicio y no aporta nada). UNA lectura por solicitud (``memo``)."""
     if memo is not None and "supplies" in memo:
         listed = memo["supplies"]
+        if isinstance(listed, FlowError):
+            raise listed
     else:
         t0 = time.monotonic()
         try:
@@ -210,8 +226,7 @@ def received(client: vh.InstallationClient, sid: str, *, memo: dict | None = Non
         except vh.VanHausError as exc:
             _log.warning("installation_flow failure at=GET /supplies elapsed_ms=%d http=%s code=%s service_code=%s",
                          round((time.monotonic() - t0) * 1000), exc.http_status, exc.code, exc.service_code)
-            raise FlowError("SUPPLIES_UNCERTAIN", "No se pudo confirmar que el servicio de instalación haya recibido el paquete; no se crea la "
-                                                  "instalación. Volvé a intentarlo cuando el servicio responda.", status=exc.http_status) from None
+            raise _supplies_failure(exc.http_status) from None
         if memo is not None:
             memo["supplies"] = listed
     if sid not in listed:
@@ -239,6 +254,57 @@ def unavailable(exc: FlowError) -> bool:
     return exc.code in UNAVAILABLE_CODES or exc.status is None or exc.status >= 500
 
 
+def absent(exc: FlowError) -> bool:
+    """El servicio RESPONDIÓ que esta instalación no existe para la organización de la credencial vigente (dada de baja o de otra organización).
+    Exige el código del servicio: un 404 sin código (ruta, proxy) no acredita ausencia."""
+    return exc.status == 404 and exc.code == "INSTALLATION_NOT_FOUND"
+
+
+def _rows(client: vh.InstallationClient, memo: dict | None = None) -> list[dict]:
+    """``GET /installations`` de la organización: UNA lectura por solicitud (``memo``, también su falla)."""
+    if memo is not None and "rows" in memo:
+        if isinstance(memo["rows"], FlowError):
+            raise memo["rows"]
+        return memo["rows"]
+    try:
+        out = _call(client, "GET", "/installations").get("installations") or []
+    except FlowError as exc:
+        if memo is not None:
+            memo["rows"] = exc
+        raise
+    if memo is not None:
+        memo["rows"] = out
+    return out
+
+
+def recover(client: vh.InstallationClient, known: list[str], allowed: dict[str, dict], *, memo: dict | None = None) -> tuple[dict | None, list[str]]:
+    """La instalación referenciada más reciente del alcance vigente y las referencias AUSENTES del servicio que se saltearon.
+
+    Una referencia ausente (p. ej. de la organización anterior, tras cambiar la credencial) no es una falla: se saltea, y las siguientes solo se
+    leen si el listado de la organización las trae. Cualquier otra falla se propaga con su iid (``exc.iid``): ante la duda nunca se ofrece crear."""
+    missing, listed, read = [], None, 0
+    for iid in known:
+        if listed is not None and iid not in listed:
+            missing.append(iid)
+            continue
+        if read == 3:
+            break
+        try:
+            got = view(client, iid, memo=memo)
+        except FlowError as exc:
+            if not absent(exc):
+                exc.iid = iid
+                raise
+            missing.append(iid)
+            if listed is None:
+                listed = {r.get("installation_id") for r in _rows(client, memo)}
+            continue
+        read += 1
+        if (got.get("supply") or {}).get("supply") in allowed:
+            return got, missing
+    return None, missing
+
+
 def _utc(value):
     from datetime import datetime, timezone
     try:
@@ -260,7 +326,7 @@ def installations(client: vh.InstallationClient, allowed: dict[str, dict], limit
             raise got
         return got
     try:
-        out = _installations(client, allowed, limit)
+        out = _installations(client, allowed, limit, memo)
     except FlowError as exc:
         if memo is not None:
             memo["installations"] = exc
@@ -270,8 +336,8 @@ def installations(client: vh.InstallationClient, allowed: dict[str, dict], limit
     return out
 
 
-def _installations(client: vh.InstallationClient, allowed: dict[str, dict], limit: int) -> list[dict]:
-    rows = _call(client, "GET", "/installations").get("installations") or []
+def _installations(client: vh.InstallationClient, allowed: dict[str, dict], limit: int, memo: dict | None = None) -> list[dict]:
+    rows = _rows(client, memo)
     # Las eliminadas del Hub siguen en el listado del servicio: se descartan ANTES de leerlas (no agotan el tope ni vuelven incierto el listado).
     gone = set().union(*(p.get("deleted") or () for p in allowed.values()))
     rows = [r for r in rows if r.get("installation_id") not in gone]
@@ -331,6 +397,7 @@ def act(client: vh.InstallationClient, allowed: dict[str, dict], action: str, fo
         finally:
             if memo is not None:                                    # intento de creación (incluso incierto): el listado previo ya no vale
                 memo.pop("installations", None)
+                memo.pop("rows", None)
     iid = form.get("iid") or ""
     current = view(client, iid, memo=memo)                          # gobierno del Hub en CADA paso: el paquete debe ser del alcance aprobado
     if (current.get("supply") or {}).get("supply") not in allowed:
@@ -955,18 +1022,14 @@ def lifecycle(client: vh.InstallationClient, v: dict) -> str:
 
 def catalog_state(client: vh.InstallationClient | None, client_name: str, model: str, allowed: dict[str, dict], *, memo: dict | None = None) -> dict:
     """Estado de la instalación de ESTE modelo para la acción del catálogo y la sección 06. Ante una consulta fallida conserva la referencia
-    conocida y queda «no disponible»: nunca vuelve a ofrecer crear."""
+    conocida y queda «no disponible»: nunca vuelve a ofrecer crear. Una referencia que el servicio declara inexistente para la organización
+    vigente no es una consulta fallida: no bloquea (``residues`` = hay referencias así)."""
     if client is None or not allowed:
         return {"state": "none", "label": CATALOG_ACTIONS["none"], "iid": None}
     gone = abandoned(client_name, model) | deleted(client_name, model)
     known = [k for k in remembered(client_name, model) if k not in gone]   # abandonadas: solo historial, nunca se retoman solas
-    v = None
     try:
-        for iid in known[:3]:                                          # la más reciente del alcance aprobado vigente
-            got = view(client, iid, memo=memo)
-            if (got.get("supply") or {}).get("supply") in allowed:
-                v = got
-                break
+        v, missing = recover(client, known, allowed, memo=memo)        # la más reciente del alcance aprobado vigente
         if v is None:
             rows = installations(client, allowed, memo=memo)
             for r in rows:
@@ -974,12 +1037,44 @@ def catalog_state(client: vh.InstallationClient | None, client_name: str, model:
             rows = [r for r in rows if r["installation_id"] not in gone]
             v = view(client, rows[0]["installation_id"], memo=memo) if rows else None
     except FlowError as exc:
-        iid = known[0] if known else None
-        return {"state": "unavailable", "label": CATALOG_ACTIONS["unavailable"], "iid": iid, "code": exc.code}
+        return {"state": "unavailable", "label": CATALOG_ACTIONS["unavailable"], "iid": getattr(exc, "iid", None), "code": exc.code, "text": str(exc)}
     if v is None:
-        return {"state": "none", "label": CATALOG_ACTIONS["none"], "iid": None}
+        return {"state": "none", "label": CATALOG_ACTIONS["none"], "iid": None, "residues": bool(missing)}
     state = lifecycle(client, v)
     return {"state": state, "label": CATALOG_ACTIONS[state], "iid": v["installation_id"], "space": (v.get("destination") or {}).get("space")}
+
+
+# Evaluación ÚNICA de la acción (encabezado del flujo y sección 06): si se puede abrir y, si no, por qué y qué hacer. Preparar un plan exige
+# alcance, paquete recibido y una lectura cierta de las instalaciones existentes; NO exige un plan previo ni saldo (eso se exige al ejecutar).
+_IN_COURSE = {"preparing": ("parcial", "En preparación", "Hay una instalación en preparación: continuala para completar y aprobar su plan."),
+              "running": ("parcial", "En ejecución", "Hay una instalación en ejecución."),
+              "paused": ("parcial", "En pausa", "Hay una instalación en pausa: podés reanudarla."),
+              "completed": ("plena", "Completada", "La última instalación de este modelo se completó. Podés iniciar otra con «Nueva instalación»."),
+              "attention": ("parcial", "Requiere revisión", "La última instalación no se completó: revisala antes de iniciar otra.")}
+
+
+def evaluation(st: dict, client: vh.InstallationClient | None, allowed: dict[str, dict], entry_id: str, *, memo: dict | None = None) -> dict:
+    """``{ready, tone, badge, text, code}`` para el estado ``st`` de ``catalog_state``. Nunca lanza."""
+    def out(ready, tone, badge, text, code=None):
+        return {"ready": ready, "tone": tone, "badge": badge, "text": text, "code": code}
+    if st["state"] == "unavailable":
+        return out(False, "parcial", "No disponible", "No pudimos confirmar si ya hay una instalación de este modelo, y hasta confirmarlo no se "
+                   f"ofrece crear otra. {st.get('text') or ''}".strip(), st.get("code"))
+    if st["state"] != "none":
+        return out(True, *_IN_COURSE[st["state"]])
+    if client is None:
+        return out(False, "neutra", "No configurada", "El Hub no tiene configurado el servicio de instalación.", "NOT_CONFIGURED")
+    if not allowed:
+        return out(False, "neutra", "Falta transferir", "El alcance vigente no tiene una transferencia autorizada: usá «Transferir paquete».", "NOT_TRANSFERRED")
+    pkg = package_for(allowed, entry_id)
+    if pkg is None:
+        return out(False, "parcial", "Sin paquete", "El alcance vigente no incluye un paquete de este modelo: usá «Cambiar paquete».", "PACKAGE_NOT_IN_SCOPE")
+    try:
+        received(client, pkg["supply_id"], memo=memo)
+    except FlowError as exc:
+        return out(False, "parcial", "No disponible", str(exc), exc.code)
+    return out(True, "plena", "Lista para preparar", "Podés preparar el plan de instalación. Prepararlo no modifica el destino ni consume unidades; "
+                                                     "ejecutarlo exige aprobar ese plan y tener una unidad disponible.")
 
 
 def history(client: vh.InstallationClient, client_name: str, model: str, allowed: dict[str, dict], current: str | None, *,

@@ -657,7 +657,40 @@ def _is_troubleshooting_asset(asset: dict) -> bool:
     return any(term in text for term in terms)
 
 
+def _asset_action_roots(asset: dict) -> tuple[str, ...]:
+    """Raices de la accion que un recurso declara resolver (`action_roots`,
+    opcional en `intent_assets`). Sirve para una guia operativa sobre un tema
+    amplio (ej. aprovisionar BDC): sin esto, compartir el tema alcanza para
+    ofrecerla ante preguntas conceptuales ("que es BDC")."""
+    return tuple(root for root in (_norm(str(r or "")) for r in asset.get("action_roots") or []) if root)
+
+
+def _asks_declared_action(question: str, roots: tuple[str, ...]) -> bool:
+    return any(tok.startswith(roots) for tok in _significant_tokens(question))
+
+
+def _asset_resolves_declared_action(question: str, asset: dict) -> bool:
+    """La pregunta pide la accion declarada Y todo su objeto esta cubierto por
+    el recurso ("instalar SAP Business Data Cloud"), no solo una parte."""
+    roots = _asset_action_roots(asset)
+    if not roots or not _asks_declared_action(question, roots):
+        return False
+    objects = {
+        tok for tok in _query_object_tokens(question)
+        if not tok.startswith(roots)
+        and not _routing_token_variants({tok}) & _ASSET_GENERIC_TOKENS  # "pasos", "guias"
+    }
+    candidate = _significant_tokens(" ".join([
+        str(asset.get("description") or ""), " ".join(asset.get("keywords") or []),
+    ]))
+    return bool(objects) and objects <= candidate
+
+
 def _should_skip_asset_for_question(question: str, asset: dict) -> bool:
+    action_roots = _asset_action_roots(asset)
+    if action_roots and not _asks_declared_action(question, action_roots):
+        return True
+
     # En preguntas de naming, un asset solo debe competir si tambien trata
     # convenciones/nomenclatura. Evita que un recurso operativo gane solo por
     # compartir el artefacto (ej. Replication Flow) cuando la pregunta es como
@@ -691,6 +724,9 @@ def _score_asset_candidate(question: str, asset: dict) -> int:
         score += 18 * len(matching_axes)
     if conflicting_axes:
         score -= 18
+    if _asset_resolves_declared_action(question, asset):
+        # Misma senal que un keyword curado exacto: accion y objeto coinciden.
+        score += 36
 
     datasphere_domain_counted = False
     for kw in keywords:

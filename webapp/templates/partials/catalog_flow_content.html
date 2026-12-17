@@ -25,9 +25,7 @@
     {{ assessment_action(ah) }}
     {# Informe de Cliente (consolidado V1): `.support-link` hermano del assessment del flujo; carga en el MISMO slot y su "← Volver" regresa a este flujo. #}
     <a class="support-link" href="#" role="button" hx-get="/catalog/client/assessment?flow={{ entry_id|urlencode }}&pack={{ pack|urlencode }}" hx-target="#catalog-detail-slot" hx-swap="innerHTML" @click.prevent>Ver Informe de Cliente<span>↗</span></a>
-    {# Acceso directo a Instalación (APP_OWNER, cuando la sección 06 ya habilita instalar): MISMO `.support-link` que «Ver Assessment» / «Ver Informe de Cliente», en todos sus estados. #}
-    {% set ia_ = install_action or ({"url": install_url, "label": "Instalar", "state": "none"} if install_url else none) %}
-    {% if ia_ %}<a class="support-link" href="{{ ia_.url }}" data-installation-quick="{{ ia_.state }}"{% if ia_.state == 'unavailable' %} title="No se pudo consultar el estado de la instalación. Abrila para reintentar."{% endif %}>{{ ia_.label }}<span>↗</span></a>{% endif %}
+    {% include "partials/catalog_installation_quick.html" %}
   </div>
 </div>
 <section class="module-hero">

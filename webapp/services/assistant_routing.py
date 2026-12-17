@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 from core.prompts import get_out_of_scope_redirect
 from core.routing_scorers import (
+    _asset_resolves_declared_action,
     _display_heading,
     _find_cross_module_asset,
     _find_cross_module_section,
@@ -611,6 +612,15 @@ _GENERAL_EXPLAIN = (
     "inventario ni repitas el 'no tenemos' del catálogo — eso ya lo vio."
 )
 
+# "Explicame vos" sobre una guía externa que resuelve la acción pedida: el modelo
+# solo conoce su título y su enlace, así que no puede contar qué dice.
+_UNREAD_RESOURCE_EXPLAIN = (
+    "El usuario YA recibió el enlace a la guía interna «{title}» ({url}). De esa guía solo "
+    "conocés el título y el enlace: NO leíste su contenido. No le atribuyas pasos, requisitos "
+    "ni recomendaciones, ni digas qué incluye; remití a la guía para el procedimiento. Si "
+    "agregás orientación general del producto, aclará que no proviene de la guía."
+)
+
 # Directiva análoga a _GENERAL_EXPLAIN pero para cuando NO hubo ningún match
 # local en absoluto (route() -> None, ver AssistantRoutingService.
 # no_local_evidence_explain): el usuario ya vio la respuesta grounded al
@@ -1020,10 +1030,17 @@ class AssistantRoutingService:
         local_asset = _find_matching_asset(
             question, str(document.summary.path), source, allow_strong=True,
         )
-        cross_asset = None if local_asset else _find_cross_module_asset(
-            question, stem, allow_strong=True, pack_name=pack_name,
-        )
-        asset = local_asset or cross_asset
+        # Un recurso local no tapa al de otro módulo que declara resolver justo la
+        # acción pedida (`action_roots`): "instalar SAP Business Data Cloud" desde
+        # Seguridad no es el template de roles.
+        cross_asset = None
+        if not local_asset or not _asset_resolves_declared_action(question, local_asset):
+            cross_asset = _find_cross_module_asset(
+                question, stem, allow_strong=True, pack_name=pack_name,
+            )
+        if local_asset and cross_asset and not _asset_resolves_declared_action(question, cross_asset):
+            cross_asset = None
+        asset = cross_asset or local_asset
         cross_section = None
         # Un local match DÉBIL no debe tapar un cross-module mucho más fuerte
         # (forensic: "Configuración de Espacios"=18 por compartir con "conexión"
@@ -1078,7 +1095,7 @@ class AssistantRoutingService:
             # Así "qué es X", "X vs Y" o "cómo nombro/qué prefijo" abren la sección
             # metodológica en vez de un recurso tangencial; las how-to ("cómo
             # conecto/configuro/creo") siguen liderando con el recurso.
-            has_intent = _is_asset_seeking_query(question)
+            has_intent = _is_asset_seeking_query(question) or _asset_resolves_declared_action(question, asset)
             asset_is_related = (
                 _is_conceptual_asset_question(question)
                 and not _asset_covers_question_axes(question, asset)
@@ -1157,8 +1174,12 @@ class AssistantRoutingService:
             message = f"Encontré un recurso curado{location}: **{linked}**."
             if section:
                 message += " También hay una sección metodológica relacionada."
+            explain_prompt = ""
+            if asset_action and is_external_url(asset_action.url) and _asset_resolves_declared_action(question, asset):
+                explain_prompt = _UNREAD_RESOURCE_EXPLAIN.format(title=asset_label, url=asset_action.url)
             return AssistantRoute(
-                message, tuple(actions), question, explain_module, explain_heading, references=refs.tuple(),
+                message, tuple(actions), question, explain_module, explain_heading,
+                explain_prompt=explain_prompt, references=refs.tuple(),
             )
 
         if local_section:
