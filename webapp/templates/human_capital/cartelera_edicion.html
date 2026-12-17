@@ -21,7 +21,7 @@
   {% call platform_topbar(current_workspace, available_workspaces, current_workspace.home_url, _identity_html, "Menú") %}{% endcall %}
 
   <main id="content" class="module-content">
-    <script type="application/json" id="ct-boot">{{ {'revision': edition.revision, 'month': edition.id, 'label': month_name, 'page': canvas_page, 'layout': editor_mode == 'ordenar', 'back': back_to_portal} | tojson }}</script>
+    <script type="application/json" id="ct-boot">{{ {'revision': edition.revision, 'month': edition.id, 'label': month_name, 'page': canvas_page, 'layout': editor_mode == 'ordenar', 'back': back_to_portal, 'mail_cover': svc.mail_cover_ref(edition.mail_cover)} | tojson }}</script>
     <div id="hc-cartelera-panel" class="ct-ws" x-data="carteleraEditor(JSON.parse(document.getElementById('ct-boot').textContent))" x-init="boot()"
          @beforeunload.window="if (dirty) { $event.preventDefault(); $event.returnValue = true }"
          @keydown.window.ctrl.s.prevent="save()" @keydown.window.meta.s.prevent="save()">
@@ -82,7 +82,7 @@
               {% else %}<p class="field-hint">Borrador: solo la ve Capital Humano.</p>{% endif %}
               <p class="field-hint" x-show="dirty" x-cloak>Tus cambios sin guardar se guardan antes de publicar o programar.</p>
               <form method="post" action="/cchh/cartelera/ediciones/{{ edition.id }}/estado" x-ref="stateForm" class="cartelera-publish">
-                <input type="hidden" name="action" x-ref="stateAction"><input type="hidden" name="revision" :value="revision">
+                <input type="hidden" name="action" x-ref="stateAction"><input type="hidden" name="revision" :value="revision"><input type="hidden" name="mail_cover" x-ref="mailCoverInput">
                 {% if state != 'published' %}
                 <button type="button" class="btn-primary" @click="stateAction('publish')">Publicar ahora</button>
                 <div class="cartelera-publish__schedule">
@@ -94,7 +94,7 @@
                 {% if state == 'scheduled' %}<button type="button" class="btn-secondary" @click="stateAction('unschedule')">Cancelar programación</button>{% endif %}
                 {% if state == 'published' %}<button type="button" class="btn-secondary" @click="stateAction('withdraw')">Retirar del portal</button>{% endif %}
               </form>
-              <p class="cartelera-pending cartelera-pending--inline cartelera-publish__mail">Aviso por correo al publicarse · envío real en validación</p>
+              <p class="field-hint cartelera-publish__mail">{% if state == 'published' %}Correo enviado con la portada confirmada al publicarse.{% elif state == 'scheduled' %}Al publicarse se envía el correo con la portada confirmada.{% else %}Al publicar o programar confirmás la portada del correo: es todo su contenido.{% endif %}</p>
               {% if state in ('draft', 'withdrawn') %}
               <div class="cartelera-publish__danger"><button type="button" class="table-action-btn table-action-btn--text table-action-btn--danger" @click="stateAction('delete')">{{ icon('trash') }} Eliminar edición</button></div>
               {% endif %}
@@ -130,6 +130,26 @@
         </div>
         <div class="dw-confirm__actions"><button type="button" class="btn-secondary" @click="$refs.picker.close()">Cancelar</button></div>
       </dialog>
+      {# Portada del CORREO: se ratifica, reemplaza o sube en el mismo paso de «Publicar ahora» / «Programar» (anatomía de `.dw-confirm`; carga =
+         `uploadImage`, el servicio multimedia de siempre). La vista previa es el correo real (`…/correo`), con la imagen en su proporción. #}
+      <dialog class="dw-confirm cartelera-mailcover" x-ref="mailDlg" @close="closeMailCover()" aria-labelledby="ct-mail-title">
+        <div class="dw-confirm__body">
+          <h2 class="dw-confirm__title" id="ct-mail-title" x-text="mail && mail.action === 'schedule' ? 'Programar · portada del correo' : 'Publicar · portada del correo'"></h2>
+          <p class="dw-confirm__msg" x-text="mail && mail.note"></p>
+          <p class="field-hint cartelera-mailcover__meta"><strong>Asunto:</strong> Danwor | Novedades de Cartelera Virtual · <span x-text="mail && mail.cover ? 'el correo es solo esta imagen y abre la edición en la Cartelera.' : 'el correo es solo la portada: subí la pieza terminada (JPG, PNG o WebP).'"></span></p>
+          <div class="cartelera-mailcover__stage">
+            <iframe class="cartelera-mailcover__frame" x-ref="mailFrame" x-show="mail && mail.cover && !mail.busy" title="Vista previa del correo" @load="fitMailFrame()"></iframe>
+            <button type="button" class="cartelera-mailcover__empty" x-show="mail && !mail.cover && !mail.busy" @click="pickMailCover()">Subir la portada del correo</button>
+            <p class="field-hint cartelera-mailcover__busy" x-show="mail && mail.busy" x-cloak>Subiendo imagen…</p>
+          </div>
+          <p class="feedback-error" x-show="mail && mail.err" x-cloak x-text="mail && mail.err"></p>
+        </div>
+        <div class="dw-confirm__actions">
+          <button type="button" class="btn-secondary" @click="$refs.mailDlg.close()">Cancelar</button>
+          <button type="button" class="btn-secondary" x-show="mail && mail.cover" @click="pickMailCover()" :disabled="mail && mail.busy">Reemplazar imagen</button>
+          <button type="button" class="btn-primary" @click="confirmMailCover()" :disabled="!mail || !mail.cover || mail.busy" x-text="mail && mail.action === 'schedule' ? 'Confirmar y programar' : 'Confirmar y publicar'"></button>
+        </div>
+      </dialog>
     </div>
   </main>
 </div>
@@ -145,7 +165,7 @@ function carteleraEditor(boot) {
   return {
     revision: boot.revision, month: boot.month, saved: null, dirty: false, saving: false, msg: "", err: "", loading: "Preparando la cartelera…",
     mode: "edit", page: boot.page || "inicio", layout: !!boot.layout, side: !boot.layout && window.innerWidth >= 1280, recovery: null, canvas: null, phase: "load", t: null,
-    projects: null, projLoading: false, projErr: "", projQuery: "", picker: null,
+    projects: null, projLoading: false, projErr: "", projQuery: "", picker: null, mail: null, mailCover: boot.mail_cover || "",
 
     boot() {
       const self = this;
@@ -280,12 +300,59 @@ function carteleraEditor(boot) {
         const when = this.$refs.when && this.$refs.when.value;
         if (!when) { this.err = "Elegí la fecha y hora de publicación."; this.$refs.when.focus(); return; }
         if (new Date(when) <= new Date()) { this.err = "La fecha programada ya pasó: usá «Publicar ahora»."; return; }
+      }
+      let cover = "";
+      if (action === "publish" || action === "schedule") {                           // la confirmación ES el paso de la portada del correo
+        const when = action === "schedule" ? new Date(this.$refs.when.value).toLocaleString("es-AR", { dateStyle: "long", timeStyle: "short" }) : "";
+        cover = await this.openMailCover(action, action === "schedule"
+          ? `La edición de ${label} se publica el ${when} (hora de Buenos Aires) y en ese momento se envía este correo.`
+          : `La edición de ${label} pasa a verse en el portal para todos los colaboradores y se envía este correo.`);
+        if (!cover) return;
       } else if (!(await this.ask(asks[action]))) return;
       if (action !== "delete" && this.dirty && !(await this.save())) return;
       this.dirty = false;
+      this.$refs.mailCoverInput.value = cover;
       this.$refs.stateAction.value = action;
       this.$nextTick(() => this.$refs.stateForm.submit());
     },
+
+    // ── portada del correo (ratificar · reemplazar · subir) ──
+    openMailCover(action, note) {
+      return new Promise(resolve => {
+        this.mail = { action, note, cover: this.mailCover, busy: false, err: "", resolve };
+        this.$refs.mailDlg.showModal();
+        this.showMailPreview();
+      });
+    },
+    showMailPreview() {
+      const m = this.mail; if (!m || !m.cover) return;
+      this.$refs.mailFrame.src = `/cchh/cartelera/ediciones/${this.month}/correo?portada=${encodeURIComponent(m.cover)}`;
+    },
+    fitMailFrame() {
+      const f = this.$refs.mailFrame, doc = f && f.contentDocument; if (!doc || !doc.body) return;
+      const fit = () => { f.style.height = doc.documentElement.scrollHeight + "px"; };
+      fit(); doc.querySelectorAll("img").forEach(i => i.complete || i.addEventListener("load", fit, { once: true }));
+      doc.querySelectorAll("a").forEach(a => a.addEventListener("click", ev => ev.preventDefault()));   // vista previa: el enlace no navega
+    },
+    pickMailCover() {
+      const m = this.mail; if (!m || m.busy) return;
+      const input = document.createElement("input");
+      input.type = "file"; input.accept = "image/jpeg,image/png,image/webp";
+      input.addEventListener("change", async () => {
+        const file = input.files && input.files[0]; if (!file) return;
+        m.busy = true; m.err = "";
+        const res = await this.uploadImage(file);
+        m.busy = false;
+        if (!res || !res.id) { m.err = this.err || "No se pudo subir la imagen."; this.err = ""; return; }
+        m.cover = res.id; this.$nextTick(() => this.showMailPreview());
+      });
+      input.click();
+    },
+    confirmMailCover() {
+      const m = this.mail; if (!m || !m.cover || m.busy) return;
+      this.mailCover = m.cover; this.mail = null; m.resolve(m.cover); this.$refs.mailDlg.close();
+    },
+    closeMailCover() { if (this.mail) { const m = this.mail; this.mail = null; m.resolve(""); } },
 
     // ── selector gobernado de proyectos de Operaciones ──
     openPicker(opts) {

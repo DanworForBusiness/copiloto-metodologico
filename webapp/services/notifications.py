@@ -26,6 +26,7 @@ plantilla + un `emit(...)` en el punto de negocio donde se CONFIRMA el cierre. E
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -92,6 +93,14 @@ class EventSpec:
     # Clave de `data` con la identidad acreditada del destinatario dinámico (solo eventos `requester_to`): el solicitante por defecto; el
     # COLABORADOR ASIGNADO en la solicitud de actualización (acreditado por el padrón, nunca un dato del cliente).
     to_data_key: str = "requester_email"
+    # Imágenes EMBEBIDAS del evento (adjuntos inline `cid:`): función de los datos del evento que devuelve
+    # [{"cid", "name", "mime", "bytes", "width", "height"}]. El correo no depende de permisos ni de enlaces externos para mostrarlas. Si la
+    # función no puede entregar una imagen declarada, el mensaje no se construye (`ContentUnavailable`): nunca sale un correo sin su imagen.
+    inline_images: Callable[[dict], list[dict]] | None = None
+
+
+class ContentUnavailable(RuntimeError):
+    """El contenido obligatorio del correo (p. ej. su imagen embebida) no está disponible al momento de enviarlo."""
 
 
 EVENTS: dict[str, EventSpec] = {
@@ -188,17 +197,31 @@ EVENTS: dict[str, EventSpec] = {
         template="notifications/search_created.html",
         title="Nueva búsqueda de recurso",
     ),
-    # Capital Humano publicó (ahora o por programación) una edición de la Cartelera Virtual; la leen todos los colaboradores. Evento SOLO-To.
-    # La clave es «<mes>:<published_at>»: una publicación efectiva = como mucho un correo, aunque el programador o un reinicio la reprocesen.
+    # Capital Humano publicó (ahora o por programación) una edición de la Cartelera Virtual. Evento SOLO-To con UNA única fuente de
+    # destinatarios (`NOTIFICATIONS_HC_CARTELERA_RECIPIENTS`, sin Cc ni Bcc). El cuerpo es SOLO la portada confirmada (imagen embebida) que
+    # abre la edición; asunto fijo. La clave es «<mes>:<published_at>»: una publicación efectiva = como mucho un correo, aunque el
+    # programador o un reinicio la reprocesen.
     "human_capital.cartelera.published": EventSpec(
         workspace="human-capital",
-        to_setting="NOTIFICATIONS_CARTELERA_RECIPIENTS",
+        to_setting="NOTIFICATIONS_HC_CARTELERA_RECIPIENTS",
         cc_setting="",
-        subject=lambda d: f"Cartelera Virtual | {d.get('label', '')}",
+        subject=lambda d: "Danwor | Novedades de Cartelera Virtual",
         template="notifications/cartelera_published.html",
-        title="Nueva edición de la Cartelera Virtual",
+        title="Danwor | Novedades de Cartelera Virtual",
+        inline_images=lambda d: _cartelera_images(d),
     ),
 }
+
+
+def _cartelera_images(data: dict) -> list[dict]:
+    from webapp.services import cartelera_media                  # diferido: el servicio de correo no depende de la Cartelera para importarse
+    image = cartelera_media.email_image(str(data.get("cover") or ""))
+    if image is None:
+        raise ContentUnavailable("cover_unavailable")
+    return [{"cid": CARTELERA_COVER_CID, **image}]
+
+
+CARTELERA_COVER_CID = "cartelera-portada"
 
 
 # ── configuración ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -451,7 +474,12 @@ def _deliver(path: Path) -> None:
         log.error("notificación %s clave=%s no enviada: %s", record["event"], _short(record["key"]),
                   "configuración incompleta" if missing else f"sin destinatarios principales ({spec.to_setting})")
         return
-    message = build_message(record["event"], record.get("data") or {}, to, cc=cc, hub_base=record.get("hub_base") or "")
+    try:
+        message = build_message(record["event"], record.get("data") or {}, to, cc=cc, hub_base=record.get("hub_base") or "")
+    except ContentUnavailable as exc:
+        _finish(path, record, state="failed", error=str(exc))
+        log.error("notificación %s clave=%s no enviada: contenido obligatorio no disponible (%s)", record["event"], _short(record["key"]), exc)
+        return
     attempts = int(record.get("attempts", 0))
     for inline in range(INLINE_ATTEMPTS):
         if not enabled():
@@ -523,7 +551,8 @@ def _short(key: str) -> str:
 
 
 # ── plantilla ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-def build_message(event: str, data: dict, recipients: list[str], *, cc: list[str] | None = None, hub_base: str = "") -> dict:
+def build_message(event: str, data: dict, recipients: list[str], *, cc: list[str] | None = None, hub_base: str = "",
+                  preview: Callable[[dict], str] | None = None) -> dict:
     """Mensaje Graph (`sendMail`): asunto y cuerpo HTML generados SOLO desde la política y la plantilla del evento; todos los valores dinámicos
     se escapan (la plantilla no acepta HTML del usuario). El remitente lo fija la URL (buzón de configuración), nunca el mensaje.
     Capas: identidad institucional (`INSTITUTIONAL`) → identidad de la vertical (`workspaces.brand_identity(spec.workspace)`) → plantilla del
@@ -532,13 +561,20 @@ def build_message(event: str, data: dict, recipients: list[str], *, cc: list[str
     from webapp.templating import templates
     spec = EVENTS[event]
     brand = dict(INSTITUTIONAL)
-    html = templates.env.get_template(spec.template).render(title=spec.title, d=data, brand=brand,
-                                                             vertical=workspaces.brand_identity(spec.workspace))
+    images = spec.inline_images(data) if spec.inline_images else []
+    # `preview` (vista previa del Hub, nunca un envío): misma plantilla con la imagen servida por el Hub en lugar del adjunto `cid:`.
+    srcs = {img["cid"]: (preview(img) if preview else f"cid:{img['cid']}") for img in images}
+    html = templates.env.get_template(spec.template).render(title=spec.title, d=data, brand=brand, images={i["cid"]: i for i in images},
+                                                             srcs=srcs, vertical=workspaces.brand_identity(spec.workspace))
     message = {"subject": spec.subject(data)[:255],
                "body": {"contentType": "HTML", "content": html},
                "toRecipients": [{"emailAddress": {"address": address}} for address in recipients]}
     if cc:
         message["ccRecipients"] = [{"emailAddress": {"address": address}} for address in cc]
+    if images and not preview:
+        message["attachments"] = [{"@odata.type": "#microsoft.graph.fileAttachment", "name": img["name"], "contentType": img["mime"],
+                                   "contentBytes": base64.b64encode(img["bytes"]).decode("ascii"), "contentId": img["cid"], "isInline": True}
+                                  for img in images]
     return {"message": message}
 
 

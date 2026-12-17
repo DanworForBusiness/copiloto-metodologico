@@ -510,20 +510,37 @@ def preview_edition(month: str, *, title: str, subtitle: str, sections: list[dic
     return {**edition, **_clean_content(title, subtitle, sections, home, edition, about, cover)}
 
 
-def publish_now(month: str, revision: int, actor: str) -> dict:
+# Portada del CORREO de la edición (pieza gráfica terminada que entrega Capital Humano): es TODO el contenido visual del aviso por correo. Se
+# confirma (ratifica o reemplaza) en el mismo paso de «Publicar ahora» / «Programar». Es independiente de la imagen del banner del portal
+# (`cover_image`): misma carga y mismo servicio multimedia, otro uso. Sin portada confirmada no se publica ni se programa.
+def mail_cover_ref(value) -> str:
+    """Imagen válida para la portada del correo: existe en el servicio multimedia y es editorial de Novedades (la misma carga de Gestión)."""
+    mid = media_ref(value)
+    return mid if mid and (media.meta(mid) or {}).get("scope") == "novedades" else ""
+
+
+def _confirmed_mail_cover(edition: dict, mail_cover: str | None, verb: str) -> str:
+    cover = mail_cover_ref(edition.get("mail_cover") if mail_cover is None else mail_cover)
+    if not cover:
+        raise CarteleraValidationError(f"Confirmá la portada del correo antes de {verb}.")
+    return cover
+
+
+def publish_now(month: str, revision: int, actor: str, mail_cover: str | None = None) -> dict:
     edition = get_edition(month)
     if edition is None:
         raise repo.CarteleraNotFoundError(month)
     if not (edition.get("title") or "").strip():
         raise CarteleraValidationError("Completá el título de portada antes de publicar.")
+    cover = _confirmed_mail_cover(edition, mail_cover, "publicar")
     published_at = repo.now_iso()
-    saved = repo.save("editions", month, {"state": "published", "publish_at": published_at, "published_at": published_at,
+    saved = repo.save("editions", month, {"state": "published", "publish_at": published_at, "published_at": published_at, "mail_cover": cover,
                                           "history": _history(edition, actor, "Publicó la edición")}, expected_revision=revision)
     notify_published(saved)
     return saved
 
 
-def schedule(month: str, revision: int, when_local: str, actor: str) -> dict:
+def schedule(month: str, revision: int, when_local: str, actor: str, mail_cover: str | None = None) -> dict:
     edition = get_edition(month)
     if edition is None:
         raise repo.CarteleraNotFoundError(month)
@@ -532,7 +549,8 @@ def schedule(month: str, revision: int, when_local: str, actor: str) -> dict:
     when = local_input_to_utc(when_local)
     if when <= now_utc():
         raise CarteleraValidationError("La fecha programada ya pasó: usá «Publicar ahora».")
-    return repo.save("editions", month, {"state": "scheduled", "publish_at": when.isoformat(), "published_at": None,
+    cover = _confirmed_mail_cover(edition, mail_cover, "programar")
+    return repo.save("editions", month, {"state": "scheduled", "publish_at": when.isoformat(), "published_at": None, "mail_cover": cover,
                                          "history": _history(edition, actor, f"Programó la publicación para el {fmt_local(when)}")},
                      expected_revision=revision)
 
@@ -589,15 +607,20 @@ def institutional_url(month: str | None = None) -> str:
     return INSTITUTIONAL_URL + (f"?{urlencode({'edicion': month})}" if month else "")
 
 
+def mail_data(edition: dict, cover: str | None = None) -> dict:
+    """Datos del correo de la edición (los mismos para el envío y para su vista previa en Gestión)."""
+    return {"label": month_label(edition["id"]), "cover": cover if cover is not None else (edition.get("mail_cover") or ""),
+            "url": institutional_url(edition["id"])}                                     # danwor.com/cchh/cartelera/?edicion=<mes>
+
+
 def notify_published(edition: dict) -> str:
     """Aviso por correo con el servicio existente (`notifications.emit`): clave «<mes>:<published_at>», nunca dos correos por la misma
-    publicación efectiva. Registra en la edición la clave notificada para que el programador no vuelva a intentarlo."""
+    publicación efectiva. Registra en la edición la clave notificada para que el programador no vuelva a intentarlo. Una edición sin portada
+    del correo (publicada antes de que existiera) no genera correo: el cuerpo es solo esa imagen."""
     from webapp.services import notifications
     key = f"{edition['id']}:{edition.get('published_at') or ''}"
-    result = notifications.emit("human_capital.cartelera.published", key, {
-        "label": month_label(edition["id"]), "headline": edition.get("title") or "",
-        "url": institutional_url(edition["id"]),                                        # danwor.com/cchh/cartelera/?edicion=<mes>
-    })
+    data = mail_data(edition)
+    result = notifications.emit("human_capital.cartelera.published", key, data) if mail_cover_ref(data["cover"]) else "no_cover"
     try:
         repo.save("editions", edition["id"], {"notified_key": key, "notification_result": result}, expected_revision=edition.get("revision", 1))
     except Exception:                                                     # noqa: BLE001 — accesorio: la idempotencia la garantiza la clave
@@ -606,12 +629,12 @@ def notify_published(edition: dict) -> str:
 
 
 def current_edition(now: datetime | None = None) -> dict | None:
-    """La edición visible del mes en curso; si no hay, la última visible anterior; si no, ninguna."""
+    """La edición VIGENTE: la última publicada efectivamente (ahora o por programación), sea del mes que sea. Publicar una nueva reemplaza a
+    la anterior, que pasa al histórico. Empate (misma hora): la de mes más reciente."""
     now = now or now_utc()
     visible = [e for e in list_editions() if is_visible(e, now)]
-    current = month_key(now.astimezone(BUSINESS_TZ).date())
-    past = [e for e in visible if e["id"] <= current]
-    chosen = past[0] if past else (visible[-1] if visible else None)
+    when = lambda e: parse_utc(e.get("published_at") or e.get("publish_at")) or datetime.min.replace(tzinfo=timezone.utc)  # noqa: E731
+    chosen = max(visible, key=lambda e: (when(e), e["id"])) if visible else None
     if chosen:
         chosen["sections"] = normalize_sections(chosen.get("sections"))
     return chosen

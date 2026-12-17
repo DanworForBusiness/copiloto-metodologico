@@ -67,6 +67,7 @@
   "GET /cchh/cartelera/cumpleanos/{birthday_id}/saludo",
   "GET /cchh/cartelera/cumpleanos/{birthday_id}/saludo/lienzo",
   "GET /cchh/cartelera/ediciones/{month}",
+  "GET /cchh/cartelera/ediciones/{month}/correo",
   "GET /cchh/cartelera/ediciones/{month}/lienzo",
   "GET /cchh/cartelera/ediciones/{month}/vista-previa",
   "GET /cchh/cartelera/institucional",
