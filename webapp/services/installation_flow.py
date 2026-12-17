@@ -789,19 +789,77 @@ def _soft(client: vh.InstallationClient, path: str) -> dict | None:
         return None
 
 
-def live(client: vh.InstallationClient, v: dict) -> dict:
-    """Ejecución en curso: avance del servicio + las últimas operaciones de sus eventos (operación, objeto tal como lo informa, estado)."""
+def clock(ms) -> str:
+    """Tiempo transcurrido de un proceso en curso, en segundos enteros (avanza en pantalla sin saltos de formato)."""
+    if not isinstance(ms, (int, float)):
+        return ""
+    s = max(0, int(ms // 1000))
+    h, m, s = s // 3600, s % 3600 // 60, s % 60
+    return f"{h} h {m} min {s} s" if h else f"{m} min {s} s" if m else f"{s} s"
+
+
+def elapsed_ms(v: dict | None) -> int | None:
+    """Milisegundos desde que el servicio inició la operación en curso (``operation.started_at``); sin marca válida, ``None``."""
+    from datetime import datetime, timezone
+    try:
+        at = datetime.fromisoformat(str(((v or {}).get("operation") or {}).get("started_at") or "").replace("Z", "+00:00"))
+        return max(0, int((datetime.now(timezone.utc) - at).total_seconds() * 1000))
+    except (ValueError, TypeError):
+        return None
+
+
+LIVE_STATE_LABEL = {**STATE_LABEL, "PENDING": ("grey", "Pendiente")}       # en curso, lo no hecho está pendiente (no «No intentado»)
+_WORST = ("FAILED", "INDETERMINATE", "INTERRUPTED", "BLOCKED", "UNVERIFIED")
+_DELTA = "_Delta"
+
+
+def _live_artifacts(v: dict, totals: dict, ops: list[dict]) -> list[dict]:
+    """Un renglón por artefacto LÓGICO. Los artefactos y su total de operaciones los declara el servicio al iniciar (la tabla delta cuenta en su
+    tabla); acá solo se cuentan las operaciones informadas y se conserva el peor estado registrado."""
+    suffix = (v.get("destination") or {}).get("suffix")
+    fam = {}
+    for a in (v.get("plan") or {}).get("artifacts") or []:
+        fam[a.get("artefacto")] = fam[f"{a.get('artefacto')}_{suffix}"] = a.get("familia")
+    rows = {k: {"object": k, "family": fam.get(k), "total": n, "done": 0, "worst": None} for k, n in totals.items()}
+    for op in ops:
+        k = op["object"]
+        if not k or op["kind"] == "CREATE_FOLDER":                           # operaciones globales y carpeta: no son de un artefacto
+            continue
+        if k not in rows and k.endswith(_DELTA) and k[:-len(_DELTA)] in rows:
+            k = k[:-len(_DELTA)]
+        r = rows.setdefault(k, {"object": k, "family": fam.get(k), "total": 0, "done": 0, "worst": None})
+        r["done"] += 1
+        if op["state"] in _WORST and not r["worst"]:
+            r["worst"] = op["state"]
+    for r in rows.values():
+        r["state"] = r["worst"] or ("PENDING" if not r["done"] else "SUCCEEDED" if r["total"] and r["done"] >= r["total"] else "RUNNING")
+    return list(rows.values())
+
+
+def live(client: vh.InstallationClient, v: dict, *, view_mode: str = "artifacts", page=1, size=None, base_url: str = "",
+         params: dict | None = None) -> dict:
+    """Ejecución en curso: avance del servicio y, desde los eventos de la operación, el detalle por artefacto o por operación (lo más reciente
+    primero). ``detail`` = hay eventos que mostrar; ``unavailable`` = la lectura falló o el servicio no los conserva (se dice, no se oculta)."""
     op = v.get("operation") or {}
     prog = op.get("progress") or {}
-    ev = _soft(client, f"/installations/{v['installation_id']}/operation/events?since=0") or {}
-    ops = [e for e in ev.get("events") or [] if e.get("kind") == "OPERATION"]
-    recent = [{"label": OP_LABEL.get((e.get("data") or {}).get("operation"), (e.get("data") or {}).get("operation") or ""),
-               "object": (e.get("data") or {}).get("object"), "state": (e.get("data") or {}).get("state")} for e in ops[-6:]][::-1]
-    started = next((e for e in ev.get("events") or [] if e.get("kind") == "EXECUTION_STARTED"), None)
-    done, total = prog.get("done") or 0, prog.get("total") or ((started or {}).get("data") or {}).get("operations") or 0
-    return {"done": done, "total": total, "pct": int(done * 100 / total) if total else 0, "recent": recent,
-            "phase": op.get("phase"), "elapsed": duration(((ev.get("events") or [{}])[-1]).get("t_ms")) if ev.get("events") else "",
-            "attempt": ((started or {}).get("data") or {}).get("attempt")}
+    ev = _soft(client, f"/installations/{v['installation_id']}/operation/events?since=0")
+    events = (ev or {}).get("events") or []
+    ops = []
+    for e in events:
+        if e.get("kind") == "OPERATION":
+            d = e.get("data") or {}
+            ops.append({"kind": d.get("operation"), "object": None if d.get("object") in (None, "", "*") else str(d["object"]), "state": d.get("state"),
+                        **{k: d[k] for k in ("duration_ms", "code", "sap_error") if d.get(k) is not None}})
+    started = next((e.get("data") or {} for e in reversed(events) if e.get("kind") == "EXECUTION_STARTED"), {})
+    totals = started.get("objects") if isinstance(started.get("objects"), dict) else {}
+    done, total = prog.get("done") or 0, prog.get("total") or started.get("operations") or 0
+    artifacts = _live_artifacts(v, totals, ops)
+    mode = "operations" if view_mode == "operations" else "artifacts"
+    pg = _pagination.paginate(artifacts if mode == "artifacts" else ops[::-1], page=page, page_size=size, base_url=base_url,
+                              params={**(params or {}), "view": mode}, page_param="pg", size_param="rows")
+    return {"done": done, "total": total, "pct": min(100, int(done * 100 / total)) if total else 0, "phase": op.get("phase"),
+            "attempt": started.get("attempt"), "detail": bool(artifacts or ops), "unavailable": ev is None or ev.get("source") == "UNAVAILABLE",
+            "artifacts": len(artifacts), "artifacts_done": len([a for a in artifacts if a["state"] == "SUCCEEDED"]), "ops": len(ops), "mode": mode, "page": pg}
 
 
 def result(client: vh.InstallationClient, v: dict, last: dict, *, view_mode: str = "artifacts", page=1, size=None, base_url: str = "",

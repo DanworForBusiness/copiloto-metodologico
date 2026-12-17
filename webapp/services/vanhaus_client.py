@@ -811,6 +811,8 @@ FLOW_ROUTES = (
     ("GET", r"/installations"), ("POST", r"/installations"), ("GET", rf"/installations/{_IID}"),
     *(("POST", rf"/installations/{_IID}/{v}") for v in ("space", "location", "decisions", "approve", "execute", "stop", "inventory", "scope")),
     ("POST", rf"/installations/{_IID}/executions/{_EID}/resume"),
+    # Lecturas de seguimiento: eventos de la operación en curso y detalle de una ejecución terminada (tiempos, espacio, registro de custodia).
+    ("GET", rf"/installations/{_IID}/operation/events\?since=[0-9]{{1,9}}"), ("GET", rf"/installations/{_IID}/executions/{_EID}"),
     # Lectura pública de Spaces (``installation-spaces/v1``): listado del tenant y verificación ESPECÍFICA de UN Space, con la conexión del
     # miembro en el cuerpo. Solo lecturas; en desarrollo las responde el arnés local con datos sintéticos.
     ("POST", r"/spaces"), ("POST", r"/spaces/[A-Za-z0-9_]{1,64}"),

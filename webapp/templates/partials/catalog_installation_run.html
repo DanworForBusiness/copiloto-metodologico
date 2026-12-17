@@ -90,8 +90,12 @@
       <span><span class="catalog-installation__context-k">Momento</span> <strong data-installation-moment="{{ stage.id }}">{% if stage.id == "running" %}Instalando{% elif stage.id == "result" %}Resultado{% elif stage.id == "refused" %}No se inició{% elif stage.id == "acquiring" %}Leyendo el destino{% elif review and S0.ready %}Revisión y aprobación{% elif cur0 %}Paso {{ cur0.n }} de {{ S0.rows|length }} · {{ cur0.title }}{% elif S0.ready %}Listo para revisar el plan{% else %}Recorrido{% endif %}</strong></span>
       {% if v.scope and v.scope.preset %}<span><span class="catalog-installation__context-k">Alcance</span> <strong>{{ scope_label.get(v.scope.preset, "Selección propia") }}</strong></span>{% endif %}
       {% set psha = ((v.plan or {}).inputs or {}).package_sha256 %}{% if psha %}<span title="Huella del paquete con el que se armó esta instalación"><span class="catalog-installation__context-k">Paquete</span> <strong><code>{{ psha[:12] }}</code></strong></span>{% endif %}
+      {#- Tiempo de la operación en curso (instalación o lectura del destino): dato secundario, antes de la pausa; avanza segundo a segundo en pantalla. -#}
       {#- Pausa segura: acción del momento «Instalando», en la propia barra de contexto (ícono, sin ocupar una fila propia). -#}
-      {% if stage.id == "running" and not v.stop_request %}{{ form_open() }}{{ hidden("stop") }}<button type="submit" class="catalog-installation__context-action" title="Pausar instalación" aria-label="Pausar instalación" data-installation-pause><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="3.2" height="14" rx="1"/><rect x="13.8" y="5" width="3.2" height="14" rx="1"/></svg></button></form>{% endif %}
+      {% if stage.id in ("running", "acquiring") %}<div class="catalog-installation__context-live">
+        {% if elapsed_ms is not none %}<span class="catalog-installation__elapsed" role="timer">{{ "Tiempo total" if stage.id == "running" else "Tiempo de lectura" }} <strong data-installation-elapsed="{{ elapsed_ms }}" data-started="{{ v.operation.started_at }}">{{ clock(elapsed_ms) }}</strong></span>{% endif %}
+        {% if stage.id == "running" and not v.stop_request %}{{ form_open() }}{{ hidden("stop") }}<button type="submit" class="catalog-installation__context-action" title="Pausar instalación" aria-label="Pausar instalación" data-installation-pause><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="3.2" height="14" rx="1"/><rect x="13.8" y="5" width="3.2" height="14" rx="1"/></svg></button></form>{% endif %}
+      </div>{% endif %}
       {#- Reanudar: misma barra, mismo control; envía el formulario de reanudación del resultado (que lleva la conexión). -#}
       {% if stage.id == "result" and run and run.resumable and run.x.last is not sameas false %}<button type="submit" form="installation-resume-form" class="catalog-installation__context-action" title="Reanudar instalación" aria-label="Reanudar instalación" data-installation-resume><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.6v12.8a1 1 0 0 0 1.5.86l10.2-6.4a1 1 0 0 0 0-1.72L9.5 4.74A1 1 0 0 0 8 5.6z"/></svg></button>{% endif %}
     </div>
@@ -137,23 +141,34 @@
         {% if op.sap_error or (op.code and op.state != "SUCCEEDED") %}{% set e = op.sap_error or {} %}<span class="catalog-installation__op-note" data-installation-op-error>{% if e.message %}<strong>SAP:</strong> {{ e.message }} {% endif %}<span class="catalog-note__ev">{% if e.http_status %}HTTP {{ e.http_status }} · {% endif %}{{ e.message_code or op.code }}{% if e.correlation_id %} · correlación {{ e.correlation_id }}{% endif %}</span></span>{% endif %}</li>
     {%- endmacro %}
     {% if stage.id == "running" %}{% set op = stage.op %}{% set L = run or {} %}
-      <div hx-get="{{ self_url }}" hx-trigger="every 2s" hx-target="#catalog-installation" hx-swap="outerHTML" data-installation-progress data-installation-running>
-        {#- Seguimiento con los primitivos del Hub: loader `.section-analysis-loading` + barra `.progress` (acento de procesamiento, tokens de tema). -#}
-        <div class="catalog-installation__running" role="status">
-          <p class="section-analysis-loading"><span class="section-analysis-spinner" id="installation-running-spinner" hx-preserve></span><span class="section-analysis-loading-copy"><strong>{{ "Instalando" if op.kind == "EXECUTE" else "Reanudando" }}</strong> · {{ L.done if L else op.progress.done }} de {{ L.total if L else op.progress.total }} operaciones{% if L.elapsed %} · {{ L.elapsed }}{% endif %}</span></p>
-          {% set p_total = (L.total if L else op.progress.total) or 1 %}{% set p_done = (L.done if L else op.progress.done) or 0 %}
-          <div class="progress" role="progressbar" aria-label="Avance de la instalación" aria-valuemin="0" aria-valuemax="{{ p_total }}" aria-valuenow="{{ p_done }}"><span style="width:{{ ((p_done * 100 / p_total)|round(1)) }}%"></span></div>
-          </div>
-        {% if L.recent %}<span class="admin-result-title catalog-installation__group-title">Últimas operaciones</span>
-          <ul class="catalog-installation__ops">{% for r in L.recent %}
-            {%- set sl = STATE.get(r.state, ("grey", r.state)) -%}
-            <li class="catalog-installation__op"><span class="catalog-installation__op-what"><strong>{{ r.label }}</strong> <span class="catalog-note__ev">· {% if r.object and r.object != "*" %}{{ r.object }}{% else %}Operación global{% endif %}</span></span>
-              <span class="catalog-installation__op-state"><span class="dashboard-status-badge dashboard-status-badge--{{ sl[0] }}">{{ sl[1] }}</span></span></li>{% endfor %}</ul>{% endif %}
+      {% set p_total = (L.total if L else op.progress.total) or 0 %}{% set p_done = (L.done if L else op.progress.done) or 0 %}
+      {% set p_pct = ((p_done * 100 / p_total)|round|int) if p_total else 0 %}
+      {#- El sondeo conserva la vista elegida y su página; un clic en las pestañas o el paginador reemplaza al sondeo en vuelo. Con el
+          diálogo de abandono abierto el sondeo espera (si no, lo cerraría al refrescar). -#}
+      <div hx-get="{{ self_url }}{% if L %}&view={{ L.mode }}&pg={{ L.page.page }}{% endif %}" hx-trigger="every 2s [!document.getElementById('installation-abandon-dialog')?.open]" hx-target="#catalog-installation" hx-swap="outerHTML" hx-sync="#catalog-installation:drop" data-installation-progress data-installation-running>
+        {#- El avance es el protagonista: callout «punch» del Hub con el loader y la barra de progreso estándar a todo el ancho. -#}
+        <div class="callout callout--punch catalog-installation__running" role="status">
+          <p class="section-analysis-loading"><span class="section-analysis-spinner" id="installation-running-spinner" hx-preserve></span><span class="section-analysis-loading-copy"><strong>{% if v.stop_request %}Pausando{% elif op.kind == "EXECUTE" %}Instalando{% else %}Reanudando{% endif %}</strong> · {% if p_total %}{{ p_done }} de {{ p_total }} operaciones · {{ p_pct }} %{% else %}preparando las operaciones{% endif %}</span></p>
+          <div class="progress" role="progressbar" aria-label="Avance de la instalación" aria-valuemin="0" aria-valuemax="{{ p_total or 1 }}" aria-valuenow="{{ p_done }}"><span id="installation-running-bar" style="width:{{ p_pct }}%"></span></div>
+        </div>
       </div>
-      {% if v.stop_request %}<p class="admin-help">Pausa solicitada: se completa la operación en curso y se detiene de forma segura.</p>{% endif %}
-      {#- Cierre del momento «Instalando»: mismo callout «punch» que `{{callout: tone="punch"}}` del contenido markdown. -#}
-      <aside class="callout callout--punch catalog-installation__leave" data-installation-leave><div class="callout__head"><span class="callout__icon">💡</span><strong class="callout__title">Podés salir de esta pantalla</strong></div>
-        <div class="callout__body"><p>La instalación sigue y queda registrada. Al volver, ves su avance o su resultado.</p></div></aside>
+      <p class="catalog-installation__leave" data-installation-leave>{% if v.stop_request %}Se completa la operación en curso y la instalación se detiene de forma segura. Podés salir de esta pantalla: al volver, la retomás desde acá.{% else %}Podés salir de esta pantalla: la instalación sigue y queda registrada. Al volver, ves su avance o su resultado.{% endif %}</p>
+      {% if L.detail %}{% set lurl = self_url ~ "&rows=" ~ L.page.page_size %}
+      <div class="catalog-installation__live" hx-sync="#catalog-installation:replace" data-installation-live="{{ L.mode }}">
+        <nav class="experience-tabs" aria-label="Detalle del avance">
+          <button type="button" id="installation-live-artifacts" class="{{ 'is-active' if L.mode == 'artifacts' }}" hx-get="{{ lurl }}&view=artifacts" hx-target="#catalog-installation" hx-swap="outerHTML" aria-pressed="{{ 'true' if L.mode == 'artifacts' else 'false' }}">Artefactos <span class="catalog-note__ev">{{ L.artifacts_done }} de {{ L.artifacts }}</span></button>
+          <button type="button" id="installation-live-operations" class="{{ 'is-active' if L.mode == 'operations' }}" hx-get="{{ lurl }}&view=operations" hx-target="#catalog-installation" hx-swap="outerHTML" aria-pressed="{{ 'true' if L.mode == 'operations' else 'false' }}">Operaciones <span class="catalog-note__ev">{{ L.ops }}{% if p_total %} de {{ p_total }}{% endif %}</span></button>
+        </nav>
+        {% if L.mode == "artifacts" %}
+          <ul class="catalog-installation__ops catalog-installation__ops--flat" data-installation-artifacts>{% for a in L.page["items"] %}{% set sl = STATE.get(a.state, ("grey", a.state)) %}
+            <li class="catalog-installation__op" data-artifact="{{ a.object }}" data-artifact-state="{{ a.state }}"><span class="catalog-installation__op-what"><code class="catalog-installation__obj">{{ a.object }}</code>{% if a.family %} <span class="catalog-note__ev">{{ FAM.get(a.family, a.family) }}</span>{% endif %}</span>
+              <span class="catalog-installation__op-state"><span class="catalog-note__ev">{{ a.done }}{% if a.total %} de {{ a.total }}{% endif %}</span> <span class="dashboard-status-badge dashboard-status-badge--{{ sl[0] }}">{{ sl[1] }}</span></span></li>{% endfor %}</ul>
+        {% elif L.ops %}
+          <ul class="catalog-installation__ops catalog-installation__ops--flat" data-installation-operations>{% for o in L.page["items"] %}{{ op_line(o, True) }}{% endfor %}</ul>
+        {% else %}<p class="admin-help">Todavía no terminó ninguna operación.</p>{% endif %}
+        {{ render_pager(L.page, "#catalog-installation", "Paginación del avance", "Filas por página", show_size=false) }}
+      </div>
+      {% elif L.unavailable %}<p class="admin-help" data-installation-live-unavailable>El detalle por artefacto no está disponible en este momento. El avance se sigue actualizando.</p>{% endif %}
     {% else %}{% set R = run %}{% set last = stage.last %}
       {% set tone = "success" if R.done else ("punch" if R.label[0] == "red" else "warn") %}
       <div class="callout callout--{{ tone }} callout--feedback" role="status" data-installation-result="{{ R.outcome }}"><div class="callout__body">
