@@ -1198,9 +1198,9 @@ def test_installations_before_the_current_transfer_do_not_exhaust_the_listing_ca
         fs.installations(C(), {"sup_new": {"supply_id": "sup_new", "label": "Sales Document Item"}})
 
 
-def test_running_controls_live_in_the_context_bar_and_leave_note_is_a_centered_punch_callout():
-    """«Instalando»: Pausar y Reanudar son íconos (SVG) de la barra de contexto superior; «Podés salir de esta pantalla» es un callout punch
-    centrado (mismo componente que ``{{callout: tone="punch"}}``). Reanudar envía el formulario de reanudación, que lleva la conexión."""
+def test_running_controls_live_in_the_context_bar_and_progress_is_the_punch_callout():
+    """«Instalando»: Pausar y Reanudar son íconos (SVG) de la barra de contexto superior; el avance va en el callout punch y
+    «Podés salir de esta pantalla» es su pie, sin protagonismo. Reanudar envía el formulario de reanudación, que lleva la conexión."""
     import re as _re
     from pathlib import Path
     root = Path(__file__).resolve().parents[2]
@@ -1211,9 +1211,109 @@ def test_running_controls_live_in_the_context_bar_and_leave_note_is_a_centered_p
         assert btn and "<svg" in btn.group(1) and "catalog-installation__context-action" in btn.group(0)
     assert 'form="installation-resume-form"' in bar and 'form_open(id="installation-resume-form")' in tpl
     assert ">Reanudar</button>" not in tpl and ">Pausar</button>" not in tpl.replace('{{ "Pausar" if running else "Abandonar" }}</button>', "")
-    assert '<aside class="callout callout--punch catalog-installation__leave" data-installation-leave>' in tpl
+    assert 'class="callout callout--punch catalog-installation__running"' in tpl
+    assert '<p class="catalog-installation__leave" data-installation-leave>' in tpl
+    assert bar.index("data-installation-elapsed") < bar.index("data-installation-pause")            # el tiempo, antes de la pausa
     css = (root / "webapp" / "static" / "tools.css").read_text(encoding="utf-8")
-    assert ".catalog-installation__leave { max-width: 640px; margin: 18px auto 0; text-align: center; }" in css
+    assert "#catalog-installation .catalog-installation__leave { margin: 10px 0 0; color: var(--soft);" in css
+
+
+LIVE_IID = "ins_live01"
+
+
+def _live_service(events, *, op=None, detail=None, executions=None, seen=None):
+    """Servicio simulado con una instalación en curso (o terminada), por el cliente HTTP REAL: prueba también la lista cerrada de rutas."""
+    base = vh.INSTALLATION_PREFIX + f"/installations/{LIVE_IID}"
+    view = {"installation_id": LIVE_IID, "operation": op, "executions": executions or [], "history": [], "destination": {"space": "DEV", "suffix": None},
+            "plan": {"artifacts": [{"artefacto": "LT_A", "familia": "LOCAL_TABLE"}, {"artefacto": "V_B", "familia": "VIEW_SQL"}]}}
+
+    def handler(r):
+        (seen if seen is not None else []).append(str(r.url.raw_path, "ascii"))
+        if r.url.path == base:
+            return httpx.Response(200, json=view)
+        if r.url.path == base + "/operation/events":
+            return httpx.Response(200, json=events) if events is not None else httpx.Response(503, json={})
+        if r.url.path.endswith("/supplies"):
+            return httpx.Response(200, json={"supplies": [{"supply": SUP_A, "label": "A", "root": "AM_X", "space": "DEV"}]})
+        if r.url.path.startswith(base + "/executions/"):
+            return httpx.Response(200, json=detail or {})
+        return httpx.Response(404, json={})
+    return vh.InstallationClient(vh.InstallationSettings("https://service.test", KEY), transport=httpx.MockTransport(handler)), view
+
+
+def _ev(kind, **data):
+    return {"seq": 0, "t_ms": 10, "kind": kind, "phase": "EXECUTING", "data": data}
+
+
+RUNNING = {"kind": "EXECUTE", "started_at": "2026-12-17T12:00:00.000+00:00", "progress": {"done": 4, "total": 9}}
+LIVE_EVENTS = {"source": "LIVE", "events": [
+    _ev("EXECUTION_STARTED", operations=9, attempt=1, objects={"LT_A": 3, "V_B": 2, "V_C": 2}),
+    _ev("OPERATION", operation="PRECHECK_TARGET", object="*", state="SUCCEEDED", duration_ms=900),
+    _ev("OPERATION", operation="CREATE_OBJECT_NO_DEPLOY", object="LT_A", state="SUCCEEDED", duration_ms=1200),
+    _ev("OPERATION", operation="DEPLOY_OBJECT", object="LT_A", state="SUCCEEDED"),
+    _ev("OPERATION", operation="VERIFY_RUN_TIME", object="LT_A_Delta", state="SUCCEEDED"),
+    _ev("OPERATION", operation="CREATE_OBJECT_NO_DEPLOY", object="V_B", state="SUCCEEDED")]}
+
+
+def test_live_progress_reads_the_operation_events_through_the_closed_routes():
+    from webapp.services import installation_flow as fs
+    seen: list = []
+    client, view = _live_service(LIVE_EVENTS, op=RUNNING, seen=seen)
+    r = fs.live(client, view)
+    assert seen and seen[-1].endswith(f"/installations/{LIVE_IID}/operation/events?since=0")               # la lectura sale: no la rechaza el propio Hub
+    assert [(a["object"], a["family"], a["done"], a["total"], a["state"]) for a in r["page"]["items"]] == [
+        ("LT_A", "LOCAL_TABLE", 3, 3, "SUCCEEDED"), ("V_B", "VIEW_SQL", 1, 2, "RUNNING"), ("V_C", None, 0, 2, "PENDING")]   # _Delta cuenta en su tabla
+    assert (r["done"], r["total"], r["pct"], r["artifacts"], r["artifacts_done"], r["ops"]) == (4, 9, 44, 3, 1, 5)
+    o = fs.live(client, view, view_mode="operations")["page"]["items"]
+    assert o[0]["object"] == "V_B" and o[-1] == {"kind": "PRECHECK_TARGET", "object": None, "state": "SUCCEEDED", "duration_ms": 900}
+    failed = {"events": [*LIVE_EVENTS["events"], _ev("OPERATION", operation="DEPLOY_OBJECT", object="V_B", state="FAILED", code="X")]}
+    assert fs.live(_live_service(failed, op=RUNNING)[0], view)["page"]["items"][1]["state"] == "FAILED"
+
+
+@pytest.mark.parametrize("events", [None, {"events": [], "next": 0, "source": "UNAVAILABLE"}])
+def test_live_detail_unavailable_is_said_and_never_hides_the_progress(events):
+    from webapp.services import installation_flow as fs
+    client, view = _live_service(events, op=RUNNING)
+    r = fs.live(client, view)
+    assert r["unavailable"] and not r["detail"] and (r["done"], r["total"]) == (4, 9)
+
+
+def test_result_reads_the_execution_detail_through_the_closed_routes():
+    from webapp.services import installation_flow as fs
+    client, view = _live_service(None, detail={"metrics": {"elapsed_ms": 125000}, "space": "DEV"})
+    r = fs.result(client, view, {"execution_id": "exe_c4_abc", "outcome": "COMPLETED", "objects": []})
+    assert ("Tiempo total", "2 min 5 s") in r["metrics"]
+
+
+def test_elapsed_comes_from_the_service_mark_in_whole_seconds():
+    from datetime import datetime, timedelta, timezone
+    from webapp.services import installation_flow as fs
+    at = (datetime.now(timezone.utc) - timedelta(seconds=65)).isoformat(timespec="milliseconds")
+    assert 65000 <= fs.elapsed_ms({"operation": {"started_at": at}}) < 70000
+    assert fs.elapsed_ms({"operation": {"started_at": "x"}}) is None and fs.elapsed_ms(None) is None and fs.elapsed_ms({"operation": None}) is None
+    assert [fs.clock(x) for x in (0, 59999, 65000, 3725000)] == ["0 s", "59 s", "1 min 5 s", "1 h 2 min 5 s"]
+
+
+@pytest.mark.parametrize("stop", [None, {"at": "2026-12-17T12:01:00+00:00"}])
+def test_running_screen_shows_time_progress_tabs_and_keeps_the_chosen_view(wired, monkeypatch, tmp_path, stop):
+    import config
+    from webapp.routers import catalog_installation as ci
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(config, "PERSIST_ENABLED", False)
+    monkeypatch.setattr(ci.svc, "status_for_entry", lambda entry: SimpleNamespace(client="Cliente Demo", terminal_am="AM_X"))
+    ib.bind(client="Cliente Demo", model="AM_X", package_ref={"supply_id": SUP_A}, rationale="r", actor="o", base_event_id=None)
+    client, view = _live_service(LIVE_EVENTS, op=RUNNING)
+    view.update(stop_request=stop, supply={"supply": SUP_A, "label": "A"}, guide={}, created_at="2026-12-17T11:00:00+00:00")
+    monkeypatch.setattr(ci.ia, "client_from_config", lambda transport=None: client)
+    owner = _as(wired, "owner@danwor.com")
+    url = f"/catalog/flow/installation/run?flow=f1&iid={LIVE_IID}"
+    html = owner.get(url).text
+    assert re.search(r'Tiempo total <strong data-installation-elapsed="\d+"', html) and "4 de 9 operaciones · 44 %" in html and 'data-artifact="V_C" data-artifact-state="PENDING"' in html
+    assert "Pendiente" in html and "No intentado" not in html
+    assert ("<strong>Pausando</strong>" in html) is bool(stop) and ("data-installation-pause" in html) is (not stop)
+    assert ("la instalación sigue y queda registrada" in html) is (not stop)                                # pausada: el pie no promete que sigue
+    ops = owner.get(url + "&view=operations").text
+    assert "data-installation-operations" in ops and "Operación global" in ops and "&view=operations&pg=1" in ops   # el sondeo conserva la vista
 
 
 # ── Eliminar instalaciones del Hub ─────────────────────────────────────────────────────────────────────────────────────────────────────

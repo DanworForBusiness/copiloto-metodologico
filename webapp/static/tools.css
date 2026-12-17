@@ -3392,6 +3392,7 @@ a.btn-primary.is-disabled { opacity: .3; pointer-events: none; }
 ul.catalog-installation__summary { margin: 0; padding: 0; display: grid; gap: 4px; font-size: inherit; justify-items: end; }
 ul.catalog-installation__summary li { display: flex; gap: 8px; font-size: inherit; }
 .catalog-detail ul.catalog-installation__summary { margin: 0; padding: 0; list-style: none; }
+@media (max-width: 900px) { ul.catalog-installation__summary { flex: 1 1 100%; justify-items: start; } }   /* sin lugar al costado: debajo del texto y alineado con él */
 /* Página propia de Instalación: el contenido arranca a la misma distancia del separador del encabezado que en el resto del Hub (sin doble margen). */
 [data-installation-page] > #catalog-installation { margin-top: 16px; }
 [data-installation-page] > #catalog-installation > section > :first-child { margin-top: 0; }
@@ -3403,19 +3404,25 @@ ul.catalog-installation__summary li { display: flex; gap: 8px; font-size: inheri
 #catalog-installation [data-installation-error] .callout { margin: 0; }
 #catalog-installation .option-card .section-analysis-spinner { display: inline-block; vertical-align: -2px; margin-left: 6px; }
 /* Tira de contexto de la instalación: rótulo, valor y huella comparten línea base y altura (sin saltos entre texto, negrita y código). */
-#catalog-installation .catalog-installation__context { align-items: baseline; line-height: 1.4; }
+#catalog-installation .catalog-installation__context { align-items: center; line-height: 1.4; }
 #catalog-installation .catalog-installation__context > span { display: inline-flex; align-items: baseline; gap: 6px; }
 #catalog-installation .catalog-installation__context-k { margin-right: 0; line-height: inherit; }
 #catalog-installation .catalog-installation__context strong { line-height: inherit; }
 #catalog-installation .catalog-installation__context code { font-size: .8rem; line-height: inherit; padding: 0; background: none; border: 0; vertical-align: baseline; }
 /* Acción del momento (Pausar) dentro de la barra de contexto: icon-button del Hub (mismo patrón que .academy-standalone-btn), alineado a la derecha. */
-#catalog-installation .catalog-installation__context > form, #catalog-installation .catalog-installation__context > [data-installation-resume] { margin: -4px 0 -4px auto; align-self: center; }
+#catalog-installation .catalog-installation__context > :is(.catalog-installation__context-live, [data-installation-resume]) { margin: -4px 0 -4px auto; align-self: center; }
 .catalog-installation__context-action { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid rgba(128,128,128,.24); border-radius: 8px; background: transparent; color: var(--soft); cursor: pointer; transition: color .15s, border-color .15s; }
 .catalog-installation__context-action:hover, .catalog-installation__context-action:focus-visible { color: var(--gold); border-color: var(--gold); }
 .catalog-installation__context-action svg { width: 14px; height: 14px; fill: currentColor; }
-/* «Podés salir de esta pantalla»: callout punch de cierre del momento «Instalando», centrado bajo el avance. */
-.catalog-installation__leave { max-width: 640px; margin: 18px auto 0; text-align: center; }
-.catalog-installation__leave .callout__head { justify-content: center; }
+/* Tiempo de la operación en curso y pausa, juntos a la derecha de la barra de contexto; el tiempo es secundario. */
+#catalog-installation .catalog-installation__context-live { display: inline-flex; align-items: center; gap: 12px; }
+#catalog-installation .catalog-installation__context-live form { margin: 0; padding: 0; }
+#catalog-installation .catalog-installation__elapsed { color: var(--soft); font-size: .72rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#catalog-installation .catalog-installation__elapsed strong { margin-left: 4px; color: inherit; font-weight: 600; }
+/* «Podés salir de esta pantalla»: pie del avance, centrado y sin protagonismo. */
+#catalog-installation .catalog-installation__leave { margin: 10px 0 0; color: var(--soft); font-size: .72rem; line-height: 1.5; text-align: center; }
+#catalog-installation .catalog-installation__live { margin-top: 22px; }
+#catalog-installation .catalog-installation__live .catalog-installation__ops { margin: 0; padding: 0; }
 #installation-abandon-dialog .dw-confirm__hint { margin: 8px 0 14px; font-size: .74rem; line-height: 1.55; }
 #catalog-installation .hc-notice--dismissible > .hc-notice-close:hover { background: transparent; }
 #catalog-installation .catalog-installation__space-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
@@ -3439,9 +3446,10 @@ table.dashboard-table.catalog-installation__destinations-table { table-layout: a
 #catalog-installation [data-installation-plan] .callout__body :is(p, .catalog-note__ev, .dashboard-checkbox-option span) { font-family: var(--sans); font-size: .86rem; font-weight: 400; line-height: 1.55; letter-spacing: 0; text-transform: none; }
 #catalog-installation [data-installation-plan] .catalog-note__ev { color: inherit; opacity: .75; }
 #catalog-installation [data-installation-plan] code { font-size: .8rem; }
-/* Seguimiento de la ejecución: sin caja propia (superficie de la sección); barra `.progress` del Hub con el margen de su uso en el Informe de Cliente. */
-#catalog-installation .catalog-installation__running { margin: 0 0 14px; --line: var(--content-line); }
-#catalog-installation .catalog-installation__running .progress { margin: 8px 0 10px; }
+/* Seguimiento de la ejecución: el avance dentro del callout punch, texto centrado y barra `.progress` del Hub a todo el ancho. */
+#catalog-installation .catalog-installation__running { margin: 0; padding: 18px 22px; --line: var(--content-line); }
+#catalog-installation .catalog-installation__running .section-analysis-loading { margin: 0; color: var(--content-ink); font-size: .86rem; }
+#catalog-installation .catalog-installation__running .progress { height: 4px; margin: 14px 0 2px; border-radius: 2px; overflow: hidden; }
 #catalog-installation .catalog-installation__reconnect { width: 100%; max-width: none; box-sizing: border-box; margin: 0 0 14px; }
 
 /* ═══ Assessment de modelado en el Catálogo (cabecera del flujo + informe + foco de linaje) ═══

@@ -4111,6 +4111,37 @@ function applyPick(form, input) {
   });
 })();
 
+// Instalación en curso — tiempo de procesamiento: parte del transcurrido que informa el servidor y avanza segundo a segundo. Cada sondeo reemplaza
+// el nodo: se conserva el mayor transcurrido de ESA operación para que la latencia de la red nunca lo haga retroceder.
+// El temporizador existe solo mientras la pantalla muestra ese dato.
+(function () {
+  "use strict";
+  var base = null, key = null, timer = null;
+  function text(ms) {
+    var s = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+    return (h ? h + " h " : "") + (h || m ? m + " min " : "") + (s % 60) + " s";
+  }
+  function tick() {
+    var n = document.querySelector("[data-installation-elapsed]");
+    if (!n) {
+      if (timer !== null) { clearInterval(timer); timer = null; }
+      return;
+    }
+    if (timer === null) timer = setInterval(tick, 500);
+    var now = performance.now(), k = n.dataset.started;
+    if (!n.dataset.seen) {
+      n.dataset.seen = "1";
+      var start = now - Number(n.dataset.installationElapsed || 0);
+      base = key === k && base !== null ? Math.min(base, start) : start;
+      key = k;
+    }
+    var t = text(now - base);
+    if (n.textContent !== t) n.textContent = t;
+  }
+  document.addEventListener("htmx:afterSwap", tick);
+  tick();
+})();
+
 // ============================================================================
 // HubEstimatedProgress — primitivo COMPARTIDO del Hub (Operations) para
 // esperas FOREGROUND causadas por fetch de Graph/SharePoint. Reporting es el

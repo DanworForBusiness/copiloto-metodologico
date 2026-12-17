@@ -437,18 +437,17 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
         shell = {**_shell(request, auth_service.session_user(request), pack), "model_title": title if title and title != ap.NO_TERMINAL_TITLE else None}
     removable = v["installation_id"] if v is not None else (known_iid if block and known_iid in flow_svc.remembered(client_name, model) else "")
     st, run = flow_svc.stage(v), None
-    if vh_client is not None and v is not None and st["id"] == "running":
-        run = flow_svc.live(vh_client, v)
-    elif vh_client is not None and v is not None and st["id"] == "result":
+    if vh_client is not None and v is not None and st["id"] in ("running", "result"):     # misma vista elegida antes y después de terminar
         qp = request.query_params
-        run = flow_svc.result(vh_client, v, st["last"], view_mode=qp.get("view") or "artifacts", page=qp.get("pg") or 1, size=qp.get("rows"),
-                              base_url="/catalog/flow/installation/run",
-                              params={"flow": entry.entry_id, "pack": pack, "n": n, "iid": v["installation_id"],
-                                      **({"back": _origin(request)} if _origin(request) else {})})
+        paging = dict(view_mode=qp.get("view") or "artifacts", page=qp.get("pg") or 1, size=qp.get("rows"), base_url="/catalog/flow/installation/run",
+                      params={"flow": entry.entry_id, "pack": pack, "n": n, "iid": v["installation_id"],
+                              **({"back": _origin(request)} if _origin(request) else {})})
+        run = flow_svc.live(vh_client, v, **paging) if st["id"] == "running" else flow_svc.result(vh_client, v, st["last"], **paging)
     resp = templates.TemplateResponse(
         request=request, name="catalog_installation_page.html" if full else "partials/catalog_installation_run.html",
         context={**shell, "flow": entry.entry_id, "pack": pack, "n": n, "client": client_name, "model": model, "v": v, "package": package,
-                 "stage": st, "run": run, "state_labels": flow_svc.STATE_LABEL, "op_labels": flow_svc.OP_LABEL,
+                 "stage": st, "run": run, "elapsed_ms": flow_svc.elapsed_ms(v), "clock": flow_svc.clock,
+                 "state_labels": flow_svc.LIVE_STATE_LABEL if st["id"] == "running" else flow_svc.STATE_LABEL, "op_labels": flow_svc.OP_LABEL,
                  "family_labels": flow_svc.FAMILY_LABEL, "attention_states": flow_svc.ATTENTION,
                  "duration": flow_svc.duration, "summary": flow_svc.summary(v), "rights": rights, "configured": vh_client is not None,
                  "notice": notice, "block": block,
