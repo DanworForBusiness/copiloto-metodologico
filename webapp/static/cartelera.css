@@ -196,6 +196,14 @@ a.ct-space:hover { border-color: var(--ct-gold); }
 .cartelera-history em { color: var(--soft); font-size: .72rem; }
 
 
+/* Portada del correo al publicar/programar (anatomía de `.dw-confirm`): ancho amplio para ver la pieza como en el correo */
+.cartelera-mailcover { max-width: 1000px; }
+.cartelera-mailcover__meta { margin: 10px 0 12px; }
+.cartelera-mailcover__stage { max-height: min(62vh, 720px); overflow: auto; border: 1px solid rgba(128,128,128,.25); border-radius: 10px; background: #fff; }
+.cartelera-mailcover__frame { display: block; width: 100%; height: 240px; border: 0; background: #fff; }
+.cartelera-mailcover__empty { display: block; width: 100%; min-height: 200px; border: 2px dashed rgba(128,128,128,.4); border-radius: 10px; background: transparent; color: #444; font: 600 .88rem var(--sans); cursor: pointer; }
+.cartelera-mailcover__empty:hover, .cartelera-mailcover__empty:focus-visible { border-color: var(--gold, #e7b008); outline: none; }
+.cartelera-mailcover__busy { padding: 40px 16px; text-align: center; color: #555; }
 /* Selector de proyectos (anatomía de `.dw-confirm`) */
 .cartelera-picker { max-width: 560px; }
 .cartelera-picker__search { width: 100%; box-sizing: border-box; margin: 14px 0 8px; padding: 9px 11px; border: 1px solid rgba(128,128,128,.35); border-radius: 8px; background: transparent; color: inherit; font: .84rem var(--sans); }

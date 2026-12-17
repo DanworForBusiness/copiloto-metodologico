@@ -48,7 +48,9 @@ def _header_cell(html: str) -> str:
 def test_every_event_header_is_byte_identical():
     """La cabecera renderizada es IDÉNTICA entre los eventos de la MISMA vertical; entre verticales solo cambia la identidad de la vertical
     (título y acento de `workspaces.brand_identity`), nunca el layout."""
-    headers = {event: _header_cell(_render(event)) for event in n.EVENTS}
+    # Excepción deliberada: los eventos SOLO-imagen (`inline_images`, p. ej. «Danwor | Novedades de Cartelera Virtual») no llevan cabecera:
+    # su contenido visual es únicamente la pieza embebida (ver test_cartelera_mail_cover.py).
+    headers = {event: _header_cell(_render(event)) for event, spec in n.EVENTS.items() if spec.inline_images is None}
     by_ws: dict[str, str] = {}
     for event, cell in headers.items():
         ws = n.EVENTS[event].workspace

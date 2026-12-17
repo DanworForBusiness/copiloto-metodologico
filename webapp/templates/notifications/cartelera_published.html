@@ -1,12 +1,26 @@
-{#- Correo «Nueva edición de la Cartelera Virtual» (evento `human_capital.cartelera.published`). Solo el CONTENIDO: cabecera y pie de
-    `_layout.html`, bloques de `_blocks.html`. Valores escapados por el autoescape. El enlace lleva al portal autenticado (sin tokens). -#}
-{% extends "notifications/_layout.html" %}
-{% import "notifications/_blocks.html" as blocks %}
-{% block content %}
-{{ blocks.intro(title, "Capital Humano publicó la edición de " ~ (d.label or "") ~ " de la Cartelera Virtual de Danwor.") }}
-{{ blocks.details([
-      ("Edición", d.label),
-      ("Portada", d.headline),
-    ]) }}
-{{ blocks.hub_button(d.url, "Ver la Cartelera Virtual", brand) }}
-{% endblock %}
+{#- Correo «Danwor | Novedades de Cartelera Virtual» (evento `human_capital.cartelera.published`). El contenido visual es SOLO la portada
+    confirmada por Capital Humano: imagen embebida (`cid:`) en su proporción original, alineada a la izquierda y a hasta 960 px (igual que
+    los envíos manuales de CCHH), enlazada en su totalidad a la edición. Sin título,
+    resumen, botón ni pie: no extiende `_layout.html`. Si el cliente bloquea las imágenes, queda el texto alternativo (también enlazado). -#}
+{%- set img = images.get("cartelera-portada") -%}
+{%- set w = [img.width, 960] | min -%}
+{%- set h = ((img.height * w / img.width) | round | int) -%}
+{%- set alt = "Novedades de Cartelera Virtual" ~ ((" de " ~ d.label) if d.label else "") ~ ". Abrir la publicación." -%}
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="x-apple-disable-message-reformatting">
+<title>{{ title }}</title>
+</head>
+<body style="margin:0;padding:0;background:#ffffff;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
+  <tr>
+    <td align="left" style="padding:0;">
+      <a href="{{ d.url }}" target="_blank" style="display:block;max-width:{{ w }}px;text-decoration:none;color:{{ brand.dark }};"><img src="{{ srcs.get('cartelera-portada') }}" width="{{ w }}" height="{{ h }}" alt="{{ alt }}" style="display:block;width:100%;max-width:{{ w }}px;height:auto;border:0;outline:none;text-decoration:none;font-family:{{ brand.font }};font-size:16px;line-height:1.4;color:{{ brand.dark }};"></a>
+    </td>
+  </tr>
+</table>
+</body>
+</html>

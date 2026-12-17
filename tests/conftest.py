@@ -43,7 +43,7 @@ def _isolate_notifications(tmp_path_factory, monkeypatch):
 
     for name, value in {"NOTIFICATIONS_ENABLED": False, "NOTIFICATIONS_TENANT_ID": "", "NOTIFICATIONS_CLIENT_ID": "",
                         "NOTIFICATIONS_CLIENT_SECRET": "", "NOTIFICATIONS_SENDER": "", "NOTIFICATIONS_OPERATIONS_RECIPIENTS": "",
-                        "NOTIFICATIONS_ARQ_RECIPIENTS": "", "NOTIFICATIONS_HC_RECIPIENTS": "", "NOTIFICATIONS_HUB_BASE_URL": "",
+                        "NOTIFICATIONS_ARQ_RECIPIENTS": "", "NOTIFICATIONS_HC_RECIPIENTS": "", "NOTIFICATIONS_HC_CARTELERA_RECIPIENTS": "", "NOTIFICATIONS_HUB_BASE_URL": "",
                         "NOTIFICATIONS_DIR": tmp_path_factory.mktemp("runtime-notifications")}.items():
         monkeypatch.setattr(config, name, value, raising=False)
 

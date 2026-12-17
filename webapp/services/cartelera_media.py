@@ -96,6 +96,27 @@ def variant_bytes(media_id: str, variant: str) -> tuple[bytes, str] | None:
     return p.read_bytes(), "image/webp"
 
 
+def email_image(media_id: str) -> dict | None:
+    """La representación `display` convertida a un formato que TODO cliente de correo muestra (los de escritorio no leen WebP): JPEG, o PNG si
+    tiene transparencia. Mismos píxeles y proporción que ve el portal; se embebe en el correo (sin enlaces ni permisos de SharePoint)."""
+    got = variant_bytes(media_id, "display")
+    if got is None:
+        return None
+    try:
+        with Image.open(io.BytesIO(got[0])) as img:
+            img.load()
+            alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+            out, buf = img.convert("RGBA" if alpha else "RGB"), io.BytesIO()
+            if alpha:
+                out.save(buf, format="PNG", optimize=True)
+            else:
+                out.save(buf, format="JPEG", quality=90, optimize=True, progressive=True)
+            return {"name": "cartelera." + ("png" if alpha else "jpg"), "mime": "image/png" if alpha else "image/jpeg",
+                    "bytes": buf.getvalue(), "width": out.width, "height": out.height}
+    except (UnidentifiedImageError, OSError, ValueError):
+        return None
+
+
 # ── procesamiento (Pillow) ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 def _webp(img: Image.Image, max_side: int, quality: int) -> tuple[bytes, int, int]:
     out = img.copy()

@@ -209,16 +209,17 @@ async def edition_save_content(request: Request, month: str):
 
 
 @router.post(f"{BASE}/ediciones/{{month}}/estado", include_in_schema=False)
-def edition_state(request: Request, month: str, action: str = Form(""), revision: int = Form(0), when: str = Form("")):
+def edition_state(request: Request, month: str, action: str = Form(""), revision: int = Form(0), when: str = Form(""),
+                  mail_cover: str = Form("")):
     user = _admin_write(request)
     _edition_or_404(month)
     path = f"{BASE}/ediciones/{month}"
     try:
         if action == "publish":
-            svc.publish_now(month, revision, _actor(user))
+            svc.publish_now(month, revision, _actor(user), mail_cover=mail_cover)
             return _back(path, ok="Edición publicada. Ya la ven los colaboradores.")
         if action == "schedule":
-            saved = svc.schedule(month, revision, when, _actor(user))
+            saved = svc.schedule(month, revision, when, _actor(user), mail_cover=mail_cover)
             return _back(path, ok=f"Publicación programada para el {svc.fmt_local(saved['publish_at'])} (hora de Buenos Aires).")
         if action in ("unschedule", "withdraw"):
             svc.to_draft(month, revision, _actor(user), action=action)
@@ -231,6 +232,25 @@ def edition_state(request: Request, month: str, action: str = Form(""), revision
     except _ERRORS as exc:
         return _back(path, error=str(exc) if isinstance(exc, svc.CarteleraValidationError) else _storage_message(exc))
     raise HTTPException(400, "Acción desconocida")
+
+
+@router.get(f"{BASE}/ediciones/{{month}}/correo", response_class=HTMLResponse, include_in_schema=False)
+def edition_mail_preview(request: Request, month: str, portada: str = ""):
+    """Vista previa del correo de la edición con la portada a confirmar (o la ya confirmada): la MISMA plantilla y el MISMO armado del envío,
+    con la imagen servida por el Hub en lugar del adjunto embebido. No envía ni persiste nada."""
+    from webapp.services import notifications
+    user, redirect = _admin(request)
+    if redirect:
+        return redirect
+    edition = _edition_or_404(month)
+    cover = svc.mail_cover_ref(portada or edition.get("mail_cover"))
+    if not cover:
+        raise HTTPException(404, "Sin portada del correo")
+    try:
+        built = notifications.build_message("human_capital.cartelera.published", svc.mail_data(edition, cover), [], preview=lambda img: f"/cartelera/media/{cover}/display")
+    except notifications.ContentUnavailable:
+        raise HTTPException(404, "Portada no disponible") from None
+    return HTMLResponse(built["message"]["body"]["content"], headers={**_NO_STORE, "X-Frame-Options": "SAMEORIGIN"})
 
 
 @router.get(f"{BASE}/ediciones/{{month}}/vista-previa", response_class=HTMLResponse, include_in_schema=False)
