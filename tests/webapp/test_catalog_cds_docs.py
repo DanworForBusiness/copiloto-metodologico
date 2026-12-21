@@ -101,3 +101,40 @@ def test_real_ingestion_origins_resolve_to_the_document_that_declares_their_sql_
     _doc(apis, doc, sql_view=sql_view)
     assert main._catalog_cds_link(origin) == doc and main._catalog_cds_link("ABAP_CDS.ZCDS_DSP_DIM_ADRC$E") == "ZCDS_DSP_DIM_ADRC"
     assert (apis / f"{doc}.md").exists()
+
+
+def _raw(apis, stem, code):
+    (apis / f"{stem}.md").write_text(f"---\ncds_view: {stem}\n---\n# API\n## Código\n```abap\n{code}\n```\n", encoding="utf-8")
+
+
+def test_a_document_whose_code_defines_another_entity_is_not_linked_and_the_reason_is_actionable(apis):
+    # El archivo se llama como la CDS del flujo, pero su código es el de la vista estándar: la contradicción explícita gana y se explica (no se vincula por el nombre de archivo).
+    _raw(apis, "ZCDS_DSP_SALESDOCITEMDEX", "@AbapCatalog.sqlViewName: 'CSDSLSDOCITMDX1'\ndefine view C_SalesDocumentItemDEX_1 as select from I_SalesDocumentItem")
+    assert cds.resolve(apis, "ZCDS_DSP_SALESDOCITEMDEX") == ""
+    assert cds.declared_entity(apis / "ZCDS_DSP_SALESDOCITEMDEX.md") == "C_SalesDocumentItemDEX_1"
+    assert cds.explain(apis, "ZCDS_DSP_SALESDOCITEMDEX") == "El documento corresponde a C_SalesDocumentItemDEX_1; el flujo utiliza ZCDS_DSP_SALESDOCITEMDEX."
+
+
+def test_explain_is_silent_when_the_link_exists_or_there_is_nothing_related(apis):
+    _doc(apis, "ZCDS_DSP_DIM_ADRC")
+    assert cds.explain(apis, "ZCDS_DSP_DIM_ADRC") == "" and cds.explain(apis, "ZCDS_NO_EXISTE") == "" and cds.explain(apis, "../x") == ""
+
+
+def test_a_sql_view_name_declared_by_two_documents_is_explained_as_ambiguous(apis):
+    _raw(apis, "A_DOC", "@AbapCatalog.sqlViewName: 'SQLX'\ndefine view A_DOC as select from t")
+    _raw(apis, "B_DOC", "@AbapCatalog.sqlViewName: 'SQLX'\ndefine view B_DOC as select from t")
+    assert cds.resolve(apis, "SQLX") == "" and "Varios documentos declaran la vista SQL SQLX (A_DOC, B_DOC)" in cds.explain(apis, "SQLX")
+
+
+def test_the_cds_view_of_a_reference_document_states_its_provenance(apis, monkeypatch):
+    from fastapi.testclient import TestClient
+    from webapp.services import auth_service
+    _raw(apis, "ZCDS_DSP_SALESDOCITEMDEX", "@AbapCatalog.sqlViewName: 'CSDSLSDOCITMDX1'\ndefine view C_SalesDocumentItemDEX_1 as select from I_SalesDocumentItem")
+    _doc(apis, "ZCDS_DSP_DIM_ADRC")
+    monkeypatch.setattr(auth_service, "ALLOWED_USERS", "ALL", raising=False)
+    c = TestClient(main.app)
+    c.cookies.set(auth_service.COOKIE_NAME, auth_service.create_session({"email": "qa@danwor.com", "name": "Q", "first_name": "Q", "family_name": "A"}))
+    r = c.get("/catalog/cds", params={"name": "ZCDS_DSP_SALESDOCITEMDEX"}, headers={"HX-Request": "true"})
+    assert r.status_code == 200 and "Definición de referencia" in r.text and "C_SalesDocumentItemDEX_1" in r.text      # se conserva, con su procedencia, sin renombrarla
+    ok = c.get("/catalog/cds", params={"name": "ZCDS_DSP_DIM_ADRC"}, headers={"HX-Request": "true"})
+    assert ok.status_code == 200 and "Definición de referencia" not in ok.text

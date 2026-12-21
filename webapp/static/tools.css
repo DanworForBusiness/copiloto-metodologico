@@ -588,6 +588,15 @@
 .admin-confirm:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
 .admin-table--compact code { word-break: break-all; }
 .admin-table--compact small { color: var(--soft); opacity: .8; }
+/* Sincronización APIs/CDS: detalle técnico (caché/catálogo/Spaces) plegado dentro de la fila del documento; rutas largas cortan, sin scroll horizontal. */
+.apis-doc-table { table-layout: fixed; }
+.apis-doc-table th:first-child { width: 45%; }
+.apis-doc-table td { overflow-wrap: anywhere; word-break: break-word; }
+.apis-doc-tech { margin-top: 4px; }
+.apis-doc-tech > summary { cursor: pointer; font-size: .7rem; color: var(--soft); }
+.apis-doc-tech > summary:hover { color: var(--gold); }
+.apis-doc-tech ul { margin: 4px 0 0; padding-left: 16px; }
+.apis-doc-tech li { margin: 2px 0; overflow-wrap: anywhere; }
 .admin-tool--pending { opacity: .85; }
 
 /* Dashboard de Actividad y métricas de uso (panel central, /admin/activity).
@@ -2439,6 +2448,8 @@ button.dashboard-table-toggle:focus-visible { outline: 2px solid var(--gold); ou
 .orch-pipeline .ln-edge.ln-edge--unverified { opacity: .6; }
 .orch-pipeline .lineage-svg { max-width: none; height: auto; }
 .orch-notes p { margin: 6px 0 0; font-size: .8rem; color: var(--soft); }
+/* CDS sin enlace por contradicción explícita (catalog_cds_docs.explain): motivo accionable junto al origen técnico y en la vista de la CDS de referencia. */
+.catalog-cds-blocked { font-size: .78rem; font-style: italic; opacity: .85; overflow-wrap: anywhere; }
 .orch-text { margin-top: 12px; }
 
 /* SVG de cobertura de roles (Seguridad de Roles). HERMANO de los otros SVG: los

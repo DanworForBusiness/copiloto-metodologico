@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import os
 import sys
 import types
@@ -356,6 +357,40 @@ def test_a_local_edit_that_diverges_from_its_cache_copy_is_not_overwritten(world
     assert {i.name: i.status for i in plan.items}["A.md"] == "diverged" and "A.md" not in {i.name for i in plan.writes}
 
 
+def test_the_presentation_has_one_row_per_origin_document_with_cache_and_catalog_in_its_detail(world):
+    plan = apis.build_plan(TOKEN)
+    rows = [(d.origin, d.name) for d in plan.documents]
+    assert len(rows) == len(set(rows))                                                          # una fila por documento de origen
+    by = {d.origin or d.name: d for d in plan.documents}
+    assert {d.status for d in plan.documents if d.origin.startswith(f"{FOLDER}/")} >= {"new", "changed", "maybe", "unchanged", "protected", "absent"}
+    d = by[f"{FOLDER}/D.md"]
+    assert [loc.label for loc in d.locations] == ["Caché de descargas", "Catálogo"]             # caché y catálogo: dos ubicaciones del MISMO documento, no dos filas
+    assert d.locations[0].rel == f"catalog_local/.csn_cache/{FOLDER}/D.md" and d.locations[1].rel == "catalog_local/APIs/D.md"
+    assert d.locations[1].key == key_of("APIs/D.md") and d.locations[1].remote == "no existe" and "se crea al aplicar" in d.locations[1].state
+    assert by[f"{FOLDER}/E.md"].status == "absent" and "igual al catálogo" in by[f"{FOLDER}/E.md"].locations[0].state
+    assert by["C_SALESDOCUMENTITEMDEX_1.md"].status == "local_only" and by["C_SALESDOCUMENTITEMDEX_1.md"].origin == ""
+    assert all(not loc.key for loc in by[f"{FOLDER}/A.md"].locations)                         # sin escritura prevista, sin clave de Spaces
+    before = plan.plan_id
+    plan.documents = []
+    assert apis._plan_id(plan) == before                                                       # la presentación no entra al plan_id
+
+
+def test_homonymous_documents_of_different_origins_are_not_merged_by_name(world):
+    import json
+    m = json.loads((world.cache / ".download_manifest").read_text(encoding="utf-8"))
+    m["folder"]["02. Data Products/01. APIs/C_SALESDOCUMENTITEMDEX_1.md"] = "dpc1"
+    _write(world.cache / ".download_manifest", json.dumps(m, indent=2, sort_keys=True))
+    _write(world.cache / "02. Data Products" / "01. APIs" / "C_SALESDOCUMENTITEMDEX_1.md", "# C_SALES\nsolo local\n")
+    world.graph.file(world.apis_folder, "C_SALESDOCUMENTITEMDEX_1.md", "# C_SALES\notra versión\n", "cs1")
+    plan = apis.build_plan(TOKEN)
+    same = sorted((d.origin, d.status) for d in plan.documents if d.name == "C_SALESDOCUMENTITEMDEX_1.md")
+    assert same == [("01. APIs/C_SALESDOCUMENTITEMDEX_1.md", "protected"), ("02. Data Products/01. APIs/C_SALESDOCUMENTITEMDEX_1.md", "other_origin")]
+    for d in plan.documents:
+        if d.name == "C_SALESDOCUMENTITEMDEX_1.md":
+            assert len(d.homonyms) == 1 and d.homonyms[0] != d.origin and d.locations[-1].rel == "catalog_local/APIs/C_SALESDOCUMENTITEMDEX_1.md"
+    assert "C_SALESDOCUMENTITEMDEX_1.md" not in {i.name for i in plan.writes}
+
+
 def test_two_apis_folders_in_the_origin_are_not_resolved_by_guessing(world):
     world.graph.folder("root", "CDS")
     plan = apis.build_plan(TOKEN)
@@ -680,6 +715,9 @@ def test_the_preflight_response_shows_the_plan_and_a_confirmation_form_without_w
     assert "mirror_up() global" in r.text and ".catalog_manifest.json" in r.text                       # la confirmación de lo que NO se toca
     assert 'data-dw-graph-token' in r.text and TOKEN not in r.text
     assert tree_hash(world.root) == before and world.s3.objects == remote_before and world.s3.mutations() == []
+    rows = re.findall(r'data-apis-doc="([^"]+)"', r.text)
+    assert len(rows) == len(set(rows)) and rows.count(f"{FOLDER}/D.md") == 1                       # una fila por documento de origen
+    assert r.text.count("<summary>Detalle técnico</summary>") == len(rows) and "Clave exacta de Spaces" not in r.text    # caché/catálogo/Spaces plegados en su fila, sin tabla de claves aparte
 
 
 def test_the_apply_response_reports_the_verified_result(world, owner):
@@ -932,3 +970,13 @@ def test_an_explicit_rollback_that_cannot_be_verified_does_not_let_the_periodic_
     world.s3.fail_if = lambda op, key, n: False
     world.s3.ops.clear()
     assert rs.mirror_up() == 0 and world.s3.mutations() == [] and rs._withheld                                    # nada se publica solo; queda retenido para el operador
+
+
+def test_a_row_whose_code_defines_another_entity_says_it_is_a_reference_definition(world, owner):
+    (world.out / "APIs" / "A.md").write_text("# A\n```abap\ndefine view C_OTRA_VISTA as select from t\n```\n", encoding="utf-8")
+    (world.cache / FOLDER / "A.md").write_text("# A\n```abap\ndefine view C_OTRA_VISTA as select from t\n```\n", encoding="utf-8")
+    plan = apis.build_plan(TOKEN)
+    by = {d.origin: d for d in plan.documents}
+    assert by[f"{FOLDER}/A.md"].declared == "C_OTRA_VISTA" and by[f"{FOLDER}/D.md"].declared == ""
+    r = owner.post("/admin/catalog/generate", data=FORM)
+    assert "El código corresponde a <code>C_OTRA_VISTA</code>: definición de referencia, no la de A." in r.text

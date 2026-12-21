@@ -68,3 +68,41 @@ def resolve(apis_dir: Path, name: str) -> str:
             return ""                                                     # el propio documento declara OTRA vista SQL: no es el que ODP importa con este nombre
         return name                                                       # 1. identidad explícita sin contradicciones
     return claimed_by[0] if len(claimed_by) == 1 else ""                  # 2. sqlViewName declarado por UN solo documento; 3. nada o ambiguo → sin botón
+
+
+_DEFINES = re.compile(r"\bdefine\s+(?:root\s+)?(?:view\s+entity|view|table\s+function|projection\s+view|custom\s+entity|abstract\s+entity)\s+([A-Za-z0-9_/]+)", re.I)
+
+
+def declared_entity(path: Path) -> str:
+    """Nombre de la entidad que el CÓDIGO del documento define (``define view X`` / ``define view entity X``…); ``""`` si no se encuentra o es ambiguo. Solo lectura."""
+    try:
+        names = list(dict.fromkeys(_DEFINES.findall(path.read_text(encoding="utf-8", errors="ignore"))))
+    except OSError:
+        return ""
+    return names[0] if len(names) == 1 else ""
+
+
+def explain(apis_dir: Path, name: str) -> str:
+    """Motivo ACCIONABLE por el que ``resolve`` no vincula ``name`` cuando SÍ hay documentación relacionada; ``""`` si el vínculo existe o no hay nada que explicar.
+    No cambia la regla de ``resolve`` (la contradicción explícita sigue ganando): solo dice cuál es, para que se corrija en el origen y no por el nombre de archivo."""
+    name = str(name or "").strip()
+    if not name or "/" in name or "\\" in name or name.startswith(".") or resolve(apis_dir, name):
+        return ""
+    by_sql, by_stem = _index(apis_dir)
+    up = name.upper()
+    path = apis_dir / f"{name}.md"
+    if path.is_file():
+        entity = declared_entity(path)
+        if entity and entity.upper() != up:
+            return f"El documento corresponde a {entity}; el flujo utiliza {name}."
+        others = [s for s in by_sql.get(up, []) if s != name]
+        if others:
+            return f"El documento {name}.md coincide por nombre, pero {', '.join(sorted(others))} declara {name} como su vista SQL."
+        own = sorted(by_stem.get(name, set()))
+        if own:
+            return f"El documento {name}.md declara la vista SQL {', '.join(own)}; el flujo utiliza {name}."
+        return ""
+    claimed = by_sql.get(up, [])
+    if len(claimed) > 1:
+        return f"Varios documentos declaran la vista SQL {name} ({', '.join(sorted(claimed))}): no se elige uno."
+    return ""

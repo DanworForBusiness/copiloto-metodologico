@@ -16,6 +16,7 @@
   <p class="eyebrow">Catálogo Danwor · {{ source_label or "API corporativa" }}{% if cliente %} · {{ cliente }}{% endif %}</p>
   <h1>{{ cds_title }}</h1>
   {% if cds_intro %}<p class="hero-lead">{{ cds_intro }}</p>{% endif %}
+  {% if cds_declared %}<p class="catalog-cds-blocked" role="note">Definición de referencia: el código de este documento corresponde a <code>{{ cds_declared }}</code>, no a <code>{{ cds_name }}</code>. No sustituye la definición de {{ cds_name }}.</p>{% endif %}
   <div class="hero-meta">
     <span>{% for seg in meta_prefix or [] %}{{ seg }} · {% endfor %}<code>{{ cds_name }}</code></span>
     {% if tabla_base %}<span>Tabla base <code>{{ tabla_base }}</code></span>{% endif %}

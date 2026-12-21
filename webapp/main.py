@@ -3188,9 +3188,11 @@ def _catalog_flow_view(entry, show_assoc: bool | None = None, pack: str = "", fo
     rep_of = {slug_of[n]: n for n in shown_order if (autos.get(n) or {}).get("artefacto_tecnico") == "Tabla remota"}
 
     def _orch_cds_link(obj: str) -> str:
+        source = obj
         obj = catalog_cds_docs.resolve(_catalog_apis_dir(), obj)
-        if not obj:
-            return ""                                     # sin código de la CDS en APIs/ (o sin correspondencia confiable) no hay enlace (nunca un link muerto)
+        if not obj:                                       # sin código de la CDS en APIs/ (o sin correspondencia confiable) no hay enlace (nunca un link muerto)
+            why = catalog_cds_docs.explain(_catalog_apis_dir(), source)          # …pero si hay documentación relacionada que lo contradice, se dice por qué (accionable en el origen)
+            return f'<span class="catalog-cds-blocked" role="note">Sin «Abrir CDS View»: {html.escape(why)}</span>' if why else ""
         qs = urlencode({"name": obj, "cliente": entry.cliente, "dominio": entry.dominio, "flow": entry.entry_id, "pack": pack or DEFAULT_PACK})
         return f'<a href="#" role="button" hx-get="/catalog/cds?{html.escape(qs)}" hx-target="#catalog-detail-slot" hx-swap="innerHTML" @click.prevent>Abrir CDS View</a>'
 
@@ -3393,6 +3395,8 @@ def catalog_cds(request: Request, name: str = "", cliente: str = "", dominio: st
         "sections": sections, "cliente": cliente, "dominio": dominio, "flow": flow, "pack": selected,
         "catalog_kind": "cds",
         "catalog_ref": name,
+        # Procedencia: si el CÓDIGO define otra entidad, el documento es una definición de REFERENCIA relacionada (no sustituye la de `name`); no se renombra nada.
+        "cds_declared": (lambda e: e if e and e.upper() != name.upper() else "")(catalog_cds_docs.declared_entity(_catalog_apis_dir() / f"{name}.md")),
     }
     if request.headers.get("HX-Request"):
         return templates.TemplateResponse(request=request,

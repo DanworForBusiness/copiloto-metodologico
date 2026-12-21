@@ -11,13 +11,27 @@
   {% for e in plan.errors %}<p class="admin-help" role="alert">{{ e }}</p>{% endfor %}
   {% if plan.folder %}
   <div class="admin-table-wrap">
-  <table class="admin-table admin-table--compact" aria-label="APIs identificadas en SharePoint">
-    <thead><tr><th>API</th><th>Estado</th></tr></thead>
+  {# UNA fila por documento de ORIGEN (identidad = ruta en el origen): la caché de descargas y el catálogo (APIs/) son copias del mismo documento y van en su detalle técnico. #}
+  {% set by_rel = {} %}{% for i in plan.items %}{% set _ = by_rel.update({i.rel: i}) %}{% endfor %}
+  <table class="admin-table admin-table--compact apis-doc-table" aria-label="Documentos de APIs/CDS por origen">
+    <thead><tr><th>Documento</th><th>Estado</th></tr></thead>
     <tbody>
-    {% for i in plan.items %}
-      <tr><td><code>{{ i.name }}</code></td>
-          <td>{{ status_text.get(i.status, i.status) }}{% if i.detail %} — {{ i.detail }}{% endif %}<br>
-              <small>remoto {{ i.size if i.size is not none else "—" }} B · local {{ i.local_size if i.local_size is not none else "—" }} B</small></td></tr>
+    {% for d in plan.documents %}{% set i = by_rel.get(d.origin) %}
+      <tr data-apis-doc="{{ d.origin or d.name }}">
+        <td><code>{{ d.name }}</code><br><small>{% if d.origin %}origen: {{ d.origin }}{% else %}sin origen registrado{% endif %}</small></td>
+        <td>{{ status_text.get(d.status, d.status) }}{% if d.detail %} — {{ d.detail }}{% endif %}
+          {% if i %}<br><small>remoto {{ i.size if i.size is not none else "—" }} B · catálogo {{ i.local_size if i.local_size is not none else "—" }} B</small>{% endif %}
+          {% if d.declared %}<br><small class="catalog-cds-blocked">El código corresponde a <code>{{ d.declared }}</code>: definición de referencia, no la de {{ d.name[:-3] }}. El Catálogo no la vincula a los flujos que usan {{ d.name[:-3] }}.</small>{% endif %}
+          {% if d.homonyms %}<br><small>Homónimo de {% for o in d.homonyms %}<code>{{ o }}</code>{% if not loop.last %}, {% endif %}{% endfor %}: comparten el único archivo del catálogo.</small>{% endif %}
+          <details class="apis-doc-tech">
+            <summary>Detalle técnico</summary>
+            <ul>
+            {% for l in d.locations %}
+              <li>{{ l.label }}: <code>{{ l.rel }}</code> — {{ l.state }}{% if l.key %}<br><small>Spaces: <code>{{ l.key }}</code> ({{ l.remote }})</small>{% endif %}</li>
+            {% endfor %}
+            {% if i and i.tag %}<li>Tag del origen: <code>{{ i.tag }}</code></li>{% endif %}
+            </ul>
+          </details></td></tr>
     {% else %}
       <tr><td colspan="2">SharePoint no tiene archivos .md en esa carpeta.</td></tr>
     {% endfor %}
@@ -25,29 +39,21 @@
   </table>
   </div>
   <p class="admin-help">
-    Locales hoy: <strong>{{ plan.local_names|length }}</strong> · en SharePoint: <strong>{{ plan.items|length }}</strong> ·
+    Documentos (una fila por origen): <strong>{{ plan.documents|length }}</strong> · en el catálogo (APIs/) hoy: <strong>{{ plan.local_names|length }}</strong> · en SharePoint: <strong>{{ plan.items|length }}</strong> ·
     nuevas: <strong>{{ plan.of("new")|length }}</strong> · con tag/eTag distinto: <strong>{{ plan.of("changed", "maybe")|length }}</strong>
     (contenido distinto seguro: {{ plan.of("changed")|length }}; a verificar por hash al aplicar: {{ plan.of("maybe")|length }}) ·
     sin cambio detectado: <strong>{{ plan.of("unchanged")|length }}</strong> · protegidas o con diferencia local: <strong>{{ plan.of("protected", "diverged")|length }}</strong>.
   </p>
-  {% if plan.absent %}
-  <p class="admin-help"><strong>Ausentes del origen (se conservan, no se borran):</strong> {% for n in plan.absent %}<code>{{ n }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.</p>
-  {% endif %}
-  {% if plan.absent_cache %}
-  <p class="admin-help"><strong>Entradas del manifest de descargas que el origen ya no tiene (se conservan):</strong> {% for n in plan.absent_cache %}<code>{{ n }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+  {% set kept = plan.documents|selectattr("status", "in", ["absent", "other_origin", "local_only"])|list %}
+  {% if kept %}
+  <p class="admin-help"><strong>Ausentes del origen (se conservan, no se borran):</strong> {{ kept|length }} documento(s) del catálogo que esta carpeta del origen no lista
+    (ya no están en el origen, vienen de otro origen o no tienen origen registrado); cada uno figura en la tabla con su estado.</p>
   {% endif %}
 
-  {% if plan.keys %}
-  <div class="admin-table-wrap">
-  <table class="admin-table admin-table--compact" aria-label="Claves de Spaces previstas">
-    <thead><tr><th>Clave exacta de Spaces</th><th>Hoy</th></tr></thead>
-    <tbody>
-    {% for k in plan.keys %}<tr><td><code>{{ k.key }}</code><br><small>{{ k.kind }}</small></td><td>{{ k.remote }}</td></tr>{% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% if not plan.remote_checked %}<p class="admin-help">El estado en Spaces no se verificó: la lectura remota no está autorizada en este entorno.</p>{% endif %}
-  {% endif %}
+  {% for k in plan.keys if k.kind == "manifest" %}
+  <p class="admin-help">Al final se publica el manifest de descargas: <code>{{ k.key }}</code> ({{ k.remote }}). Las claves de cada documento están en su «Detalle técnico».</p>
+  {% endfor %}
+  {% if plan.keys and not plan.remote_checked %}<p class="admin-help">El estado en Spaces no se verificó: la lectura remota no está autorizada en este entorno.</p>{% endif %}
   <p class="admin-help">{{ statement }} Las APIs «protegidas» o con diferencia local no se modifican. Un archivo con tag distinto y contenido idéntico no se reescribe ni se publica.</p>
 
   {% if plan.writes and not plan.errors %}

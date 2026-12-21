@@ -33,6 +33,7 @@ from pathlib import Path
 
 import config
 from core import remote_store
+from webapp.services import catalog_cds_docs
 
 
 class _BusyHold:
@@ -65,6 +66,9 @@ WRITE_STATUSES = ("new", "changed", "maybe")                              # lo q
 STATUS_TEXT = {
     "new": "nueva", "changed": "cambió (tag y tamaño distintos: el contenido cambia)", "maybe": "tag distinto, mismo tamaño (metadatos o contenido de igual tamaño: se verifica por hash al aplicar)",
     "unchanged": "sin cambio detectado", "protected": "protegida: no se modifica", "diverged": "el local difiere de su copia en caché: no se pisa",
+    # Estados de PRESENTACIÓN de documentos que el origen de esta sincronización no lista (no entran al plan ni al plan_id: se conservan siempre).
+    "absent": "ya no está en el origen: se conserva", "other_origin": "de otro origen (no la administra esta sincronización): se conserva",
+    "local_only": "solo en el catálogo, sin origen registrado: se conserva",
 }
 _JOURNAL_ID = re.compile(r"^\d{8}T\d{6}Z$")
 
@@ -93,6 +97,28 @@ class PlannedKey:
     remote: str = "no verificado"       # existe | no existe | no verificado
 
 
+@dataclass(frozen=True)
+class Location:
+    """Dónde vive una copia de un documento: la caché de descargas (crudo del origen) o el catálogo (``APIs/``, lo único que el Catálogo lee)."""
+    label: str                  # «Caché de descargas» | «Catálogo»
+    rel: str                    # «catalog_local/.csn_cache/01. APIs/X.md» | «catalog_local/APIs/X.md»
+    state: str                  # estado legible del archivo hoy y de lo que hará el apply
+    key: str = ""               # clave exacta de Spaces si el apply la publicaría
+    remote: str = ""            # su estado en Spaces (existe | no existe | no verificado)
+
+
+@dataclass(frozen=True)
+class Document:
+    """UNA fila de la presentación por documento de ORIGEN (identidad = ruta en el origen, no el nombre: dos homónimos de orígenes distintos son dos filas)."""
+    name: str                   # «X.md»
+    origin: str                 # «01. APIs/X.md» (ruta en el origen) o «» si no hay origen registrado
+    status: str                 # estado del plan (new|changed|…) o de presentación (absent|other_origin|local_only)
+    detail: str = ""
+    locations: tuple[Location, ...] = ()
+    homonyms: tuple[str, ...] = ()      # otros orígenes registrados con el MISMO nombre (comparten el único archivo APIs/<X>.md del catálogo)
+    declared: str = ""                  # entidad que define el CÓDIGO si NO es la del nombre (definición de referencia relacionada: no sustituye la de <X>)
+
+
 @dataclass
 class Plan:
     folder: str | None = None
@@ -106,6 +132,7 @@ class Plan:
     errors: list[str] = field(default_factory=list)
     plan_id: str = ""
     root_folders: list[str] = field(default_factory=list)
+    documents: list[Document] = field(default_factory=list)       # presentación: una fila por documento de origen (NO entra al plan_id)
 
     def of(self, *statuses: str) -> list[Item]:
         return [i for i in self.items if i.status in statuses]
@@ -252,7 +279,73 @@ def build_plan(graph_token: str) -> Plan:
         plan.remote_checked = True
         plan.scope_keys = _scope_listing(plan.folder) or set()
     plan.plan_id = _plan_id(plan)
+    plan.documents = _documents(plan, gen, out, cache, manifest)
     return plan
+
+
+def _documents(plan: Plan, gen, out: Path, cache: Path, manifest_folder: dict) -> list[Document]:
+    """Presentación del plan: UNA fila por documento de ORIGEN. La caché de descargas (crudo) y el catálogo (``APIs/``) son dos copias del MISMO documento, no dos documentos: van
+    en el detalle técnico de su fila, con su estado y, si el apply las publicaría, su clave de Spaces. La identidad es la ruta en el origen (no el nombre): homónimos de orígenes
+    distintos (p. ej. ``01. APIs/X.md`` y ``02. Data Products/01. APIs/X.md``) son filas distintas, y cada una avisa que comparten el único ``APIs/X.md`` del catálogo.
+    Solo lectura; no cambia el plan, su ``plan_id`` ni lo que el apply escribe."""
+    keys = {k.local: k for k in plan.keys}
+    apis_dir = out / "APIs"
+    in_subtree = f"{plan.folder}/" if plan.folder else None
+
+    def is_api_doc(rel: str) -> bool:
+        p = Path(rel)
+        return p.suffix.lower() == ".md" and gen._catalog_dir_kind(p.parent.name) in APIS_KINDS
+
+    rows: list[tuple[str, str, str, str]] = [(i.name, i.rel, i.status, i.detail) for i in plan.items]
+    covered = {i.rel for i in plan.items}
+    for rel in plan.absent_cache:
+        if rel not in covered:
+            rows.append((Path(rel).name, rel, "absent", ""))
+            covered.add(rel)
+    for rel in sorted(manifest_folder):
+        if rel not in covered and is_api_doc(rel) and not (in_subtree and rel.startswith(in_subtree)):
+            rows.append((Path(rel).name, rel, "other_origin", f"origen registrado: {Path(rel).parent.as_posix()}"))
+            covered.add(rel)
+    named = {Path(r).name for r in covered}
+    rows += [(n, "", "local_only", "") for n in plan.local_names if n not in named]
+
+    origins: dict[str, list[str]] = {}
+    for name, rel, _s, _d in rows:
+        if rel:
+            origins.setdefault(name, []).append(rel)
+
+    def shown(path: Path) -> str:
+        rel = _under(path, out)
+        return f"catalog_local/{rel}" if rel is not None else str(path)
+
+    def location(label: str, path: Path, state: str) -> Location:
+        k = keys.get(str(path))
+        return Location(label, shown(path), state, k.key if k else "", k.remote if k else "")
+
+    docs: list[Document] = []
+    for name, rel, status, detail in sorted(rows, key=lambda r: (r[0].lower(), r[1])):
+        target = apis_dir / name
+        writes = status in WRITE_STATUSES
+        local_text = _norm_text(target) if target.is_file() else None
+        locs: list[Location] = []
+        if rel:
+            raw = cache / rel
+            if raw.is_file():
+                same = "" if local_text is None else (" · igual al catálogo" if _norm_text(raw) == local_text else " · distinto del catálogo")
+                state = f"presente ({raw.stat().st_size} B){same}"
+            else:
+                state = "ausente"
+            locs.append(location("Caché de descargas", raw, state + (" · se descarga al aplicar" if writes else " · no se toca")))
+        if target.is_file():
+            state = f"presente ({target.stat().st_size} B)" + (" · se reescribe al aplicar si el contenido cambia" if writes else " · no se toca")
+        else:
+            state = "ausente" + (" · se crea al aplicar" if writes else "")
+        locs.append(location("Catálogo", target, state))
+        source = target if target.is_file() else (cache / rel if rel else target)
+        entity = catalog_cds_docs.declared_entity(source) if source.is_file() else ""
+        declared = entity if entity and entity.upper() != Path(name).stem.upper() else ""
+        docs.append(Document(name, rel, status, detail, tuple(locs), tuple(o for o in origins.get(name, []) if o != rel), declared))
+    return docs
 
 
 def _under(path: Path, root: Path) -> str | None:
