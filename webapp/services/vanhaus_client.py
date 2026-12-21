@@ -809,7 +809,8 @@ SUPPLIES_INVALID = "SUPPLIES_INVALID"
 _IID, _EID = r"ins_[0-9a-z]{1,28}", r"exe_[0-9a-z_]{1,64}"
 FLOW_ROUTES = (
     ("GET", r"/installations"), ("POST", r"/installations"), ("GET", rf"/installations/{_IID}"),
-    *(("POST", rf"/installations/{_IID}/{v}") for v in ("space", "location", "decisions", "approve", "execute", "stop", "inventory", "scope")),
+    *(("POST", rf"/installations/{_IID}/{v}") for v in ("space", "location", "decisions", "approve", "execute", "stop", "inventory", "scope", "revisions")),
+    ("POST", rf"/installations/{_IID}/revision/cancel"),                                    # cancelar SOLO la ampliación en curso   # revisions: «Agregar componentes»
     ("POST", rf"/installations/{_IID}/executions/{_EID}/resume"),
     # Lecturas de seguimiento: eventos de la operación en curso y detalle de una ejecución terminada (tiempos, espacio, registro de custodia).
     ("GET", rf"/installations/{_IID}/operation/events\?since=[0-9]{{1,9}}"), ("GET", rf"/installations/{_IID}/executions/{_EID}"),

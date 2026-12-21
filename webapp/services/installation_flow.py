@@ -24,7 +24,7 @@ _log = logging.getLogger(__name__)
 
 CONN_KEYS = ("host", "token_url", "client_id", "client_secret")
 SPACE_RE = re.compile(r"^[A-Z0-9_]{1,64}$")
-ACTIONS = ("create", "space", "inventory", "location", "decide", "approve", "execute", "resume", "stop", "scope", "naming")
+ACTIONS = ("create", "space", "inventory", "location", "decide", "approve", "execute", "resume", "stop", "scope", "naming", "revision", "cancel_revision")
 PRESETS = ("FULL", "SEMANTIC_ONLY", "ORCHESTRATION_ONLY")                  # solo para validar la FORMA del pedido; cuáles aplican lo dice el servicio
 NAMING = ("ORIGINAL", "SUFFIX")
 SOURCE_RE = __import__("re").compile(r"^[A-Za-z0-9_./:]{1,80}$")   # nombre técnico de una fuente del destino
@@ -36,7 +36,8 @@ WRITES_TARGET = {"approve", "execute", "resume", "stop"}
 def read_only() -> bool:
     import os
     return os.environ.get("INSTALLATION_HOMOLOGATION_READ_ONLY", "").strip() == "1"
-NEEDS_CONNECTION = {"create", "space", "inventory", "execute", "resume"}
+NEEDS_CONNECTION = {"create", "space", "inventory", "execute", "resume", "revision"}
+READ_ACTIONS = ("create", "spaces", "space", "inventory", "revision")   # leen el destino: la conexión usada queda PROPUESTA hasta acreditarse   # «Agregar componentes» relee el destino
 
 STEPS = (("package", "Paquete recibido"), ("destination", "Conexión y Space de destino"), ("location", "Ubicación"),
          ("decisions", "Decisiones"), ("review", "Revisión y aprobación del plan"), ("execution", "Ejecución y resultado"))
@@ -64,6 +65,17 @@ BLOCKS = {
     "NOTHING_TO_RESUME": "La última ejecución no admite reanudación.",
     "NOT_THE_LAST_EXECUTION": "Solo se puede reanudar la última ejecución.",
     "NO_EXECUTION_RUNNING": "No hay una ejecución en curso para detener.",
+    "REVISION_ALREADY_OPEN": "Ya hay una revisión de alcance abierta en esta instalación: completala (aprobar y ejecutar) antes de agregar otros componentes.",
+    "NOTHING_TO_ADD": "Lo seleccionado ya está instalado. Elegí al menos un componente que falte.",
+    "INSTALLATION_NOT_COMPLETED": "La última ejecución de esta instalación no terminó: reanudala antes de agregar componentes.",
+    "INSTALLATION_NOT_EXECUTED": "Esta instalación todavía no se ejecutó: completá su alcance actual antes de agregar componentes.",
+    "PACKAGE_CHANGE_NOT_ADDITIVE": "La versión elegida cambia objetos que esta instalación ya tiene: solo una versión que agrega componentes puede ampliarla.",
+    "REVISION_DIFFERENCES_PENDING": "Hay diferencias en el destino sobre objetos ya instalados que entran en esta revisión: resolvelas antes de aprobar.",
+    "REVISION_KEEPS_IDENTITY": "Una revisión conserva los nombres, el sufijo y el destino de la instalación.",
+    "CONSUMPTION_CLASSIFICATION_REQUIRED": "Esta revisión solo vuelve a crear objetos que la instalación ya había creado; su consumo todavía no está definido y no se puede ejecutar.",
+    "NO_REVISION_IN_PROGRESS": "No hay una ampliación en curso para cancelar: la instalación ya está completada.",
+    "REVISION_SCOPE_MISMATCH": "El plan no contiene todo lo que pediste agregar: no se aprueba ni se ejecuta un alcance distinto. Revisá la selección.",
+    "IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST": "Esa solicitud ya se usó con otra selección: volvé a abrir «Agregar componentes».",
     "INVALID_LOCATION": "La ubicación indicada no es válida.",
     "INVALID_CHOICE": "La opción elegida no es válida para esa decisión.",
     "UNKNOWN_DECISION": "La decisión ya no corresponde al plan vigente.",
@@ -367,9 +379,26 @@ def _installations(client: vh.InstallationClient, allowed: dict[str, dict], limi
     return out
 
 
+def current_executions(v: dict | None) -> list[dict]:
+    """Ejecuciones de la revisión de alcance VIGENTE (cada «Agregar componentes» abre una revisión de la MISMA instalación)."""
+    if not isinstance(v, dict):
+        return []
+    rev = ((v.get("revision") or {}).get("number")) or 1
+    return [e for e in v.get("executions") or [] if (e.get("revision") or 1) == rev]
+
+
+def revision_key(iid: str, number: int, items: list[str], supply: str | None) -> str:
+    """Clave de idempotencia de «Agregar componentes»: la MISMA selección sobre la misma revisión repite la misma solicitud (recargar,
+    reenviar o doble clic nunca abren otra revisión)."""
+    import hashlib
+    h = hashlib.sha256(("|".join(sorted(items)) + "#" + (supply or "")).encode()).hexdigest()[:16]
+    return f"hub-{iid}-r{number + 1}-{h}"
+
+
 def act(client: vh.InstallationClient, allowed: dict[str, dict], action: str, form: dict, *, resolve_profile=None,
-        memo: dict | None = None) -> dict:
-    """Ejecuta UNA acción del recorrido y devuelve la vista resultante del servicio. Valida solo la forma y el gobierno del Hub."""
+        memo: dict | None = None, known=None) -> dict:
+    """Ejecuta UNA acción del recorrido y devuelve la vista resultante del servicio. Valida solo la forma y el gobierno del Hub.
+    ``known``: instalaciones que el Hub ya referenció para este modelo (una de una versión anterior puede ampliarse con la vigente)."""
     if action not in ACTIONS:
         raise FlowError("INVALID_ACTION", "Acción no reconocida.")
     if action in WRITES_TARGET and read_only():
@@ -390,7 +419,9 @@ def act(client: vh.InstallationClient, allowed: dict[str, dict], action: str, fo
         # reenvío, otra pestaña o un doble clic ya encuentran la nueva y no crean una tercera.
         fresh = (form.get("new_base") or "").strip()
         if existing and not (fresh and existing[0]["installation_id"] == fresh):
-            raise FlowError("INSTALLATION_EXISTS", "Ya existe una instalación de este paquete. Retomala desde «Instalaciones en curso».")
+            # La instalación de este paquete ya existe: se ABRE (en curso, terminada o lista para «Agregar componentes»); nunca otra ni un
+            # bloqueo que obligue a iniciar una nueva para completar su alcance.
+            return view(client, existing[0]["installation_id"], memo=memo)
         received(client, sid, memo=memo)                            # solo se crea sobre un paquete que el servicio lista como recibido
         try:
             return _call(client, "POST", "/installations", {"supply": sid, "connection": conn, **({"space": space} if space else {})})
@@ -400,9 +431,25 @@ def act(client: vh.InstallationClient, allowed: dict[str, dict], action: str, fo
                 memo.pop("rows", None)
     iid = form.get("iid") or ""
     current = view(client, iid, memo=memo)                          # gobierno del Hub en CADA paso: el paquete debe ser del alcance aprobado
+    p = f"/installations/{iid}"
+    if action == "revision":
+        # «Agregar componentes» sobre la MISMA instalación: con su paquete vigente o con una versión aprobada de ESTE modelo (el servicio
+        # admite solo una versión exclusivamente aditiva). Una instalación de una versión anterior se amplía si el Hub ya la referenció.
+        have = (current.get("supply") or {}).get("supply")
+        target = (form.get("supply_id") or "").strip() or have
+        if target not in allowed or (have not in allowed and iid not in set(known or ())):
+            raise FlowError("SUPPLY_NOT_IN_SCOPE", "La instalación no corresponde al alcance aprobado de este modelo.")
+        items = [x for x in (form.get("items") or "").split("\n") if x]
+        if not items:
+            raise FlowError("SCOPE_EMPTY", "Elegí al menos un componente para agregar.")
+        rev = ((current.get("revision") or {}).get("number")) or 1
+        supply = target if target != have else None
+        return _call(client, "POST", p + "/revisions", {"items": items, "idempotency_key": revision_key(iid, rev, items, supply),
+                                                        "connection": conn, **({"supply": supply} if supply else {})})
     if (current.get("supply") or {}).get("supply") not in allowed:
         raise FlowError("SUPPLY_NOT_IN_SCOPE", "La instalación no corresponde al alcance aprobado de este modelo.")
-    p = f"/installations/{iid}"
+    if action == "cancel_revision":                                 # cierra SOLO la ampliación en curso; la instalación completada queda
+        return _call(client, "POST", p + "/revision/cancel", {})
     if action == "space":
         return _call(client, "POST", p + "/space", {"space": space, "connection": conn})
     if action == "inventory":
@@ -454,7 +501,14 @@ def act(client: vh.InstallationClient, allowed: dict[str, dict], action: str, fo
             raise FlowError("INVALID_CHOICE", BLOCKS["INVALID_CHOICE"])
         return _call(client, "POST", p + "/decisions", {"key": "naming|identity", "choice": {"action": form["naming"]}})
     if action == "approve":
-        return _call(client, "POST", p + "/approve", {"plan_sha256": form.get("plan_sha256") or ""})
+        if pending_suggestions(view(client, iid, memo=memo)):       # una sugerencia sin confirmar no es una decisión registrada
+            raise FlowError("SUGGESTION_NOT_CONFIRMED", "Hay una sugerencia del servicio sin confirmar. Confirmala en su paso antes de aprobar el plan.")
+        # con la conexión de la ejecución: el servicio compara destino e identidad técnica con la lectura ANTES de aprobar
+        try:
+            conn = connection_from(form, resolve_profile=resolve_profile)
+        except FlowError:
+            conn = None
+        return _call(client, "POST", p + "/approve", {"plan_sha256": form.get("plan_sha256") or "", **({"connection": conn} if conn else {})})
     if action == "execute":
         return _call(client, "POST", p + "/execute", {"connection": conn})
     if action == "resume":
@@ -469,7 +523,7 @@ def step_states(v: dict | None) -> dict[str, str]:
     inv = (v.get("inventory") or {}).get("state")
     g = v.get("guide") or {}
     ap = (v.get("approval") or {}).get("state")
-    execs = v.get("executions") or []
+    execs = current_executions(v)
     dest_ok = inv == "ACQUIRED"
     dec_ok = dest_ok and g.get("phase") in ("READY_FOR_APPROVAL", "NOT_EXECUTABLE")
     s = {"package": "done", "destination": "done" if dest_ok else "current",
@@ -496,16 +550,55 @@ EXEC_REFUSALS = {
 }
 
 
+# Otra conexión ANTES de aprobar o ejecutar (barrera previa del servicio): la lectura anterior y su aprobación dejaron de valer.
+REREAD_REQUIRED = {
+    "TARGET_CHANGED": "La conexión nueva corresponde a otro destino (tenant o espacio) que el que se leyó.",
+    "READER_CHANGED": "La conexión nueva usa otra identidad técnica (client id) que la que leyó el destino; lo leído con la anterior "
+                      "(objetos, conexiones y permisos) ya no se puede dar por válido.",
+}
+REREAD_CODES = (*REREAD_REQUIRED, "DESTINATION_REREAD_REQUIRED")
+_REREAD_NEXT = (" La lectura anterior y la aprobación que dependía de ella dejaron de valer: volvé a leer el destino con esta conexión y "
+                "revisá el plan nuevo antes de aprobar. No se aplicó ningún cambio en el destino.")
+BLOCKS.update({c: t + _REREAD_NEXT for c, t in REREAD_REQUIRED.items()})
+BLOCKS["DESTINATION_REREAD_REQUIRED"] = ("Otra conexión anuló la lectura del destino. Volvé a leer el destino y revisá el plan nuevo antes de "
+                                         "aprobar. No se aplicó ningún cambio en el destino.")
+
+
+def unconfirmed(i: dict) -> bool:
+    """Sugerencia del servicio (p. ej. la ÚNICA conexión compatible) que el dueño todavía no confirmó: el servicio la aplica al plan, pero no
+    es una decisión registrada. El Hub la muestra con su opción y fundamento y la deja pendiente hasta que se confirme (un clic la registra)."""
+    return bool(i.get("suggested") or ((i.get("current") or {}).get("origin") == "ENGINE_SUGGESTED"))
+
+
+def registered(i: dict) -> bool:
+    """Decisión REGISTRADA: resuelta por el servicio y elegida (o declarada) por el dueño; nunca una sugerencia sin confirmar."""
+    return bool(i.get("resolved")) and not unconfirmed(i)
+
+
+def derived(i: dict) -> bool:
+    """Objeto existente que el servicio resolvió por relación técnica (p. ej. la tabla ``_Delta`` que acompaña a su tabla base): no es una
+    decisión propia, sigue a la de su base. Se informa como dependencia, sin tarjeta ni conteo."""
+    return i.get("kind") == "existing" and bool(i.get("resolved")) and not i.get("current")
+
+
+def pending_suggestions(v: dict | None) -> list[dict]:
+    return [i for i in (v or {}).get("decisions") or [] if i.get("blocking") and i.get("resolved") and unconfirmed(i)]
+
+
 def stage(v: dict | None) -> dict:
     """La ÚNICA interacción pertinente ahora (resolución progresiva, como el recorrido de referencia): leída de la vista del servicio."""
     if v is None:
         return {"id": "connect"}
     op, inv, g = v.get("operation"), (v.get("inventory") or {}).get("state"), v.get("guide") or {}
-    execs, ap = v.get("executions") or [], (v.get("approval") or {}).get("state")
+    execs, ap = current_executions(v), (v.get("approval") or {}).get("state")
     if op and op.get("kind") in ("EXECUTE", "RESUME"):
         return {"id": "running", "op": op}
     if op or inv in ("PENDING", "RUNNING"):
         return {"id": "acquiring"}
+    ri = (v.get("destination") or {}).get("read_invalidated")
+    if ri and not execs:
+        # otra conexión anuló la lectura (y la aprobación que dependía de ella): solo una lectura nueva del destino regenera el plan
+        return {"id": "reread", "code": ri.get("code"), "at": ri.get("at"), "text": REREAD_REQUIRED.get(ri.get("code"))}
     hist = v.get("history") or []
     last_ev = hist[-1] if hist else {}
     if last_ev.get("kind") == "EXECUTION_FAILED_TO_COMPLETE":
@@ -517,6 +610,8 @@ def stage(v: dict | None) -> dict:
         return {"id": "destination", "code": (v.get("inventory") or {}).get("code")}
     if execs:
         return {"id": "result", "last": execs[-1]}
+    if (v.get("revision") or {}).get("closed"):                     # revisión sin nada que crear: cerrada antes de ejecutar, sin consumo
+        return {"id": "result", "last": (v.get("executions") or [None])[-1], "closed": True}
     if ap == "VALID":
         return {"id": "ready"}
     if g.get("next"):
@@ -525,6 +620,11 @@ def stage(v: dict | None) -> dict:
         group = [i for i in items if i.get("blocking") and i.get("kind") == (cur or {}).get("kind")]
         return {"id": "decide", "item": cur, "group": KIND_GROUP.get((cur or {}).get("kind"), "Decisiones"),
                 "done": len([i for i in group if i.get("resolved")]), "total": len(group)}
+    sug = pending_suggestions(v)
+    if sug:                                                         # el servicio ya la aplicó, pero falta que el dueño la confirme
+        group = [i for i in v.get("decisions") or [] if i.get("blocking") and i.get("kind") == sug[0].get("kind")]
+        return {"id": "decide", "item": sug[0], "group": KIND_GROUP.get(sug[0].get("kind"), "Decisiones"),
+                "done": len([i for i in group if registered(i)]), "total": len(group)}
     if g.get("phase") == "READY_FOR_APPROVAL":
         return {"id": "review"}
     return {"id": "blocked", "phase": g.get("phase"), "reasons": g.get("reasons") or g.get("insufficient") or g.get("rejected") or []}
@@ -541,7 +641,7 @@ def summary(v: dict | None) -> list[tuple[str, str]]:
                     f" · {(v.get('destination_inventory') or {}).get('objects', 0)} objetos leídos del destino"))
         loc = (v.get("location") or {}).get("choice") or {"mode": "ROOT"}
         out.append(("Ubicación", {"ROOT": "raíz del Space", "EXISTING": f"carpeta {loc.get('folder')}", "NEW": f"carpeta nueva «{loc.get('name')}»"}[loc["mode"]]))
-    items = [i for i in v.get("decisions") or [] if i.get("blocking") and i.get("resolved")]
+    items = [i for i in v.get("decisions") or [] if i.get("blocking") and registered(i) and not derived(i)]
     for kind, label in KIND_GROUP.items():
         done = [i for i in items if i.get("kind") == kind]
         if done:
@@ -572,36 +672,130 @@ def _conn_path(request, iid: str):
     return Path(config.BASE_DIR) / config.CATALOG_INSTALLATION_NAME / "connections" / f"{key}-{iid}.json"
 
 
-def save_connection(request, iid: str, conn: dict) -> None:
+_CONN_PUBLIC = ("profile_id", "host", "token_url", "client_id")
+READER_CONTRACT = "installation-reader/v1"
+
+
+def reader_ref(conn: dict | None) -> str | None:
+    """Huella NO secreta de la identidad técnica declarada (host + token URL + client id), la MISMA que registra el servicio como ``read_by``
+    (``installation-reader/v1``). El secreto no participa: renovarlo para la misma identidad no cambia la huella."""
+    c = {k: str((conn or {}).get(k) or (conn or {}).get(FORM_FIELDS.get(k, k)) or "").strip() for k in ("host", "token_url", "client_id")}
+    if not all(c.values()):
+        return None
+    import hashlib
+    raw = "|".join((READER_CONTRACT, c["host"].rstrip("/").lower(), c["token_url"].rstrip("/").lower(), c["client_id"]))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def reader_of(form: dict, *, resolve_profile=None) -> str | None:
+    """Huella de la conexión de ESTA solicitud (perfil resuelto en el servidor o formulario manual); ``None`` si no se puede derivar."""
+    try:
+        return reader_ref(connection_from(dict(form), resolve_profile=resolve_profile))
+    except FlowError:
+        return None
+
+
+def _conn_rec(request, iid: str) -> tuple:
+    """(ruta, registro) de la referencia NO secreta: ``conn`` = conexión ACEPTADA (la que el servicio acreditó leyendo el destino) y
+    ``proposed`` = conexión PROPUESTA, en uso hasta que una lectura del servicio la acredite o la rechace. Nunca secretos ni tokens."""
     import json
     import time
+    from webapp.services import datasphere_assessment_service as dsa
+    path = _conn_path(request, iid)
+    if path is None or not path.is_file():
+        return path, {}
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    if time.time() - float(rec.get("created_at", 0)) > dsa.RESULT_TTL_S:
+        path.unlink(missing_ok=True)
+        from core import remote_store
+        remote_store.delete_path(path)                                  # vencida: también fuera del almacén durable
+        return path, {}
+    return path, rec
+
+
+def _write_rec(path, rec: dict) -> None:
+    import json
+    import time
+    from core import remote_store                                       # durable: mismo write-through que el resto de lo persistido del Hub
+    remote_store.write_through(path, json.dumps({**rec, "created_at": time.time()}))
+
+
+def _public(conn: dict | None) -> dict:
+    return {k: str(conn[k]) for k in _CONN_PUBLIC if (conn or {}).get(k)}
+
+
+def save_connection(request, iid: str, conn: dict, ident: str | None = None) -> None:
+    """Conexión ACEPTADA directamente (sin propuesta pendiente)."""
     try:
-        path = _conn_path(request, iid)
+        path, rec = _conn_rec(request, iid)
         if path is None or not conn:
             return
-        from core import remote_store                                   # durable: mismo write-through que el resto de lo persistido del Hub
-        remote_store.write_through(path, json.dumps({"created_at": time.time(), "conn": {k: conn[k] for k in ("profile_id", "host", "token_url", "client_id") if conn.get(k)}}))
+        _write_rec(path, {"conn": _public(conn), "ident": ident or reader_ref(conn)})
     except Exception:                                                   # noqa: BLE001 — solo comodidad: sin contexto se vuelve a pedir
         return
 
 
-def load_connection(request, iid: str) -> dict:
-    import json
-    import time
-    from webapp.services import datasphere_assessment_service as dsa
+def propose_connection(request, iid: str, conn: dict, *, ident: str | None, label: str | None = None, inv_at: str | None = None) -> None:
+    """Conexión PROPUESTA (una lectura del destino en curso, u otra conexión que el servicio rechazó antes de aprobar). No reemplaza a la
+    aceptada: la reemplaza ``settle_connection`` solo cuando el servicio acredita una lectura hecha con ESTA identidad. Misma identidad que la
+    aceptada (p. ej. solo se renovó el secreto) ⇒ no hay nada que proponer."""
     try:
-        path = _conn_path(request, iid)
-        if path is None or not path.is_file():
-            return {}
-        rec = json.loads(path.read_text(encoding="utf-8"))
-        if time.time() - float(rec.get("created_at", 0)) > dsa.RESULT_TTL_S:
-            path.unlink(missing_ok=True)
-            from core import remote_store
-            remote_store.delete_path(path)                              # vencida: también fuera del almacén durable
-            return {}
-        return {k: str(v) for k, v in (rec.get("conn") or {}).items() if k in ("profile_id", "host", "token_url", "client_id")}
+        path, rec = _conn_rec(request, iid)
+        if path is None or not conn:
+            return
+        pub = _public(conn)
+        if rec.get("conn") and (ident and ident == (rec.get("ident") or reader_ref(rec["conn"])) or pub == rec["conn"]):
+            rec.pop("proposed", None)
+        else:
+            import time
+            rec["proposed"] = {"conn": pub, "ident": ident, "label": label, "inv_at": inv_at, "at": time.time()}
+        _write_rec(path, rec)
+    except Exception:                                                   # noqa: BLE001
+        return
+
+
+def connection_record(request, iid: str) -> dict:
+    try:
+        _, rec = _conn_rec(request, iid)
+    except Exception:                                                   # noqa: BLE001
+        rec = {}
+    return {"accepted": rec.get("conn") or {}, "proposed": rec.get("proposed")}
+
+
+def load_connection(request, iid: str) -> dict:
+    """La conexión EN USO para esta instalación: la propuesta mientras está pendiente; si no, la aceptada."""
+    try:
+        _, rec = _conn_rec(request, iid)
+        got = (rec.get("proposed") or {}).get("conn") or rec.get("conn") or {}
+        return {k: str(v) for k, v in got.items() if k in _CONN_PUBLIC}
     except Exception:                                                   # noqa: BLE001
         return {}
+
+
+def settle_connection(request, iid: str, v: dict | None) -> dict | None:
+    """Resuelve una conexión propuesta con la vista del SERVICIO (nunca con el mero retorno de una operación asíncrona): se ACEPTA cuando el
+    servicio acredita una lectura del destino hecha con su identidad (``read_by``); se RECHAZA cuando esa lectura falla. Mientras tanto sigue
+    propuesta. Devuelve ``{"state": "accepted"|"rejected"|"pending", ...}`` o ``None`` si no hay propuesta."""
+    try:
+        path, rec = _conn_rec(request, iid)
+        prop = rec.get("proposed")
+        if path is None or not prop or not v:
+            return None
+        dest, inv = v.get("destination") or {}, v.get("inventory") or {}
+        if v.get("operation") or inv.get("state") in ("PENDING", "RUNNING"):
+            return {"state": "pending"}
+        newer = inv.get("at") and inv.get("at") != prop.get("inv_at")
+        if inv.get("state") == "ACQUIRED" and not dest.get("read_invalidated") and (
+                (prop.get("ident") and dest.get("read_by") == prop["ident"]) or (not prop.get("ident") and newer)):
+            _write_rec(path, {"conn": prop["conn"], "ident": prop.get("ident")})
+            return {"state": "accepted", "conn": prop["conn"], "label": prop.get("label")}
+        if inv.get("state") == "FAILED" and newer:
+            rec.pop("proposed", None)
+            _write_rec(path, rec)
+            return {"state": "rejected", "code": inv.get("code")}
+        return {"state": "pending"}
+    except Exception:                                                   # noqa: BLE001
+        return None
 
 
 def _affinity(origin: str, space: str) -> tuple:
@@ -651,7 +845,7 @@ def approve_and_run(client: vh.InstallationClient, allowed: dict, form: dict, *,
         raise FlowError("HOMOLOGATION_READ_ONLY", "Homologación de solo lectura: aprobar, ejecutar, reanudar o detener están deshabilitados en este entorno.")
     v = view(client, form.get("iid") or "")
     if (v.get("approval") or {}).get("state") != "VALID":
-        act(client, allowed, "approve", form)
+        act(client, allowed, "approve", form, resolve_profile=resolve_profile)
     return act(client, allowed, "execute", form, resolve_profile=resolve_profile)
 
 
@@ -684,8 +878,12 @@ def steps(v: dict | None, spaces: dict | None = None) -> dict:
             st["status"] = "DONE"
             if v:
                 sc, pk = v.get("scope") or {}, v.get("package") or {}
-                n = len((v.get("plan") or {}).get("artifacts") or []) or len([a for a in sc.get("artifacts") or [] if a.get("seleccionado")])
-                st["summary"] = f"{SCOPE_LABEL.get(sc.get('preset') or 'FULL', 'Selección propia')} · {n} objetos"
+                comp = companions(v)
+                pa = [a["artefacto"] for a in (v.get("plan") or {}).get("artifacts") or []]
+                names = pa or [a["artefacto"] for a in sc.get("artifacts") or [] if a.get("seleccionado")]
+                n, tech = len([x for x in names if x not in comp]), len([x for x in names if x in comp])
+                st["summary"] = (f"{SCOPE_LABEL.get(sc.get('preset') or 'FULL', 'Selección propia')} · {n} objeto{'s' if n != 1 else ''}"
+                                 + (f" + {tech} tabla{'s' if tech != 1 else ''} delta técnica{'s' if tech != 1 else ''}" if tech else ""))
                 if pk.get("status") not in (None, "BUILT"):          # el servicio no puede componer esa selección: se informa, no se corrige solo
                     st.update(status="BLOCKED", pending=1)
         elif sid == "space":
@@ -704,13 +902,15 @@ def steps(v: dict | None, spaces: dict | None = None) -> dict:
             st["summary"] = {"ROOT": "Raíz del espacio", "EXISTING": f"Carpeta {ch.get('folder')}", "NEW": f"Carpeta nueva «{ch.get('name')}»"}[ch["mode"]]
             st["status"] = "DONE" if res.get("state") in (None, "RESOLVED") else "BLOCKED"
         else:
-            decs = [i for i in items if i.get("kind") in STEP_KINDS[sid]]
+            every = [i for i in items if i.get("kind") in STEP_KINDS[sid]]
+            decs = [i for i in every if not derived(i)]
             st["decisions"] = decs
+            st["derived"] = [i for i in every if derived(i)]
             if sid == "names":
                 changed = [i for i in decs if i.get("resolved")]
                 st.update(status="OPTIONAL", summary=f"{len(changed)} de {len(decs)} personalizados" if decs else "Sin observaciones")
             else:
-                pend = [i for i in decs if i.get("blocking") and not i.get("resolved") and not i.get("rejected")]
+                pend = [i for i in decs if i.get("blocking") and not registered(i) and not i.get("rejected")]
                 st["pending"] = len(pend)
                 st["status"] = "BLOCKED" if any(i.get("rejected") for i in decs) else ("PENDING" if pend else "DONE")
                 st["summary"] = " · ".join(f"{i['subject']} → {_chosen(i)}"
@@ -724,7 +924,7 @@ def steps(v: dict | None, spaces: dict | None = None) -> dict:
         out.append(st)
     current = next((s["id"] for s in out if s["status"] == "BLOCKED"), None) or next((s["id"] for s in out if s["status"] == "PENDING"), None)
     left = [s for s in out if s["status"] in ("PENDING", "BLOCKED")]
-    return {"rows": out, "current": current, "left": len(left), "ready": bool(v) and acquired and not left
+    return {"rows": out, "current": current, "left": len(left), "ready": bool(v) and acquired and not left and not pending_suggestions(v)
             and ((v.get("guide") or {}).get("phase") == "READY_FOR_APPROVAL" or (v.get("approval") or {}).get("state") == "VALID")}
 
 
@@ -743,6 +943,8 @@ def _chosen(i: dict) -> str:
     c = i.get("current") or {}
     if not i.get("resolved"):
         return "sin asignar"
+    if unconfirmed(i):
+        return f"{c.get('target') or ACT_LABEL.get(c.get('action'), '…')} (sugerida, sin confirmar)"
     return c.get("target") or ACT_LABEL.get(c.get("action"), "…")
 
 
@@ -752,6 +954,33 @@ def _chosen(i: dict) -> str:
 OP_LABEL = {"PRECHECK_TARGET": "Verificación previa", "CREATE_OBJECT_NO_DEPLOY": "Crear", "VERIFY_DESIGN_TIME": "Verificar definición",
             "DEPLOY_OBJECT": "Desplegar", "VERIFY_RUN_TIME": "Verificar despliegue", "VERIFY_FINAL_STATE": "Verificación final",
             "CREATE_FOLDER": "Crear carpeta", "MOVE_TO_FOLDER": "Ubicar en carpeta"}
+READ_ONLY_OPS = ("PRECHECK_", "VERIFY_")                          # leen el destino; nunca lo modifican
+
+
+def companions(v: dict | None) -> dict[str, str]:
+    """Compañeras técnicas del alcance (p. ej. ``_Delta``) → su tabla base, según la relación que declara el SERVICIO en ``scope.artifacts``
+    (``companion``/``companion_of``). El Hub no las deduce por el nombre."""
+    return {a["artefacto"]: a.get("companion_of") or "" for a in ((v or {}).get("scope") or {}).get("artifacts") or [] if a.get("companion")}
+
+
+def plan_counts(v: dict | None) -> dict:
+    """Resumen del PLAN EFECTIVO: objetos lógicos por modo de instalación (las compañeras técnicas aparte, siguen a su base) y operaciones
+    separadas en las que MODIFICAN el destino y las verificaciones de solo lectura."""
+    comp = companions(v)
+    pa = ((v or {}).get("plan") or {}).get("artifacts") or []
+    logical = [a for a in pa if a.get("artefacto") not in comp]
+    new = sum(1 for a in logical if a.get("instalacion") == "CREATE")
+    reuse = sum(1 for a in logical if a.get("instalacion") == "REUSE")
+    ops = (v or {}).get("operations") or {}
+    kinds = ops.get("by_kind") or {}
+    modify = {k: c for k, c in kinds.items() if not k.startswith(READ_ONLY_OPS)}
+    checks = {k: c for k, c in kinds.items() if k.startswith(READ_ONLY_OPS)}
+    return {"new": new, "reuse": reuse, "other": len(logical) - new - reuse, "technical": len(pa) - len(logical),
+            "modify": ops.get("mutative") if ops.get("mutative") is not None else sum(modify.values()),
+            "modify_kinds": [(OP_LABEL.get(k, k), c) for k, c in modify.items()],
+            "checks": sum(checks.values()), "check_kinds": [(OP_LABEL.get(k, k), c) for k, c in checks.items()]}
+
+
 STATE_LABEL = {"SUCCEEDED": ("green", "Completado"), "UNVERIFIED": ("amber", "Aplicado sin verificar"), "PARTIAL": ("amber", "Parcial"),
                "PENDING": ("grey", "No intentado"), "NOT_ATTEMPTED": ("grey", "No intentado"), "BLOCKED": ("red", "Bloqueado"),
                "INTERRUPTED": ("amber", "Interrumpido"), "FAILED": ("red", "Falló"), "INDETERMINATE": ("amber", "Indeterminado"),

@@ -597,7 +597,7 @@ def test_guided_flow_end_to_end_against_local_engine(wired, monkeypatch, tmp_pat
         assert iid in page and 'class="catalog-back"' in page and "/catalog/flow?flow=f1" in page and "no-copilot" in page
         assert other.get(f"/catalog/flow/installation/page?flow=f1&iid={iid}").status_code == 403
         assert f'name="iid" value="{iid}"' in owner.get("/catalog/flow/installation/page?flow=f1").text          # sin iid: se retoma la existente
-        assert "INSTALLATION_EXISTS" in post("create", supply_id=sid, space="SP_DESTINO", **conn)       # reenviar no crea otra
+        assert "INSTALLATION_EXISTS" not in post("create", supply_id=sid, space="SP_DESTINO", **conn)   # reenviar ABRE la existente, no crea otra
         assert len(eng.flow("GET", "/installations")["installations"]) == 1
         base["iid"] = iid
 
@@ -1019,10 +1019,92 @@ def test_connection_reference_survives_relogin_per_user_and_starting_never_repla
     assert fs.load_connection(again, "ins_abc123") == {"host": "https://a.example", "token_url": "https://a.example/t", "client_id": "cid"}
     assert fs.load_connection(other, "ins_abc123") == {}
     assert "never-stored" not in "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "catalog-installation" / "connections").glob("*.json"))
-    # Router: un inicio con otra conexión no reemplaza la referencia que leyó el destino.
+    # Router: ninguna operación reemplaza la referencia ACEPTADA por su mero retorno; aprobar, iniciar o reanudar nunca la reemplazan.
     from webapp.routers import catalog_installation as ci
     src = open(ci.__file__, encoding="utf-8").read()
-    assert 'in ("create", "spaces", "space", "inventory")' in src and "conn = stored or conn" in src
+    assert "inst_conn_change" not in src and "save_connection(" not in src
+    assert "flow_svc.propose_connection(" in src and "flow_svc.settle_connection(" in src and "conn = stored or conn" in src
+    # el secreto ingresado al aprobar/iniciar/reanudar queda solo en memoria de la sesión (no se vuelve a pedir en la ampliación)
+    assert '"revision", "approve_run", "execute", "resume") \\' in src
+
+
+def _conn_req(tmp_path, monkeypatch, email="owner@danwor.com"):
+    from types import SimpleNamespace as NS
+    import config
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path)
+    tok = auth_service.create_session({"email": email, "name": "Uno", "first_name": "T", "family_name": "U"})
+    return NS(cookies={auth_service.COOKIE_NAME: tok}, state=NS())
+
+
+A_CONN = {"host": "https://sim.invalid", "token_url": "https://sim.invalid/oauth/token", "client_id": "cid-sim"}
+
+
+def test_reader_fingerprint_is_the_service_contract_and_ignores_the_secret():
+    """Misma huella que el servicio (``installation-reader/v1``, vector compartido con el Engine): host + token URL + client id; el
+    secreto no participa (renovarlo no es cambiar de identidad) y el client id sí (otra identidad técnica)."""
+    from webapp.services import installation_flow as fs
+    assert fs.reader_ref(A_CONN) == "3664e2666b3913a5"
+    assert fs.reader_ref({**A_CONN, "host": "https://Sim.invalid/", "client_secret": "otro"}) == "3664e2666b3913a5"
+    assert fs.reader_ref({**A_CONN, "client_id": "cid-otro"}) != "3664e2666b3913a5"
+    assert fs.reader_of({"host": A_CONN["host"], "token_url": A_CONN["token_url"], "datasphere_client_id": "cid-sim",
+                         "datasphere_client_secret": "s"}) == "3664e2666b3913a5"
+
+
+def test_a_proposed_connection_is_accepted_only_when_the_service_credits_a_read_with_it(tmp_path, monkeypatch):
+    """Conexión PROPUESTA ≠ ACEPTADA: el retorno de una operación asíncrona no la acepta; la acepta la vista del servicio cuando acredita una
+    lectura hecha con SU identidad (``read_by``), y una lectura fallida la rechaza conservando la anterior. Renovar solo el secreto no propone."""
+    from webapp.services import installation_flow as fs
+    req = _conn_req(tmp_path, monkeypatch)
+    fs.save_connection(req, "ins_one", A_CONN)
+    other = {**A_CONN, "client_id": "cid-otro"}
+    fs.propose_connection(req, "ins_one", {**A_CONN, "client_secret": "renovado"}, ident=fs.reader_ref(A_CONN))
+    assert fs.connection_record(req, "ins_one")["proposed"] is None                  # misma identidad: solo se renovó el secreto
+    fs.propose_connection(req, "ins_one", other, ident=fs.reader_ref(other), inv_at="t0")
+    rec = fs.connection_record(req, "ins_one")
+    assert rec["accepted"] == A_CONN and rec["proposed"]["conn"] == other and fs.load_connection(req, "ins_one") == other
+    base = {"inventory": {"state": "ACQUIRED", "at": "t0"}, "destination": {"read_by": fs.reader_ref(A_CONN)}}
+    assert fs.settle_connection(req, "ins_one", {**base, "operation": {"kind": "ACQUIRE_INVENTORY"}})["state"] == "pending"   # en curso
+    assert fs.settle_connection(req, "ins_one", base)["state"] == "pending"           # lectura vieja, de la identidad anterior
+    assert fs.settle_connection(req, "ins_one", {**base, "inventory": {"state": "FAILED", "at": "t0", "code": "X"}})["state"] == "pending"
+    got = fs.settle_connection(req, "ins_one", {"inventory": {"state": "FAILED", "at": "t1", "code": "CREDENTIALS_REJECTED"},
+                                                "destination": {"read_by": fs.reader_ref(A_CONN)}})
+    assert got == {"state": "rejected", "code": "CREDENTIALS_REJECTED"}
+    rec = fs.connection_record(req, "ins_one")
+    assert rec == {"accepted": A_CONN, "proposed": None} and fs.load_connection(req, "ins_one") == A_CONN   # rechazada: sigue la anterior
+    fs.propose_connection(req, "ins_one", other, ident=fs.reader_ref(other), inv_at="t1")
+    got = fs.settle_connection(req, "ins_one", {"inventory": {"state": "ACQUIRED", "at": "t2"}, "destination": {"read_by": fs.reader_ref(other)}})
+    assert got["state"] == "accepted" and fs.connection_record(req, "ins_one") == {"accepted": other, "proposed": None}
+    raw = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "catalog-installation" / "connections").glob("*.json"))
+    assert "renovado" not in raw and "secret" not in raw
+
+
+def test_another_destination_or_identity_before_approving_requires_reading_and_reviewing_again(monkeypatch):
+    """Aprobar envía la conexión de la ejecución (el servicio compara ANTES de aprobar); si otra conexión anuló la lectura, la etapa es
+    «releer el destino» (no la revisión ni la aprobación) y la vista lo explica sin secretos."""
+    from webapp.services import installation_flow as fs
+    from webapp.templating import templates
+    sent = []
+    v = {"installation_id": "ins_one", "supply": {"supply": "sup_a"}, "guide": {"phase": "READY_FOR_APPROVAL"}, "decisions": [],
+         "inventory": {"state": "ACQUIRED"}, "approval": {"state": "NONE"}, "destination": {"space": "S"}}
+    monkeypatch.setattr(fs, "view", lambda c, iid, memo=None: v)
+    monkeypatch.setattr(fs, "_call", lambda c, m, p, body=None: sent.append((p, body)) or v)
+    form = {"iid": "ins_one", "plan_sha256": "x", "host": A_CONN["host"], "token_url": A_CONN["token_url"],
+            "datasphere_client_id": "cid-otro", "datasphere_client_secret": "s-nuevo"}
+    fs.act(object(), {"sup_a": {"supply_id": "sup_a"}}, "approve", form)
+    assert sent[-1][0].endswith("/approve") and sent[-1][1]["connection"]["client_id"] == "cid-otro"
+    inval = {**v, "approval": {"state": "INVALIDATED", "reason": "READER_CHANGED"},
+             "destination": {"space": "S", "read_invalidated": {"code": "READER_CHANGED", "at": "2026-12-21T20:00:00+00:00"}}}
+    st = fs.stage(inval)
+    assert st["id"] == "reread" and "identidad técnica" in st["text"]
+    for code in ("TARGET_CHANGED", "READER_CHANGED", "DESTINATION_REREAD_REQUIRED"):
+        assert "a leer el destino" in fs.BLOCKS[code] and "revis" in fs.BLOCKS[code]
+    html = templates.env.get_template("partials/catalog_installation_run.html").render(
+        v=inval, stage=st, family_labels=fs.FAMILY_LABEL, secret_held=True, conn_proposed=True, conn={**A_CONN, "client_id": "cid-otro"},
+        steps=fs.steps(inval, []), configured=True, url_for=lambda *a, **k: "#", flow="f1", pack="p", n=0, base="/b", past=[],
+        profiles_url="", clock=fs.clock, duration=fs.duration, state_labels=fs.STATE_LABEL, op_labels=fs.OP_LABEL,
+        plan_counts=fs.plan_counts, attention_states=fs.ATTENTION, summary=fs.summary(inval), catalog_actions=fs.CATALOG_ACTIONS)
+    assert 'data-installation-reread-required="READER_CHANGED"' in html and 'name="action" value="inventory"' in html
+    assert "data-installation-conn-proposed" in html and "Aprobar e iniciar" not in html and "s-nuevo" not in html
 
 
 def test_catalog_action_follows_registered_state_keeps_reference_and_new_installation_is_explicit(monkeypatch, tmp_path):
@@ -1061,14 +1143,27 @@ def test_catalog_action_follows_registered_state_keeps_reference_and_new_install
     monkeypatch.setattr(fs, "_call", lambda c, m, p, body=None: calls.append(p) or {"installation_id": "ins_two"})
     monkeypatch.setattr(fs, "read_only", lambda: False)
     form = {"supply_id": "sup_a", "host": "https://h", "token_url": "https://h/t", "datasphere_client_id": "c", "datasphere_client_secret": "s"}
-    with pytest.raises(fs.FlowError) as exc:
-        fs.act(object(), allowed, "create", dict(form))
-    assert exc.value.code == "INSTALLATION_EXISTS" and not calls
+    monkeypatch.setattr(fs, "view", lambda c, iid, memo=None: calls.append("/installations/" + iid) or {"installation_id": iid})
+    fs.act(object(), allowed, "create", dict(form))                                   # existe: se ABRE (lectura), nunca se crea otra
+    assert calls == ["/installations/ins_one"]
+    calls.clear()
     assert fs.act(object(), allowed, "create", {**form, "new_base": "ins_one"})["installation_id"] == "ins_two" and calls == ["/installations"]
     monkeypatch.setattr(fs, "installations", lambda c, a, memo=None: [{"installation_id": "ins_two"}, {"installation_id": "ins_one"}])
-    with pytest.raises(fs.FlowError):                                                # reenvío del mismo «Nueva instalación»: no crea una tercera
-        fs.act(object(), allowed, "create", {**form, "new_base": "ins_one"})
-    assert calls == ["/installations"]
+    fs.act(object(), allowed, "create", {**form, "new_base": "ins_one"})            # reenvío del mismo «Nueva instalación»: abre, no crea una tercera
+    assert calls == ["/installations", "/installations/ins_two"]
+
+    # «Agregar componentes»: misma instalación, clave idempotente por selección, con la conexión (relee el destino)
+    sent = []
+    monkeypatch.setattr(fs, "view", lambda c, iid, memo=None: {"installation_id": iid, "supply": {"supply": "sup_a"}, "revision": {"number": 1}})
+    monkeypatch.setattr(fs, "_call", lambda c, m, p, body=None: sent.append((p, body)) or {"installation_id": "ins_one"})
+    for _ in range(2):
+        fs.act(object(), allowed, "revision", {**form, "iid": "ins_one", "items": "RF_A\nTC_A"})
+    (p1, b1), (p2, b2) = sent
+    assert p1 == p2 == "/installations/ins_one/revisions" and b1 == b2 and b1["items"] == ["RF_A", "TC_A"] and b1["connection"]
+    assert b1["idempotency_key"].startswith("hub-ins_one-r2-") and "supply" not in b1
+    with pytest.raises(fs.FlowError) as exc:                                         # una versión fuera del alcance aprobado no amplía
+        fs.act(object(), allowed, "revision", {**form, "iid": "ins_one", "items": "RF_A", "supply_id": "sup_zzzz"})
+    assert exc.value.code == "SUPPLY_NOT_IN_SCOPE"
 
 
 def test_installation_references_are_durable_across_redeploy_without_secrets(monkeypatch, tmp_path):
@@ -1401,9 +1496,8 @@ def test_creating_again_is_not_blocked_by_deleted_installations(fleet, monkeypat
     monkeypatch.setattr(fs, "received", lambda *a, **k: None)
     monkeypatch.setattr(fs, "read_only", lambda: False)
     form = {"supply_id": SUP_A, "host": "https://h", "token_url": "https://h/t", "datasphere_client_id": "c", "datasphere_client_secret": "s"}
-    with pytest.raises(fs.FlowError) as exc:
-        fs.act(object(), fs.allowed_supplies("Cliente Demo", "AM_X"), "create", dict(form))
-    assert exc.value.code == "INSTALLATION_EXISTS"
+    opened = fs.act(object(), fs.allowed_supplies("Cliente Demo", "AM_X"), "create", dict(form))   # existe: se abre, no se crea otra
+    assert opened["installation_id"] != "ins_new" and ("POST", "/installations") not in calls
     _delete(_as(app, "owner@danwor.com"), ["ins_a1", "ins_a2", "ins_b1", "ins_res"])
     assert fs.act(object(), fs.allowed_supplies("Cliente Demo", "AM_X"), "create", dict(form))["installation_id"] == "ins_new"
     assert ("POST", "/installations") in calls
@@ -1651,3 +1745,119 @@ def test_flow_header_is_renewed_with_the_section_evaluation(service):
     _bind_one(s)
     assert 'data-installation-blocked="NOT_TRANSFERRED"' in quick(s.panel()) and 'href="#catalog-installation"' in quick(s.panel())
     assert 'data-installation-quick="none"' in quick(_transfer(s).text)
+
+
+def test_add_components_form_delivers_the_selection_to_the_revision_action(wired, monkeypatch):
+    """«Agregar componentes»: el formulario del resultado entrega a la acción ``revision`` la MISMA instalación, solo las casillas marcadas
+    (lo instalado va fijo y deshabilitado: no viaja) y la conexión; la vista estática solo acredita presentación."""
+    from webapp.routers import catalog_installation as ci
+    from webapp.templating import templates
+    from webapp.services import installation_flow as fs
+    got = []
+
+    def act(client, allowed, action, data, *a, **k):
+        got.append((action, dict(data), k.get("known")))
+        raise fs.FlowError("NOTHING_TO_ADD", "x")
+    monkeypatch.setattr(ci.ia, "client_from_config", lambda transport=None: object())
+    monkeypatch.setattr(ci.flow_svc, "act", act)
+    monkeypatch.setattr(ci.flow_svc, "load_connection", lambda req, iid: {"profile_id": "prof_1"})
+    monkeypatch.setattr(ci.flow_svc, "view", lambda *a, **k: None)                            # solo interesa lo que llega a la acción
+    owner = _as(wired, "owner@danwor.com")
+    owner.post("/catalog/flow/installation/run", data={"flow": "f1", "iid": "ins_one", "action": "revision",
+                                                       "items": ["RF_SINT_VTA", "TC_SINT_MD"]}, headers=ORIGIN)
+    (action, data, _known), = got
+    assert action == "revision" and data["iid"] == "ins_one" and data["items"].split("\n") == ["RF_SINT_VTA", "TC_SINT_MD"]
+    assert data["profile_id"] == "prof_1"                                                       # la conexión de ESA instalación
+    v = {"installation_id": "ins_one", "destination": {"space": "S", "suffix": "VHQA41083"}, "executions": [{"execution_id": "e1", "outcome": "COMPLETED"}],
+         "scope": {"artifacts": [{"artefacto": "1TR_A", "familia": "LOCAL_TABLE"}, {"artefacto": "RF_SINT_VTA", "familia": "REPLICATION_FLOW"}]},
+         "revision": {"number": 1, "can_add_components": True, "installed_now": [{"artifact": "1TR_A", "destination": "1TR_A_VHQA41083"}]}}
+    src = templates.env.get_template("partials/catalog_installation_run.html")
+    html = src.render(v=v, stage={"id": "result", "last": {"outcome": "COMPLETED"}}, family_labels=fs.FAMILY_LABEL, conn={},
+                                               steps=fs.steps(v, []), run=fs.result(SimpleNamespace(flow=lambda *a, **k: {"execution_id": "e1", "outcome": "COMPLETED", "objects": []}), v,
+                                                                         {"execution_id": "e1", "outcome": "COMPLETED"}, view_mode="artifacts", page=1, size=None, base_url="#", params={}),
+                                               configured=True, url_for=lambda *a, **k: "#", flow="f1", pack="p", n=0, base="/b", past=[],
+                                               clock=fs.clock, duration=fs.duration, state_labels=fs.STATE_LABEL, op_labels=fs.OP_LABEL,
+                                               attention_states=fs.ATTENTION, summary=fs.summary(v), catalog_actions=fs.CATALOG_ACTIONS, add_mode=True)
+    assert "data-installation-technical" not in html and "Nueva instalación" not in html  # la preparación oculta el resultado anterior
+    form = html[html.index('id="installation-add-form"'):html.index("</form>", html.index('id="installation-add-form"'))]
+    assert 'name="action" value="revision"' in form and 'name="iid" value="ins_one"' in form
+    assert re.search(r'name="items" value="1TR_A" aria-label="Incluir 1TR_A" checked disabled', form) and re.search(r'name="items" value="RF_SINT_VTA" aria-label', form)
+
+
+def test_cancel_expansion_closes_only_the_revision_and_never_abandons_the_installation(monkeypatch, tmp_path):
+    from webapp.services import installation_flow as fs
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path)
+    sent = []
+    monkeypatch.setattr(fs, "view", lambda c, iid, memo=None: {"installation_id": iid, "supply": {"supply": "sup_a"}, "revision": {"number": 2, "cancellable": True}})
+    monkeypatch.setattr(fs, "_call", lambda c, m, p, body=None: sent.append((m, p, body)) or {"installation_id": "ins_one"})
+    fs.act(object(), {"sup_a": {"supply_id": "sup_a"}}, "cancel_revision", {"iid": "ins_one"})
+    assert sent == [("POST", "/installations/ins_one/revision/cancel", {})] and not fs.abandoned("Cli", "AM")
+    assert any(m == "POST" and re.fullmatch(rx, "/installations/ins_one/revision/cancel") for m, rx in vh.FLOW_ROUTES)
+
+
+def _suggested_view(confirmed=False):
+    cur = {"action": "MAP", "target": "S4H_DESTINO"} if confirmed else {"action": "MAP", "target": "S4H_DESTINO", "origin": "ENGINE_SUGGESTED"}
+    return {"installation_id": "ins_one", "supply": {"supply": "sup_a"}, "destination": {"space": "S"},
+            "guide": {"phase": "READY_FOR_APPROVAL"}, "inventory": {"status": "READ"},
+            "decisions": [{"id": "connection|CONN_S4", "kind": "connection", "subject": "CONN_S4", "blocking": True, "resolved": True,
+                           "suggested": not confirmed, "current": cur, "options": [{"action": "MAP", "target": "S4H_DESTINO"}]}]}
+
+
+def test_engine_suggestion_is_not_a_registered_decision(monkeypatch):
+    """Fuentes coherentes: una sugerencia del servicio (``origin: ENGINE_SUGGESTED``) no es una decisión confirmada. El paso la muestra
+    pendiente, el recorrido no queda listo, la etapa vuelve a esa decisión y la aprobación se rechaza en el Hub."""
+    from webapp.services import installation_flow as fs
+    v = _suggested_view()
+    assert fs.pending_suggestions(v) and not fs.registered(v["decisions"][0])
+    assert fs.stage(v)["id"] == "decide" and fs.stage(v)["item"]["subject"] == "CONN_S4"
+    assert "sugerida, sin confirmar" in fs._chosen(v["decisions"][0]) and not fs.steps(v, None)["ready"]
+    monkeypatch.setattr(fs, "view", lambda c, iid, memo=None: v)
+    monkeypatch.setattr(fs, "_call", lambda *a, **k: pytest.fail("no debe llegar al servicio"))
+    with pytest.raises(fs.FlowError) as e:
+        fs.act(object(), {"sup_a": {"supply_id": "sup_a"}}, "approve", {"iid": "ins_one", "plan_sha256": "x", "profile_id": "p"},
+               resolve_profile=lambda *a, **k: {"host": "h"})
+    assert e.value.code == "SUGGESTION_NOT_CONFIRMED"
+    ok = _suggested_view(confirmed=True)
+    assert not fs.pending_suggestions(ok) and fs.registered(ok["decisions"][0]) and "sin confirmar" not in fs._chosen(ok["decisions"][0])
+
+
+def test_plan_counts_split_target_changes_from_read_only_checks_and_companions():
+    """Contador del plan: las tablas delta técnicas (declaradas por el servicio con ``companion``) van aparte de los objetos lógicos, y las
+    verificaciones (``PRECHECK_*``/``VERIFY_*``) nunca se cuentan como operaciones que modifican el destino."""
+    from webapp.services import installation_flow as fs
+    v = {"scope": {"artifacts": [{"artefacto": "1TR_A"}, {"artefacto": "1TR_A_Delta", "companion": True, "companion_of": "1TR_A"}]},
+         "plan": {"artifacts": [{"artefacto": "1TR_A", "instalacion": "CREATE"}, {"artefacto": "1TR_A_Delta", "instalacion": "CREATE"},
+                                {"artefacto": "2VD_B", "instalacion": "REUSE"}]},
+         "operations": {"mutative": 4, "by_kind": {"PRECHECK_TARGET": 1, "CREATE_OBJECT_NO_DEPLOY": 2, "VERIFY_DESIGN_TIME": 2,
+                                                    "DEPLOY_OBJECT": 2, "VERIFY_RUN_TIME": 2, "VERIFY_FINAL_STATE": 1}}}
+    pc = fs.plan_counts(v)
+    assert (pc["new"], pc["reuse"], pc["technical"], pc["modify"], pc["checks"]) == (1, 1, 1, 4, 6)
+    assert dict(pc["modify_kinds"]) == {"Crear": 2, "Desplegar": 2}
+    assert all(k.startswith("Verific") for k, _ in pc["check_kinds"])
+    assert fs.companions(v) == {"1TR_A_Delta": "1TR_A"}
+
+
+def test_connection_summary_never_renders_a_secret_and_modify_is_isolated(wired):
+    """Conexión elegida: resumen sin secretos (ni valor de Client Secret en el HTML) y «Modificar conexión» con sus campos en un fieldset
+    DESHABILITADO hasta abrirlo (la conexión nueva viaja con ``conn_change``; la actual deja de enviarse)."""
+    from webapp.templating import templates
+    from webapp.services import installation_flow as fs
+    v = {"installation_id": "ins_one", "destination": {"space": "S"}, "executions": [{"execution_id": "e1", "outcome": "COMPLETED"}],
+         "scope": {"artifacts": [{"artefacto": "1TR_A", "familia": "LOCAL_TABLE"},
+                                 {"artefacto": "1TR_A_Delta", "familia": "LOCAL_TABLE", "companion": True, "companion_of": "1TR_A"}]},
+         "revision": {"number": 1, "can_add_components": True, "installed_now": [{"artifact": "1TR_A", "destination": "1TR_A"}]}}
+    src = templates.env.get_template("partials/catalog_installation_run.html")
+    html = src.render(v=v, stage={"id": "result", "last": {"outcome": "COMPLETED"}}, family_labels=fs.FAMILY_LABEL, secret_held=True,
+                      conn={"host": "https://sim.invalid", "token_url": "https://sim.invalid/oauth/token", "client_id": "cid"},
+                      steps=fs.steps(v, []), run=fs.result(SimpleNamespace(flow=lambda *a, **k: {"execution_id": "e1", "outcome": "COMPLETED", "objects": []}), v,
+                                                            {"execution_id": "e1", "outcome": "COMPLETED"}, view_mode="artifacts", page=1, size=None, base_url="#", params={}),
+                      configured=True, url_for=lambda *a, **k: "#", flow="f1", pack="p", n=0, base="/b", past=[], profiles_url="",
+                      clock=fs.clock, duration=fs.duration, state_labels=fs.STATE_LABEL, op_labels=fs.OP_LABEL, plan_counts=fs.plan_counts,
+                      attention_states=fs.ATTENTION, summary=fs.summary(v), catalog_actions=fs.CATALOG_ACTIONS, add_mode=True)
+    form = html[html.index('id="installation-add-form"'):]
+    assert "data-installation-secret-held" in form and "data-conn-current" in form
+    alt = form[form.index("data-conn-alt") - 30:form.index("</fieldset>", form.index("data-conn-alt"))]
+    assert alt.startswith("<fieldset disabled") or "<fieldset disabled data-conn-alt" in form
+    assert 'name="conn_change" value="1"' in alt and 'name="datasphere_client_secret"' in alt
+    assert not re.search(r'name="datasphere_client_secret"[^>]*value="[^"]+', html)
+    assert "Tabla delta técnica: acompaña a <code>1TR_A</code>" in form

@@ -395,6 +395,7 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
                 rights = flow_svc.rights_of(v)
     except flow_svc.FlowError as exc:
         block = block or {"code": exc.code, "text": str(exc), "service": exc.blocked}
+    conn_proposed = False
     if v is not None:
         act_ = getattr(request.state, "inst_action", "") if request.method == "POST" else ""
         who = (auth_service.session_user(request) or {}).get("name") if act_ else None   # persona del Hub (el servicio no la registra)
@@ -409,15 +410,29 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
                        page_url="/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, "iid": v["installation_id"]}))
         if vh_client is not None and not v.get("operation"):           # también en la preparación y tras cada paso (sin polling en curso)
             past = flow_svc.history(vh_client, client_name, model, allowed, v["installation_id"], memo=_memo(request))
-        # La referencia (no secreta) de la conexión es la que LEYÓ el destino: solo la actualiza una lectura del destino que salió bien
-        # (crear, leer espacios, elegir espacio, releer inventario). Aprobar, iniciar o reanudar la USAN, nunca la reemplazan.
-        reads_target = getattr(request.state, "inst_action", "") in ("create", "spaces", "space", "inventory") and request.method == "POST"
+        # La referencia (no secreta) de la conexión distingue la ACEPTADA (la que el servicio acreditó leyendo el destino) de la PROPUESTA.
+        # Una lectura del destino que se inicia con una conexión (crear, leer espacios, elegir espacio, releer, ampliar) solo la PROPONE: el
+        # retorno de esa operación asíncrona no prueba nada. La acepta la vista del servicio cuando acredita una lectura hecha con su identidad
+        # (``read_by``) y la descarta si esa lectura falla. Aprobar, iniciar o reanudar la USAN y nunca la reemplazan: otra conexión ahí la
+        # rechaza el servicio antes de aprobar (TARGET_CHANGED · READER_CHANGED) y exige releer el destino.
+        reads_target = getattr(request.state, "inst_action", "") in flow_svc.READ_ACTIONS and request.method == "POST"
         if conn and reads_target and not block:
-            flow_svc.save_connection(request, v["installation_id"], conn)
-            flow_svc.remember(client_name, model, v["installation_id"], v.get("created_at"),
-                              destination=flow_svc.destination_label(conn, getattr(request.state, "inst_destination", None)))
+            flow_svc.propose_connection(request, v["installation_id"], conn, ident=getattr(request.state, "inst_reader", None),
+                                        label=flow_svc.destination_label(conn, getattr(request.state, "inst_destination", None)),
+                                        inv_at=(v.get("inventory") or {}).get("at"))
+        settled = flow_svc.settle_connection(request, v["installation_id"], v)
+        if settled and settled["state"] == "accepted":
+            flow_svc.remember(client_name, model, v["installation_id"], v.get("created_at"), destination=settled.get("label"))
+        elif settled and settled["state"] == "rejected":
+            flow_svc.drop_secret(request, v["installation_id"])
+            notice = notice or {"tone": "error", "text": "La conexión propuesta no se aceptó: la lectura del destino con ella falló"
+                                f"{' (' + settled['code'] + ')' if settled.get('code') else ''}. No reemplaza a la conexión anterior."}
+        last_ev = (v.get("history") or [{}])[-1]
+        if last_ev.get("kind") == "EXECUTION_FAILED_TO_COMPLETE" and any(t in str(last_ev.get("code") or "") for t in ("CREDENTIAL", "AUTH", "TOKEN")):
+            flow_svc.drop_secret(request, v["installation_id"])    # secreto renovado rechazado al abrir la sesión OAuth: no se conserva
         stored = flow_svc.load_connection(request, v["installation_id"])
         conn = stored or conn
+        conn_proposed = bool(flow_svc.connection_record(request, v["installation_id"])["proposed"])
     labels = _destination_labels(request, client_name, model)
     dest_label = labels.get(v["installation_id"]) if v is not None else None
     dests_url = destinations_url(entry, pack, _origin(request)) if _destination_count(request, client_name, model, labels) > 1 else ""
@@ -450,17 +465,18 @@ def _run_render(request: Request, entry, pack: str, n: int, *, iid: str = "", v:
                  "state_labels": flow_svc.LIVE_STATE_LABEL if st["id"] == "running" else flow_svc.STATE_LABEL, "op_labels": flow_svc.OP_LABEL,
                  "family_labels": flow_svc.FAMILY_LABEL, "attention_states": flow_svc.ATTENTION,
                  "duration": flow_svc.duration, "summary": flow_svc.summary(v), "rights": rights, "configured": vh_client is not None,
-                 "notice": notice, "block": block,
+                 "notice": notice, "block": block, "conn_proposed": conn_proposed,
                  "secret_held": bool(v is not None and (conn or {}).get("host") and flow_svc.secret_held(request, v["installation_id"], conn)), "simulated": ia.simulated(), "review": review, "held": held, "conn": conn or {}, "spaces": spaces,
                  "steps": flow_svc.steps(v, spaces), "origin_url": _origin(request),
                  "removable": removable, "foreign": foreign, "past": past, "new_base": new_base, "catalog_actions": flow_svc.CATALOG_ACTIONS,
+                 **_expansion_urls(request, entry, pack, v, st),
                  "full_page": full, "destination_label": dest_label, "destinations_url": dests_url,
                  "unknown_destination": flow_svc.UNKNOWN_DESTINATION,
                  "new_url": (("/catalog/flow/installation/page?" + urlencode({"flow": entry.entry_id, "pack": pack, "new": v["installation_id"],
                                                                                **({"back": _origin(request)} if _origin(request) else {})}))
                              if v is not None and (foreign or (st["id"] == "result" and (st.get("last") or {}).get("outcome") in
                                                                ("COMPLETED", "FAILED", "PARTIAL", "INDETERMINATE", "REFUSED"))) else None),
-                 "scope_label": flow_svc.SCOPE_LABEL, "scope_sub": flow_svc.SCOPE_SUB,
+                 "scope_label": flow_svc.SCOPE_LABEL, "scope_sub": flow_svc.SCOPE_SUB, "plan_counts": flow_svc.plan_counts,
                  "focus_step": {"scope": "scope", "naming": "scope", "spaces": "space"}.get(
                      getattr(request.state, "inst_action", "") if request.method == "POST" else "", ""),
                  "profiles_url": profiles.selector_url(PROFILE_STEM, access.is_owner_user(auth_service.session_user(request)))})
@@ -605,6 +621,18 @@ def _destinations_render(request: Request, entry, pack: str) -> HTMLResponse:
     return resp
 
 
+def _expansion_urls(request: Request, entry, pack: str, v: dict | None, st: dict) -> dict:
+    """Ampliación: la instalación COMPLETADA ofrece «Agregar componentes» (``add_url``); con ``add=1`` se muestra la preparación enfocada
+    (``add_mode``) y «Cancelar ampliación» vuelve a la instalación completada (``completed_url``) sin persistir nada."""
+    rv = (v or {}).get("revision") or {}
+    done = st.get("id") == "result" and rv.get("can_add_components") and ((st.get("last") or {}).get("outcome") == "COMPLETED" or st.get("closed"))
+    if not v or not done:
+        return {"add_mode": False, "add_url": None, "completed_url": None}
+    q = {"flow": entry.entry_id, "pack": pack, "iid": v["installation_id"], **({"back": _origin(request)} if _origin(request) else {})}
+    base = "/catalog/flow/installation/page?" + urlencode(q)
+    return {"add_mode": str(request.query_params.get("add") or "") == "1", "add_url": base + "&add=1", "completed_url": base}
+
+
 @router.post("/catalog/flow/installation/run", response_class=HTMLResponse, include_in_schema=False)
 async def installation_run_act(request: Request):
     """UNA acción del recorrido (crear · Space · inventario · ubicación · decisión · aprobar · ejecutar · reanudar · detener). La conexión SAP llega
@@ -643,6 +671,8 @@ async def installation_run_act(request: Request):
         conn = flow_svc.public_connection(data)
         action, allowed = str(form.get("action") or ""), flow_svc.allowed_supplies(*subj)
         request.state.inst_action = action
+        if action in flow_svc.READ_ACTIONS:                         # huella no secreta de quien va a leer: la que el servicio debe acreditar
+            request.state.inst_reader = flow_svc.reader_of(data, resolve_profile=profiles.resolve)
         if action == "spaces":                                      # lectura de Spaces del tenant con la conexión del miembro (sin crear nada)
             c = flow_svc.connection_from(data, resolve_profile=profiles.resolve)
             if c is None:
@@ -683,8 +713,12 @@ async def installation_run_act(request: Request):
         elif action == "approve_run":
             v = flow_svc.approve_and_run(vh_client, allowed, data, resolve_profile=profiles.resolve)
         else:
-            v = flow_svc.act(vh_client, allowed, action, data, resolve_profile=profiles.resolve, memo=_memo(request))
-        if action in ("create", "spaces", "space", "inventory") and not data.get("profile_id") and data.get("datasphere_client_secret"):
+            v = flow_svc.act(vh_client, allowed, action, data, resolve_profile=profiles.resolve, memo=_memo(request),
+                             known=flow_svc.remembered(*subj))
+        # el Client Secret ingresado (al leer el destino, o al aprobar/iniciar/reanudar, que también lo usan contra él) queda SOLO en memoria
+        # de esta sesión, para no volver a pedirlo en la misma instalación; nunca en disco, HTML, URL ni navegador
+        if action in ("create", "spaces", "space", "inventory", "revision", "approve_run", "execute", "resume") \
+                and not data.get("profile_id") and data.get("datasphere_client_secret"):
             inv = ((v or {}).get("inventory") or {}).get("code") or ""
             if any(t in inv for t in ("CREDENTIAL", "AUTH", "TOKEN")):
                 flow_svc.drop_secret(request, (v or {}).get("installation_id") or iid)   # credenciales rechazadas: no se conservan
@@ -692,6 +726,13 @@ async def installation_run_act(request: Request):
                 flow_svc.hold_secret(request, (v or {}).get("installation_id") or iid, data)
     except flow_svc.FlowError as exc:
         block = {"code": exc.code, "text": str(exc), "service": exc.blocked}
+        if exc.code in flow_svc.REREAD_CODES[:-1] and iid and (data.get("conn_change") or data.get("profile_id")):
+            # otra conexión rechazada ANTES de aprobar o ejecutar: queda PROPUESTA (no aceptada) para releer el destino con ella; su secreto,
+            # solo en memoria de esta sesión. La referencia aceptada no cambia hasta que el servicio acredite esa lectura.
+            flow_svc.propose_connection(request, iid, conn, ident=flow_svc.reader_of(data, resolve_profile=profiles.resolve),
+                                        label=flow_svc.destination_label(conn, data.get("_destination_label")))
+            if not data.get("profile_id") and data.get("datasphere_client_secret"):
+                flow_svc.hold_secret(request, iid, data)
         if any(t in exc.code for t in ("CREDENTIAL", "AUTH", "TOKEN", "INVALID_CONNECTION")):
             flow_svc.drop_secret(request, iid or None)
             if data.get("_secret_missing"):                         # reinicio, otro worker o sesión nueva: reconexión segura, mismo iid
