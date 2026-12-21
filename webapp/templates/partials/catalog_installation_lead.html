@@ -1,0 +1,6 @@
+{#- Texto de la cabecera según el momento (instalación, preparación o ampliación); se renueva con la sección (hx-swap-oob). -#}
+{% set _rv = (v.revision if v and v.revision else {}) %}
+      {% if destinations is defined %}<p class="hero-lead" id="installation-lead" data-installation-lead{% if oob %} hx-swap-oob="true"{% endif %}>Este modelo está instalado en {{ destinations|length }} destinos. Elegí uno para ver su avance o su resultado.</p>
+      {% elif not add_mode and (_rv.number or 1) > 1 and not _rv.closed and not (stage.id == "result") %}<p class="hero-lead" id="installation-lead" data-installation-lead{% if oob %} hx-swap-oob="true"{% endif %}>Ampliación de esta misma instalación: seguí los pasos, revisá el plan y el consumo, y aprobalo. La instalación completada se conserva tal como está.</p>
+      {% elif add_mode %}<p class="hero-lead" id="installation-lead" data-installation-lead{% if oob %} hx-swap-oob="true"{% endif %}>Elegí los componentes que querés sumar a esta misma instalación. Nada se instala hasta que revises y apruebes el plan de la ampliación.</p>
+      {% else %}<p class="hero-lead" id="installation-lead" data-installation-lead{% if oob %} hx-swap-oob="true"{% endif %}>Adaptá este modelo a tu entorno de destino. Nada se instala hasta que revises y apruebes el plan; después seguís su avance y su resultado acá mismo.</p>{% endif %}

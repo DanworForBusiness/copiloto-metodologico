@@ -2,12 +2,24 @@
     resultado: crea OTRA identidad; la actual no se sobrescribe ni se actualiza. Se renueva con la sección (hx-swap-oob) al terminar la ejecución. -#}
 <div id="installation-actions" class="support-links heading-supports catalog-actionbar__actions"{% if oob %} hx-swap-oob="true"{% endif %}>
   {#- «Abandonar» (antes de completar): abre el diálogo de confirmación del recorrido; la explicación va en el tooltip. -#}
-  {% if v and not foreign and not (stage.id == "result" and (stage.last or {}).outcome == "COMPLETED") %}
+  {% if add_mode %}
+  {#- Preparación de la ampliación: solo las acciones de ESTA operación. «Continuar» envía la selección (formulario del paso). -#}
+  <a class="support-link" href="{{ completed_url }}" hx-get="{{ completed_url }}" hx-target="body" hx-swap="outerHTML" hx-push-url="true" hx-disabled-elt="this" data-dw-busy="Cargando…" data-dw-busy-error="No pudimos volver a la instalación. Volvé a intentarlo." data-dw-busy-surface="#catalog-installation" data-installation-add-cancel>Cancelar ampliación<span>↗</span></a>
+  <button type="submit" form="installation-add-form" class="btn-primary catalog-actionbar__install" data-installation-add-continue disabled data-busy-label="Preparando…">Continuar</button>
+  {% elif v and (v.revision or {}).number and v.revision.number > 1 and not v.revision.can_add_components and not v.revision.cancellable %}
+  {#- Ampliación con una operación en curso (lectura o ejecución): nunca «Abandonar instalación»; se cancela al terminar la operación. -#}
+  <button type="button" class="support-link chart-tooltip-anchor" disabled aria-describedby="installation-cancel-wait-tip" data-installation-cancel-revision-wait>Cancelar ampliación<span>↗</span>
+    <span class="chart-tooltip" id="installation-cancel-wait-tip" role="tooltip"><p>Disponible cuando termine la operación en curso. Una ampliación que ya se está ejecutando no se cancela: se pausa o se reanuda.</p></span></button>
+  {% elif v and (v.revision or {}).cancellable %}
+  <button type="button" class="support-link chart-tooltip-anchor" data-dialog-open="installation-abandon-dialog" data-installation-cancel-revision aria-describedby="installation-abandon-tip">Cancelar ampliación<span>↗</span>
+    <span class="chart-tooltip" id="installation-abandon-tip" role="tooltip"><p>Cancela solo esta ampliación: la instalación sigue completada, con sus objetos e historial. No se ejecuta ni se elimina nada en SAP.</p></span></button>
+  {% elif v and not foreign and not (stage.id == "result" and (stage.last or {}).outcome == "COMPLETED") %}
   <button type="button" class="support-link chart-tooltip-anchor" data-dialog-open="installation-abandon-dialog" data-installation-abandon aria-describedby="installation-abandon-tip">Abandonar instalación<span>↗</span>
     <span class="chart-tooltip" id="installation-abandon-tip" role="tooltip"><p>Para empezar otra desde cero. Esta queda en el historial; no se elimina nada en SAP.</p></span></button>{% endif %}
   {#- Eliminar ESTA instalación del Catálogo, también cuando el servicio no la devuelve (residuo). -#}
-  {% if removable %}{% from "partials/catalog_installation_delete.html" import installation_delete %}{{ installation_delete(flow, pack, [removable], "que estás viendo", running=(stage.id == "running"), unavailable=not v, back=origin_url) }}{% endif %}
-  {% if new_url %}<a class="btn-primary catalog-actionbar__install chart-tooltip-anchor" href="{{ new_url }}" data-installation-new-link aria-describedby="installation-new-tip">
+  {% if removable and not add_mode and not ((v.revision or {}).number and v.revision.number > 1 and not v.revision.can_add_components) %}{% from "partials/catalog_installation_delete.html" import installation_delete %}{{ installation_delete(flow, pack, [removable], "que estás viendo", running=(stage.id == "running"), unavailable=not v, back=origin_url) }}{% endif %}
+  {% if not add_mode and add_url %}<a class="btn-primary catalog-actionbar__install" href="{{ add_url }}" hx-get="{{ add_url }}" hx-target="body" hx-swap="outerHTML" hx-push-url="true" hx-disabled-elt="this" data-dw-busy="Cargando…" data-dw-busy-error="No pudimos abrir la ampliación. Volvé a intentarlo." data-dw-busy-surface="#catalog-installation" data-installation-add-link>Agregar componentes</a>{% endif %}
+  {% if new_url and not add_mode and not add_url %}<a class="btn-primary catalog-actionbar__install chart-tooltip-anchor" href="{{ new_url }}" data-installation-new-link aria-describedby="installation-new-tip">
     <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>Nueva instalación
     <span class="chart-tooltip" id="installation-new-tip" role="tooltip"><p>Crea otra instalación independiente; esta no se sobrescribe ni se actualiza.</p></span></a>{% endif %}
 </div>

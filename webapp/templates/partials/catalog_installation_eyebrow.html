@@ -1,0 +1,3 @@
+{#- Ojo de la cabecera: «Instalación» o «Ampliar instalación» según la operación vigente; se renueva con la sección (hx-swap-oob). -#}
+      {% set _rv = (v.revision if v and v.revision else {}) %}
+      <p class="eyebrow" id="installation-eyebrow"{% if oob %} hx-swap-oob="true"{% endif %}>{% if add_mode or (_rv.number or 1) > 1 and not _rv.closed and not (stage.id == "result") %}Ampliar instalación{% else %}Instalación{% endif %} · {{ client }}</p>

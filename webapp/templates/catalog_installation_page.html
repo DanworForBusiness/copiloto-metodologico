@@ -19,12 +19,11 @@
       {% with oob = false %}{% include "partials/catalog_installation_actions.html" %}{% endwith %}
     </div>
     <section class="module-hero asr-hero">
-      <p class="eyebrow">Instalación · {{ client }}</p>
+      {% with oob = false %}{% include "partials/catalog_installation_eyebrow.html" %}{% endwith %}
       <h1 class="asr-title">{{ model_title or model }}</h1>
       {% if model_title and model_title != model %}<p class="asr-subid"><code>{{ model }}</code></p>{% endif %}
       {#- Qué viene a continuación (texto homologado del recorrido de instalación). -#}
-      {% if destinations is defined %}<p class="hero-lead" data-installation-lead>Este modelo está instalado en {{ destinations|length }} destinos. Elegí uno para ver su avance o su resultado.</p>
-      {% else %}<p class="hero-lead" data-installation-lead>Adaptá este modelo a tu entorno de destino. Nada se instala hasta que revises y apruebes el plan; después seguís su avance y su resultado acá mismo.</p>{% endif %}
+      {% with oob = false %}{% include "partials/catalog_installation_lead.html" %}{% endwith %}
     </section>
     {% if destinations is defined %}{% include "partials/catalog_installation_destinations.html" %}{% else %}{% include "partials/catalog_installation_run.html" %}{% endif %}
   </main>

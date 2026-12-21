@@ -3319,6 +3319,9 @@ a.btn-primary.is-disabled { opacity: .3; pointer-events: none; }
 .module-hero > p.hero-lead[data-installation-lead] { max-width: none; }
 /* ⓘ al final de la bajada de un paso: abre hacia abajo y hacia adentro. */
 .catalog-installation__lead-tip .chart-tooltip { bottom: auto; top: calc(100% + 6px); left: 0; transform: none; width: max-content; max-width: min(420px, 80vw); }
+/* (i) junto a un título de sección (p. ej. «Revisión y aprobación»): el tooltip no hereda las mayúsculas ni el espaciado del título */
+.admin-result-title .chart-tooltip-anchor { position: relative; display: inline-block; vertical-align: middle; }
+.admin-result-title .chart-tooltip { text-transform: none; letter-spacing: normal; white-space: normal; }
 /* Tarjetas de un paso pegadas a su bajada: se anulan los tres márgenes que se suman (párrafo de .methodology, relleno del formulario del panel
    y margen superior de .option-list). */
 #catalog-installation .dashboard-section__body > p.admin-help { margin-bottom: 8px; }
@@ -3674,3 +3677,10 @@ table.dashboard-table.catalog-installation__destinations-table { table-layout: a
 .asr-naming-gate .asr-ng-detail__close { background: none; border: 0; color: var(--soft); cursor: pointer; font-size: 1.15rem; line-height: 1; padding: 0 .25rem; }
 .asr-naming-gate .asr-ng-detail__close:hover,
 .asr-naming-gate .asr-ng-detail__close:focus-visible { color: var(--gold); }
+/* Instalación — conexión elegida: resumen sin secretos + «Modificar conexión» (la conexión actual deja de enviarse al abrirlo). */
+.catalog-installation__conn-current, .catalog-installation__conn-modify fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.catalog-installation__conn-modify { margin-top: .5rem; }
+.catalog-installation__conn-modify > summary { display: inline-flex; align-items: center; list-style: none; width: auto; }
+.catalog-installation__conn-modify > summary::-webkit-details-marker { display: none; }
+.catalog-installation__conn-modify[open] > summary { margin-bottom: .75rem; }
+.catalog-installation__conn-current:disabled { display: none; }   /* con «Modificar conexión» abierto, solo se ve (y se envía) la nueva */
